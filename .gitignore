@@ -1,0 +1,15 @@
+deepseek-harness/
+.dsh-home/
+.agents-home/
+.tools/
+workspace/
+harness-run*/
+.tmp-skill-src/
+node_modules/
+*.sqlite
+*.sqlite-*
+.env
+.credentials.yaml
+web-3180.log
+web-3180.url
+web-3180.pid

@@ -1,0 +1,22 @@
+{
+  "name": "@local/dsh-task",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "任务合同、执行、独立验收，以及任务看板。",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["src", "client.js", "locale", "icon.svg", "cordis.patch.yml"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar"]
+    }
+  }
+}

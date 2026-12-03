@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Research harness",
+    "description": "Tasks, project map, and research state. Tasks store contracts, submissions, and independent review. The project rewrites its map only when a new fact arrives. Research attaches evidence to problems and claims, and records diverse exploration after understanding stalls."
+  }
+}

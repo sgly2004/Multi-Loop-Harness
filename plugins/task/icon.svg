@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" fill="none">
+  <rect x="7" y="8" width="22" height="20" rx="4" fill="url(#dsh-task-icon)" fill-opacity="0.9"/>
+  <path d="M12 15.5H24M12 20.5H20" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="dsh-task-icon" x1="18" y1="8" x2="18" y2="28" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7AC2FF"/>
+      <stop offset="1" stop-color="#3E57D8"/>
+    </linearGradient>
+  </defs>
+</svg>

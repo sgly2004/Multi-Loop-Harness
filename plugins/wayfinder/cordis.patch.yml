@@ -1,0 +1,4 @@
+- insert:
+    - id: wayfinder
+      name: "@local/dsh-wayfinder"
+      config: {}

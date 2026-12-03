@@ -1,0 +1,22 @@
+{
+  "name": "@local/dsh-wayfinder",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "长期项目的地图、启动许可和结果适用性，以及项目地图看板。",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["src", "client.js", "locale", "icon.svg", "cordis.patch.yml"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar"]
+    }
+  }
+}

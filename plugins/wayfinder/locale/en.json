@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Wayfinder",
+    "description": "Maintains the project map, start permission, and result applicability. The sidebar entry opens the current map."
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "@local/research-harness",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared store for the Task, Wayfinder and AutoResearch plugins. This package is not itself a plugin.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tools": "./src/plugin.ts"
+  },
+  "files": ["src"]
+}
