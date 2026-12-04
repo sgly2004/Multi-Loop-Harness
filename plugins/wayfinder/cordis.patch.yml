@@ -5,4 +5,4 @@
         dataDir: /Users/liuqiyuan/Documents/RSI/dsh-rsi/.dsh-home/longterm/longterm.sqlite
         agentBin: /Users/liuqiyuan/.local/bin/agent
         model: grok-4.7-medium
-        maxModelCalls: 24
+        maxModelCalls: 48

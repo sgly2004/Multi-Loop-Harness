@@ -1,5 +1,4 @@
-import { spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { LoopError } from './errors.ts'
 import { loadSkill } from './skills.ts'
@@ -22,6 +21,7 @@ export interface RoleReply {
   text: string
   sessionId: string
   files?: Record<string, string>
+  trace?: { sessionId?: string, fromSeq?: number, toSeq?: number, unavailable?: string }
 }
 
 export interface RoleModel {
@@ -67,7 +67,8 @@ export class LongTermEngine {
       await this.drain(goalId, model)
       const after = String(this.store.goal(goalId)['status'])
       if (TERMINAL.has(after)) return this.store.view(goalId)
-      const quiet = this.store.pendingEvents(goalId).length === 0 && this.store.runningCount(goalId) === 0 && this.store.ready(goalId).length === 0
+      if (this.store.runningCount(goalId) > 0) return this.store.view(goalId)
+      const quiet = this.store.pendingEvents(goalId).length === 0 && this.store.ready(goalId).length === 0
       if (quiet && this.waitingForFuture(goalId)) return this.store.view(goalId)
       if (quiet) {
         const streak = this.store.bumpEmpty(goalId)
@@ -136,10 +137,10 @@ export class LongTermEngine {
       }
       const epoch = Number(this.store.goal(goalId)['execution_epoch'])
       if (this.stopped(goalId, epoch)) {
-        this.store.finishRun(runId, 'cancelled', '停止后丢弃这次决定', { prompt, output: reply.text })
+        this.store.finishRun(runId, 'cancelled', '停止后丢弃这次决定', runTrace(reply, prompt))
         return
       }
-      this.store.finishRun(runId, 'finished', undefined, { prompt, output: reply.text })
+      this.store.finishRun(runId, 'finished', undefined, runTrace(reply, prompt))
       await this.apply(goalId, session, decision, epoch)
       this.store.consumeEvents(goalId, events.map(event => Number(event['id'])))
       this.log(goalId, { tick: 'owner', decision })
@@ -162,6 +163,11 @@ export class LongTermEngine {
 
   private async apply(goalId: string, session: string, decision: OwnerDecision, epoch: number): Promise<void> {
     if (this.stopped(goalId, epoch)) return
+    const record = decision as OwnerDecision & { type?: string }
+    if ((!record.actions || record.actions.length === 0) && record.type) {
+      const { actions: _ignored, ...action } = record
+      record.actions = [action]
+    }
     if (decision.map) this.store.updateMap(goalId, decision.map, session)
     for (const item of decision.evaluations ?? []) {
       this.store.evaluate(goalId, session, item)
@@ -206,13 +212,19 @@ export class LongTermEngine {
       } else if (type === 'dispatch_ready') {
         acted = true
       } else if (type === 'milestone') {
+        const status = action['status'] === 'planned' || action['status'] === 'superseded' || action['status'] === 'cancelled' ? action['status'] : 'reached'
         await this.store.milestone(goalId, {
-          title: String(action['title']),
+          title: String(action['title'] ?? ''),
           objective: String(action['objective'] ?? '汇报路线变化'),
           criteria: String(action['criteria'] ?? ''),
           body: String(action['body'] ?? ''),
           taskIds: asIds(action['taskIds']),
+          status,
+          milestoneId: action['milestoneId'] ? String(action['milestoneId']) : undefined,
         })
+        acted = true
+      } else if (type === 'retry_milestone') {
+        await this.store.redeliver(goalId, String(action['milestoneId'] ?? action['id'] ?? ''))
         acted = true
       } else if (type === 'wait') {
         const minutes = Number(action['minutes'] ?? 1)
@@ -227,7 +239,7 @@ export class LongTermEngine {
     for (const task of this.store.tasks(goalId)) {
       if (task.status !== 'in_review') continue
       const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
-      if (pending?.id) await this.reviewOnce(goalId, task.id, pending.id, model)
+      if (pending?.id) await this.reviewOnce(goalId, task.id, pending.id, model, true)
     }
     const started = new Set<string>()
     const inflight = new Set<Promise<void>>()
@@ -237,7 +249,7 @@ export class LongTermEngine {
       if (room <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
       const ready = this.store.ready(goalId).filter(task => !started.has(task.id)).slice(0, room)
       for (const task of ready) {
-        if (this.store.callsLeft(goalId) < 2) {
+        if (!this.store.reserve(goalId, 2)) {
           this.finish(goalId, 'exhausted', '剩余预算不够再完成一轮执行和验收。保持原模型。')
           return
         }
@@ -264,65 +276,120 @@ export class LongTermEngine {
     const attemptNo = Number((this.store.db.prepare('SELECT n FROM lt_attempts WHERE id = ?').get(claimed.attemptId) as { n: number }).n)
     const prior = this.store.db.prepare(`SELECT defects_json FROM lt_reviews WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`).get(taskId) as { defects_json?: string } | undefined
     const resume = attemptNo > 1 ? this.store.previousExecutorChat(taskId) ?? undefined : undefined
-    this.store.charge(goalId)
-    const prompt = executorPrompt(executor, claimed.dir, workspace, attemptNo, prior?.defects_json, resume)
-    const runId = this.store.recordRun({
-      longTermId: goalId, role: 'executor', taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, modelRoute: mandate.modelRoute, state: 'running',
-    })
-    let reply: RoleReply
+    let unused = 2
+    const take = () => {
+      this.store.charge(goalId)
+      this.store.release(goalId, 1)
+      unused -= 1
+    }
     try {
-      reply = await model.complete({
-        role: 'executor',
-        cwd: workspace,
-        tools: mandate.allowedTools.some(tool => tool === 'write' || tool === 'shell'),
-        modelRoute: mandate.modelRoute,
-        goalId,
-        resumeSessionId: resume,
-        allowedTools: mandate.allowedTools,
-        prompt,
+      take()
+      const prompt = executorPrompt(this.store, goalId, executor, claimed.dir, workspace, attemptNo, prior?.defects_json, resume)
+      const runId = this.store.recordRun({
+        longTermId: goalId, role: 'executor', taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, modelRoute: mandate.modelRoute, state: 'running',
       })
-    } catch (error) {
-      this.store.finishRun(runId, 'failed', error instanceof Error ? error.message : String(error), { prompt, output: '' })
-      this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
-      return
+      let reply: RoleReply
+      try {
+        reply = await model.complete({
+          role: 'executor',
+          cwd: workspace,
+          tools: mandate.allowedTools.some(tool => tool === 'write' || tool === 'shell'),
+          modelRoute: mandate.modelRoute,
+          goalId,
+          resumeSessionId: resume,
+          allowedTools: mandate.allowedTools,
+          prompt,
+        })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
+        this.store.enqueue(goalId, error instanceof LoopError && error.code === 'SKILL' ? 'skill.blocked' : 'task.failed', { taskId, error: message }, `exec:${claimed.attemptId}`)
+        this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
+        return
+      }
+      if (reply.sessionId) this.store.rememberChat(claimed.attemptId, reply.sessionId)
+      writeReplyFiles(claimed.dir, reply.files)
+      const submissionPath = join(claimed.dir, 'submission.json')
+      if (!existsSync(submissionPath)) {
+        try { writeFileSync(submissionPath, JSON.stringify(extractJson(reply.text))) } catch { /* the reply had no submission object */ }
+      }
+      let body: unknown
+      try {
+        body = JSON.parse(readFileSync(submissionPath, 'utf8'))
+      } catch {
+        this.store.finishRun(runId, 'failed', 'exit without submission', runTrace(reply, prompt))
+        this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
+        return
+      }
+      const submitted = this.store.submit({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
+      this.store.finishRun(runId, 'finished', undefined, runTrace(reply, prompt))
+      if (submitted.rejected) return
+      if (this.store.callsLeft(goalId) <= 0) {
+        this.finish(goalId, 'exhausted', '预算在验收前用完。提交已保留，任务未自动通过。')
+        return
+      }
+      take()
+      await this.reviewOnce(goalId, taskId, submitted.submissionId, model, false)
+    } finally {
+      this.store.release(goalId, unused)
     }
-    if (reply.sessionId) this.store.rememberChat(claimed.attemptId, reply.sessionId)
-    writeReplyFiles(claimed.dir, reply.files)
-    const submissionPath = join(claimed.dir, 'submission.json')
-    let body: unknown
-    try {
-      body = JSON.parse(readFileSync(submissionPath, 'utf8'))
-    } catch {
-      this.store.finishRun(runId, 'failed', 'exit without submission', { prompt, output: reply.text })
-      this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
-      return
-    }
-    const submitted = this.store.submit({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
-    this.store.finishRun(runId, 'finished', undefined, { prompt, output: reply.text })
-    if (submitted.rejected) return
-    if (this.store.callsLeft(goalId) <= 0) {
-      this.finish(goalId, 'exhausted', '预算在验收前用完。提交已保留，任务未自动通过。')
-      return
-    }
-    await this.reviewOnce(goalId, taskId, submitted.submissionId, model)
   }
 
   async reviewSubmission(goalId: string, taskId: string, submissionId: string, model: RoleModel): Promise<void> {
-    await this.reviewOnce(goalId, taskId, submissionId, model)
+    await this.reviewOnce(goalId, taskId, submissionId, model, true)
   }
 
-  private async reviewOnce(goalId: string, taskId: string, submissionId: string, model: RoleModel): Promise<void> {
+  async absorbOwnerReply(goalId: string, text: string, trace?: RoleReply['trace']): Promise<void> {
+    this.fireFallback(goalId)
+    const session = String(this.store.goal(goalId)['owner_session_id'])
+    if (!this.store.acquireLease(goalId, session)) return
+    const events = this.store.pendingEvents(goalId)
+    try {
+      this.store.charge(goalId)
+      const mandate = this.store.mandate(goalId)
+      const runId = this.store.recordRun({ longTermId: goalId, role: 'owner', sessionId: session, modelRoute: mandate.modelRoute, state: 'running' })
+      const decision = extractJson(text) as OwnerDecision
+      const epoch = Number(this.store.goal(goalId)['execution_epoch'])
+      if (this.stopped(goalId, epoch)) {
+        this.store.finishRun(runId, 'cancelled', '停止后丢弃这次决定', { output: text, ...trace })
+        return
+      }
+      this.store.finishRun(runId, 'finished', undefined, { output: text, ...trace })
+      await this.apply(goalId, session, decision, epoch)
+      this.store.consumeEvents(goalId, events.map(event => Number(event['id'])))
+      this.log(goalId, { tick: 'schedule', decision })
+    } finally {
+      this.store.releaseLease(goalId, session)
+    }
+  }
+
+  async dispatch(goalId: string, model: RoleModel): Promise<unknown> {
+    const status = String(this.store.goal(goalId)['status'])
+    if (TERMINAL.has(status)) return this.store.view(goalId)
+    await this.drain(goalId, model)
+    return this.store.view(goalId)
+  }
+
+  private async reviewOnce(goalId: string, taskId: string, submissionId: string, model: RoleModel, charge: boolean): Promise<void> {
     const bound = this.store.beginReview(taskId, submissionId)
     const meta = this.store.meta(taskId)
     const reviewer = JSON.parse(String(meta['reviewer_json'])) as RoleSpec
     const mandate = this.store.mandate(goalId)
     const submission = (this.store.view(goalId) as { tasks: { id: string, submissions: { id: string, body: unknown }[] }[] }).tasks
       .find(task => task.id === taskId)?.submissions.find(item => item.id === submissionId)
-    this.store.charge(goalId)
+    if (charge) this.store.charge(goalId)
     const workspace = String(this.store.goal(goalId)['workspace'])
     const attemptDir = join(workspace, '.longterm', 'attempts', String(this.store.submission(submissionId)['attempt_id']))
-    const verification = verifySubmission(workspace, submission?.body, reviewer.outputContract)
-    const prompt = reviewerPrompt(reviewer, submission?.body, artifactExcerpt(workspace, attemptDir), verification)
+    const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
+    const verification = verifySubmission(workspace, executor.outputContract)
+    let prompt = ''
+    try {
+      prompt = reviewerPrompt(this.store, goalId, reviewer, submission?.body, artifactExcerpt(workspace, attemptDir), verification, attemptDir)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.store.enqueue(goalId, 'skill.blocked', { taskId, error: message }, `skill-review:${taskId}`)
+      return
+    }
     const runId = this.store.recordRun({
       longTermId: goalId, role: 'reviewer', taskId, attemptId: bound.attemptId, sessionId: bound.sessionId, modelRoute: mandate.modelRoute, state: 'running',
     })
@@ -337,27 +404,31 @@ export class LongTermEngine {
         prompt,
       })
     } catch (error) {
-      this.store.finishRun(runId, 'failed', error instanceof Error ? error.message : String(error), { prompt, output: '' })
-      this.store.review({
-        taskId, submissionId, reviewerSessionId: bound.sessionId, verdict: 'REJECT', defects: ['reviewer 没有完成判断'], evidence: [],
-      })
+      const message = error instanceof Error ? error.message : String(error)
+      this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
+      this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: message }, `review-fail:${submissionId}:${this.store.now()}`)
       return
     }
-    this.store.finishRun(runId, 'finished', undefined, { prompt, output: reply.text })
+    this.store.finishRun(runId, 'finished', undefined, runTrace(reply, prompt))
     let verdict: { verdict?: string, score?: number, defects?: string[], evidence?: string[], verification?: unknown[] }
     try {
       verdict = extractJson(reply.text) as { verdict?: string, score?: number, defects?: string[], evidence?: string[] }
     } catch {
       verdict = { verdict: 'REJECT', defects: ['验收输出不是 JSON'], evidence: [] }
     }
-    const name = verdict.verdict === 'PASS' || verdict.verdict === 'REVISE' || verdict.verdict === 'REJECT' ? verdict.verdict : 'REJECT'
+    let name = verdict.verdict === 'PASS' || verdict.verdict === 'REVISE' || verdict.verdict === 'REJECT' ? verdict.verdict : 'REJECT'
+    const defects = [...(verdict.defects ?? [])]
+    if (name === 'PASS' && verification.some(item => !item.ok)) {
+      name = 'REVISE'
+      defects.push('确定性核对失败，宿主拒绝 PASS')
+    }
     const result = this.store.review({
       taskId,
       submissionId,
       reviewerSessionId: bound.sessionId,
       verdict: name,
       score: verdict.score,
-      defects: verdict.defects ?? ['验收输出无法解析，按 REJECT 处理，不视为通过'],
+      defects: defects.length > 0 ? defects : (name === 'PASS' ? [] : ['验收输出无法解析，按 REJECT 处理，不视为通过']),
       evidence: verdict.evidence ?? [],
       verification: [...verification, ...(verdict.verification ?? [])],
     })
@@ -373,6 +444,7 @@ export class LongTermEngine {
       if (task.status === 'done' || task.status === 'canceled') continue
       try { this.store.provider.cancel(task.id, this.store.provider.getTask(task.id).version, owner) } catch { /* already terminal */ }
     }
+    for (const task of this.store.tasks(goalId)) this.store.ensureEvaluation(task.id)
     this.store.releaseLease(goalId, owner.sessionId)
     this.store.note('goal.finished', { goalId, status: allowed, report })
     this.log(goalId, { finish: { status: allowed, report } })
@@ -387,6 +459,17 @@ export class LongTermEngine {
 
 function dirnameSafe(path: string): string {
   return path.slice(0, path.lastIndexOf('/')) || '.'
+}
+
+function runTrace(reply: RoleReply, prompt?: string): { prompt?: string, output: string, sessionId?: string, fromSeq?: number, toSeq?: number, unavailable?: string } {
+  return {
+    prompt,
+    output: reply.text,
+    sessionId: reply.trace?.sessionId || reply.sessionId || undefined,
+    fromSeq: reply.trace?.fromSeq,
+    toSeq: reply.trace?.toSeq,
+    unavailable: reply.trace?.unavailable,
+  }
 }
 
 export function extractJson(text: string): unknown {
@@ -434,13 +517,13 @@ function writeReplyFiles(dir: string, files: Record<string, string> | undefined)
   }
 }
 
-function ownerPrompt(store: LongTermStore, goalId: string, events: unknown[]): string {
+export function ownerPrompt(store: LongTermStore, goalId: string, events: unknown[]): string {
   const view = store.view(goalId) as { goal: string, map: unknown, budget: Mandate, callsLeft: number, tasks: unknown[], frontier: unknown }
   const workspace = String(store.goal(goalId)['workspace'])
   return [
     '你是该长程目标的唯一维护者，不是一次性规划者。先确定 Destination。只给已经清楚的问题建 ticket。Fog 保持未说清的未知。',
     '每个任务都要设计 executor 和 reviewer 的 role、instruction、skills、inputRefs、outputContract、acceptanceCriteria，并且 modelRoute 必须等于授权模型。',
-    '任务结束后根据实际提交改地图和依赖。通过不等于继续原路线。证据不够就结束，不要编造正结果。',
+    '任务结束后根据实际提交改地图和依赖。通过不等于继续原路线。routeValid 为 false 表示交付曾经通过，但决定已变，不能再当作当前依据。看到 decision.invalidated 要改依赖或新开任务，不要把失效结果写成仍然有效。证据不够就结束，不要编造正结果。',
     '只输出一个 JSON 对象。示例：{"map":{"destination":"...","fog":["还不知道的一点"],"outOfScope":["不做的事"]},"actions":[{"type":"create_task","title":"...","kind":"decision","objective":"...","rationale":"...","dependsOn":[],"executor":{"role":"...","instruction":"...","skills":["investigate"],"inputRefs":["workspace"],"outputContract":{"requiredFields":["result"],"requiredArtifacts":["submission.json"]},"acceptanceCriteria":["有 result"],"modelRoute":"必须等于授权模型"},"reviewer":{"role":"...","instruction":"只检查提交，不要补结果","skills":["independent-review"],"inputRefs":["submission"],"outputContract":{"requiredFields":["verdict"]},"acceptanceCriteria":["证据和结论一致"],"modelRoute":"必须等于授权模型"}},{"type":"dispatch_ready"}]}',
     '等待用 {"type":"wait","minutes":1,"reason":"为什么现在不能继续"}，minutes 至少为 1，宿主到点自己继续。阶段汇报用 {"type":"milestone","title":"...","body":"..."}。结束用 {"type":"finish","status":"completed","report":"..."}。',
     `授权模型：${view.budget.modelRoute}。剩余调用：${view.callsLeft}。`,
@@ -450,30 +533,33 @@ function ownerPrompt(store: LongTermStore, goalId: string, events: unknown[]): s
   ].join('\n')
 }
 
-function executorPrompt(spec: RoleSpec, dir: string, workspace: string, attempt: number, defectsJson?: string, resume?: string): string {
+function executorPrompt(store: LongTermStore, goalId: string, spec: RoleSpec, dir: string, workspace: string, attempt: number, defectsJson?: string, resume?: string): string {
   return [
     `角色：${spec.role}`,
     spec.instruction,
     skillBlock(spec.skills),
-    `输入材料：${resolveInputs(workspace, dir, spec.inputRefs)}`,
+    `输入材料：${resolveInputs(store, goalId, workspace, dir, spec.inputRefs)}`,
     `工作区：${workspace}`,
     resume ? `恢复原执行会话 ${resume}。保留该会话里已经写过的文件，只按缺陷修订，不要整包重跑已完成的实验。` : '这是这个任务的第一次执行。',
     `第 ${attempt} 次提交`,
     defectsJson ? `上一轮验收缺陷：${defectsJson}` : '没有上一轮缺陷',
     `必须把正式提交写到 ${join(dir, 'submission.json')}。`,
+    'Cursor 的 Ask 模式只是模型通道，不代表不能交付。写工作区文件时使用会话里已有的写文件工具，由 DSH 执行；不要把 Ask 模式解释成失败。回复的最后再放提交 JSON，宿主会把它写成 submission.json。',
     `JSON 需要 summary 和 fields，字段合同为 ${JSON.stringify(spec.outputContract)}。`,
     '不要写 PASS，不要把自己标成完成。',
   ].join('\n')
 }
 
-function reviewerPrompt(spec: RoleSpec, body: unknown, artifacts: string, verification: { op: string, ok: boolean, detail: string }[]): string {
+function reviewerPrompt(store: LongTermStore, goalId: string, spec: RoleSpec, body: unknown, artifacts: string, verification: { op: string, ok: boolean, detail: string }[], attemptDir: string): string {
+  const workspace = String(store.goal(goalId)['workspace'])
   return [
     `角色：${spec.role}`,
     spec.instruction,
     skillBlock(spec.skills),
+    `输入材料：${resolveInputs(store, goalId, workspace, attemptDir, spec.inputRefs)}`,
     `验收条件：${(spec.acceptanceCriteria ?? []).join('；')}`,
     `合同：${JSON.stringify(spec.outputContract)}`,
-    `宿主重读了合同产物，并重跑了提交里的 command。只有核对结果里 ok 为 false 时才不能 PASS；没有核对项就按提交和产物判断。`,
+    `宿主只核对自己能安全读取的合同产物。ok 为 false 时不能 PASS。宿主不会执行提交者自己写的命令。`,
     `核对过程：${JSON.stringify(verification)}`,
     `原始产物摘录：${artifacts || '没有读到合同要求之外的文件'}`,
     `只输出 JSON：{"verdict":"PASS|REVISE|REJECT","score":0,"defects":[],"evidence":[],"verification":[]}。不要补造缺失结果，不要改执行者的文件。`,
@@ -481,50 +567,41 @@ function reviewerPrompt(spec: RoleSpec, body: unknown, artifacts: string, verifi
   ].join('\n')
 }
 
-function verifySubmission(workspace: string, body: unknown, contract: unknown): { op: string, ok: boolean, detail: string }[] {
+function verifySubmission(workspace: string, contract: unknown): { op: string, ok: boolean, detail: string }[] {
   const checks: { op: string, ok: boolean, detail: string }[] = []
   const required = contract && typeof contract === 'object' && Array.isArray((contract as { requiredArtifacts?: unknown }).requiredArtifacts)
     ? (contract as { requiredArtifacts: unknown[] }).requiredArtifacts.map(item => String(item))
     : []
+  const root = workspaceRoot(workspace)
   for (const name of required) {
     if (name === 'submission.json') continue
-    const path = join(workspace, name)
-    if (!path.startsWith(workspace)) {
+    if (name.includes('\0') || name.split('/').includes('..')) {
       checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
       continue
     }
+    const path = join(root, name)
     if (!existsSync(path)) {
       checks.push({ op: 'read', ok: false, detail: `${name} 不存在` })
       continue
     }
-    checks.push({ op: 'read', ok: true, detail: `${name}:${readFileSync(path, 'utf8').slice(0, 500)}` })
+    let resolved = path
+    try { resolved = realpathSync(path) } catch {
+      checks.push({ op: 'read', ok: false, detail: `${name} 无法确认位置` })
+      continue
+    }
+    if (resolved !== root && !resolved.startsWith(`${root}/`)) {
+      checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
+      continue
+    }
+    checks.push({ op: 'read', ok: true, detail: `${name}:${readFileSync(resolved, 'utf8').slice(0, 500)}` })
   }
-  const record = body && typeof body === 'object' ? body as { command?: unknown, fields?: { command?: unknown } } : {}
-  const command = typeof record.command === 'string'
-    ? record.command.trim()
-    : typeof record.fields?.command === 'string' ? record.fields.command.trim() : ''
-  if (!command) return checks
-  if (!safeReviewCommand(command)) {
-    checks.push({ op: 'exec', ok: false, detail: `拒绝重跑：${command}` })
-    return checks
-  }
-  const result = spawnSync('sh', ['-c', command], { cwd: workspace, timeout: 20_000, encoding: 'utf8' })
-  checks.push({
-    op: 'exec',
-    ok: result.status === 0,
-    detail: `exit ${result.status ?? 'null'}\n${result.stdout || ''}${result.stderr || ''}`.slice(0, 800),
-  })
   return checks
-}
-
-function safeReviewCommand(command: string): boolean {
-  return command.length > 0 && command.length < 400 && !/[;&|`$<>]|\brm\b|\bmv\b|\bdd\b|\bchmod\b|\bcurl\b|\bwget\b/.test(command)
 }
 
 function compactTasks(tasks: unknown[]): unknown[] {
   return (tasks as Record<string, unknown>[]).map(task => ({
     id: task['id'], identifier: task['identifier'], title: task['title'], phase: task['phase'], kind: task['kind'],
-    attemptCount: task['attemptCount'], blockers: task['blockers'],
+    routeValid: task['routeValid'], attemptCount: task['attemptCount'], blockers: task['blockers'],
     reviews: Array.isArray(task['reviews']) ? (task['reviews'] as { verdict?: string }[]).map(review => ({ verdict: review.verdict })) : [],
     evaluation: task['evaluation'],
     latestResult: latestResult(task['submissions']),
@@ -538,23 +615,49 @@ function latestResult(submissions: unknown): unknown {
 }
 
 function skillBlock(names: string[]): string {
-  const loaded = names.map(name => loadSkill(name)).filter(item => item !== null)
-  if (loaded.length === 0) return '技能正文：没有加载到。'
+  if (names.length === 0) throw new LoopError('SKILL', '必须写明要加载的 skills')
+  const loaded = names.map(name => {
+    const skill = loadSkill(name)
+    if (!skill) throw new LoopError('SKILL', `技能 ${name} 不存在或版本不符，停止派发并退回 Owner`)
+    return skill
+  })
   return loaded.map(skill => `技能 ${skill.name}@${skill.version} 路径 ${skill.path}\n${skill.body}`).join('\n')
 }
 
-function resolveInputs(workspace: string, attemptDir: string, refs: string[]): string {
+function resolveInputs(store: LongTermStore, goalId: string, workspace: string, attemptDir: string, refs: string[]): string {
   if (refs.length === 0) return '工作区'
+  const root = workspaceRoot(workspace)
   return refs.map(ref => {
     if (ref === 'workspace') return `workspace:${workspace}`
     if (ref === 'submission') {
       const path = join(attemptDir, 'submission.json')
       return existsSync(path) ? readFileSync(path, 'utf8').slice(0, 2000) : 'submission:还没有上一份提交'
     }
-    const path = ref.startsWith('/') ? ref : join(workspace, ref)
-    if (!path.startsWith(workspace) || !existsSync(path)) return `${ref}:缺失`
-    return `${ref}:${readFileSync(path, 'utf8').slice(0, 2000)}`
+    const upstream = acceptedUpstream(store, goalId, ref)
+    if (upstream) return upstream
+    if (ref.includes('\0') || ref.split('/').includes('..')) return `${ref}:拒绝，超出工作区`
+    const path = ref.startsWith('/') ? ref : join(root, ref)
+    if (!existsSync(path)) return `${ref}:缺失，不能当作证据`
+    let resolved = path
+    try { resolved = realpathSync(path) } catch { return `${ref}:无法确认位置` }
+    if (resolved !== root && !resolved.startsWith(`${root}/`)) return `${ref}:拒绝，超出工作区`
+    return `${ref}:${readFileSync(resolved, 'utf8').slice(0, 2000)}`
   }).join('\n')
+}
+
+function workspaceRoot(workspace: string): string {
+  if (!existsSync(workspace)) mkdirSync(workspace, { recursive: true })
+  return realpathSync(workspace)
+}
+
+function acceptedUpstream(store: LongTermStore, goalId: string, ref: string): string | undefined {
+  const task = store.tasks(goalId).find(item => item.id === ref || item.identifier === ref)
+  if (!task) return undefined
+  const review = store.db.prepare(`SELECT verdict FROM lt_reviews WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`).get(task.id) as { verdict?: string } | undefined
+  if (review?.verdict !== 'PASS' || store.basisStale(task.id)) return `${task.identifier}:已有验收，但当前路线不再采用这份依据`
+  const version = Number(store.meta(task.id)['resolution_version'] ?? 1)
+  const body = store.db.prepare(`SELECT body_json FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`).get(task.id) as { body_json?: string } | undefined
+  return `${task.identifier}@${version}:${String(body?.body_json ?? '').slice(0, 2000)}`
 }
 
 function artifactExcerpt(workspace: string, attemptDir: string): string {

@@ -14,6 +14,17 @@ window.__ModuleLoader__.load({
       ['cancelled', 'Cancelled'],
       ['backlog', 'Backlog'],
     ]
+    let openSession = function () {}
+    let openSchedule = function () {}
+    let openFile = function () {}
+    function sessionLink(h, id, label) {
+      if (!id || String(id).indexOf(':') >= 0) return h('span', null, label || id || '未建立')
+      return h('button', { type: 'button', style: linkButton, onClick: () => openSession(id) }, label || id)
+    }
+    function fileAddress(sessionId, path) {
+      const encoded = String(path).replace(/\\/g, '/').split('/').map(part => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/')
+      return 'dsh-resource://file/session/' + encodeURIComponent(sessionId).replace(/%3A/gi, ':') + '/' + encoded
+    }
     function Icon({ size }) {
       return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
         h('circle', { cx: 6, cy: 16, r: 1.7, stroke: 'currentColor', strokeWidth: 1.6 }),
@@ -77,7 +88,11 @@ window.__ModuleLoader__.load({
             h('div', { style: meta }, 'Long term'),
             h('h1', { style: titleStyle }, goal.title),
             h('div', { style: meta }, goal.status + ' · ' + goal.ownerSessionId + ' · 模型 ' + (goal.modelCalls ?? '未记录') + '/' + (goal.budget ? goal.budget.maxModelCalls : '未记录')),
-            h('div', { style: meta }, 'DSH session ' + (goal.dshSessionId || '未建立') + ' · job ' + (goal.dshJobId || '未建立') + ' · schedule ' + (goal.dshScheduleId || '未建立')),
+            h('div', { style: meta }, [
+              'DSH ', sessionLink(h, goal.dshSessionId, goal.dshSessionId || '会话未建立'),
+              ' · ', goal.dshJobId ? sessionLink(h, goal.dshSessionId, '作业 ' + goal.dshJobId) : '作业未建立',
+              ' · ', goal.dshScheduleId ? h('button', { type: 'button', style: linkButton, onClick: () => openSchedule() }, '日程 ' + goal.dshScheduleId) : '日程未建立',
+            ]),
           ]),
           h('div', { style: { display: 'flex', gap: '8px' } }, [
             h('select', { 'aria-label': '目标', value: goal.id, onChange: event => setGoalId(event.target.value), style: field }, (board.goals || []).map(item => h('option', { key: item.id, value: item.id }, item.id + ' ' + item.status))),
@@ -90,12 +105,15 @@ window.__ModuleLoader__.load({
           style: { ...tabButton, fontWeight: tab === name ? 700 : 500 },
         }, { overview: 'Overview', issues: 'Issues', milestones: 'Milestones', runs: 'Runs' }[name]))),
         error ? h('p', null, error) : null,
-        current ? detail(h, current, tasks, setTaskId) : tab === 'overview' ? overview(h, goal, task => { setTab('issues'); setTaskId(task.id) }) : tab === 'issues' ? issues(h, visible, tasks.length, { query, setQuery, kind, setKind, quick, setQuick, layout, setLayout }, setTaskId) : tab === 'milestones' ? milestones(h, goal) : runs(h, goal),
+        current ? detail(h, current, tasks, setTaskId, goal.dshSessionId) : tab === 'overview' ? overview(h, goal, task => { setTab('issues'); setTaskId(task.id) }) : tab === 'issues' ? issues(h, visible, tasks.length, { query, setQuery, kind, setKind, quick, setQuick, layout, setLayout }, setTaskId) : tab === 'milestones' ? milestones(h, goal) : runs(h, goal),
       ])
     }
     return {
-      inject: ['slots'],
+      inject: ['slots', 'uiWorkspace', 'layout', 'sidebarRight'],
       apply(ctx) {
+        openSession = id => ctx.uiWorkspace.openSession(id)
+        openSchedule = () => ctx.layout.selectPanel('schedules')
+        openFile = (sessionId, path) => ctx.sidebarRight.openResource(fileAddress(sessionId, path))
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'dsh-wayfinder' }, Page))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: 'dsh-wayfinder', order: 41, label: () => 'Long term',
@@ -109,7 +127,12 @@ window.__ModuleLoader__.load({
           block(h, 'Destination', [h('p', null, goal.map.destination || goal.goal), h('p', { style: meta }, (goal.map.constraints || []).join(' · ') || '约束未记录')]),
           block(h, '最近汇报', latest ? [h('strong', null, latest.title), h('p', null, latest.report ? latest.report.body : '未记录')] : [h('p', { style: meta }, '还没有里程碑')]),
           block(h, 'Frontier（' + goal.frontier.length + '）', goal.frontier.length ? goal.frontier.map(task => h('button', { key: task.id, type: 'button', style: linkButton, onClick: () => openTask(task) }, task.title)) : [h('p', { style: meta }, '当前没有可执行任务')]),
-          block(h, 'Decisions so far', (goal.map.decisions || []).length ? goal.map.decisions.map(item => h('p', { key: item.taskId }, item.title + '：' + item.answer)) : [h('p', { style: meta }, '还没有被证据改写的决策')]),
+          block(h, 'Decisions so far', (goal.map.decisions || []).length ? goal.map.decisions.map(item => {
+            const task = (goal.tasks || []).find(row => row.id === item.taskId)
+            const mark = task && task.routeValid === false ? ' · 已失效' : ''
+            return h('p', { key: item.taskId }, item.title + '：' + item.answer + mark)
+          }) : [h('p', { style: meta }, '还没有被证据改写的决策')]),
+          block(h, '路线历史', (goal.decisionHistory || []).length ? goal.decisionHistory.map(item => h('p', { key: item.revision + item.taskId + item.answer, style: meta }, 'r' + item.revision + ' ' + item.title + '：' + item.answer + (item.superseded ? ' · 已被取代' : ''))) : [h('p', { style: meta }, '还没有旧决定')]),
           block(h, 'Not yet specified', (goal.map.fog || []).length ? goal.map.fog.map(item => h('p', { key: item }, item)) : [h('p', { style: meta }, '没有留下 Fog')]),
           h('p', { style: meta }, 'Out of scope：' + ((goal.map.outOfScope || []).join('、') || '未记录')),
         ]),
@@ -151,7 +174,7 @@ window.__ModuleLoader__.load({
               h('span', null, task.kind),
               h('span', null, task.executor.role),
               h('span', null, task.attemptCount + '/' + task.attemptBudget),
-              h('span', { style: meta }, task.blockers.map(item => item.identifier).join(', ') || '—'),
+              h('span', { style: meta }, (task.routeValid === false ? '已失效 · ' : '') + (task.blockers.map(item => item.identifier).join(', ') || '—')),
             ])),
           ])),
       ])
@@ -161,7 +184,8 @@ window.__ModuleLoader__.load({
       if (!rows.length) return h('p', { style: empty }, '还没有汇报。里程碑不是任务计数，也不是审批。')
       return h('div', null, rows.map(item => h('article', { key: item.id, style: card }, [
         h('h2', { style: { fontSize: '15px' } }, item.title),
-        h('p', { style: meta }, item.status + ' · ' + (item.notified ? '已送达 ' + (item.delivery || '') : '未送达') + ' · ' + item.criteria),
+        h('p', { style: meta }, item.status + ' · ' + (item.notified ? '已入会话 ' + (item.delivery || '') : '未送达 ' + (item.delivery || '')) + ' · ' + item.criteria),
+        h('p', { style: meta }, item.trace ? '轨迹 ' + (item.trace.fromSeq ?? item.trace.fromRun ?? '无') + '–' + (item.trace.toSeq ?? item.trace.toRun ?? '无') : '轨迹未记录'),
         h('p', null, item.report ? item.report.body : '报告未记录'),
       ])))
     }
@@ -169,19 +193,19 @@ window.__ModuleLoader__.load({
       const rows = goal.runs || []
       if (!rows.length) return h('p', { style: empty }, '还没有运行。')
       return h('table', { style: { width: '100%', borderCollapse: 'collapse' } }, [
-        h('thead', null, h('tr', null, ['角色', '任务', '模型', '状态', '会话', '错误'].map(label => h('th', { key: label, style: cell }, label)))),
+        h('thead', null, h('tr', null, ['角色', '任务', '模型', '状态', '会话', '轨迹', '错误'].map(label => h('th', { key: label, style: cell }, label)))),
         h('tbody', null, rows.map(run => h('tr', { key: run.id }, [
           h('td', { style: cell }, run.role),
           h('td', { style: cell }, run.taskId || 'owner'),
           h('td', { style: cell }, run.model),
           h('td', { style: cell }, run.state),
-          h('td', { style: cell }, run.sessionId),
-          h('td', { style: cell }, run.outputExcerpt || ''),
+          h('td', { style: cell }, sessionLink(h, run.sessionId, run.sessionId)),
+          h('td', { style: cell }, run.trace && run.trace.fromSeq ? run.trace.fromSeq + '–' + run.trace.toSeq : (run.trace && run.trace.unavailable) || '—'),
           h('td', { style: cell }, run.error || '—'),
         ]))),
       ])
     }
-    function detail(h, task, tasks, select) {
+    function detail(h, task, tasks, select, sessionId) {
       return h('div', { style: split }, [
         h('article', null, [
           h('button', { type: 'button', style: linkButton, onClick: () => select('') }, '← Issues'),
@@ -203,10 +227,11 @@ window.__ModuleLoader__.load({
             h('p', { style: meta }, 'Skills ' + (task.reviewer.skills || []).join(', ')),
           ]),
           block(h, 'Attempts', task.attempts.length ? task.attempts.map(attempt => h('div', { key: attempt.id, style: { marginBottom: '8px' } }, [
-            h('div', null, '#' + attempt.n + ' ' + attempt.role + ' · ' + attempt.status + ' · ' + attempt.sessionId),
+            h('div', null, ['#' + attempt.n + ' ' + attempt.role + ' · ' + attempt.status + ' · ', sessionLink(h, attempt.cursorChatId || attempt.sessionId, attempt.cursorChatId || attempt.sessionId)]),
             attempt.cursorChatId ? h('div', { style: meta }, 'Cursor ' + attempt.cursorChatId) : null,
             h('div', { style: meta }, (task.reviews.find(review => review.sessionId === attempt.sessionId) || {}).verdict || ''),
           ])) : [h('p', { style: meta }, '还没有尝试')]),
+          block(h, '产物', (task.artifacts || []).length ? task.artifacts.map(item => h('div', { key: item.path }, item.present && sessionId ? h('button', { type: 'button', style: linkButton, onClick: () => openFile(sessionId, item.path) }, item.name) : h('span', null, item.name + (item.present ? '' : ' · 不存在')))) : [h('p', { style: meta }, '合同没有工作区产物')]),
           block(h, 'Submissions', (task.submissions || []).map(item => h('pre', { key: item.id, style: meta }, JSON.stringify(item.body)))),
           block(h, 'Reviews', (task.reviews || []).map(item => h('div', { key: item.submissionId + item.verdict, style: { marginBottom: '8px' } }, [
             h('div', null, item.verdict + ' · ' + (item.score ?? '无分数')),
@@ -226,7 +251,7 @@ window.__ModuleLoader__.load({
           block(h, 'Activity', task.activity.length ? task.activity.map(item => h('p', { key: item.at + item.kind, style: meta }, item.kind + ' · ' + item.actor)) : [h('p', { style: meta }, '没有活动')]),
         ]),
         h('aside', { style: side }, [
-          h('p', null, 'Status ' + task.phase),
+          h('p', null, 'Status ' + task.phase + (task.routeValid === false ? ' · 已验收但当前路线不再采用' : '')),
           h('p', null, 'Kind ' + task.kind),
           h('p', null, 'Budget ' + task.attemptCount + '/' + task.attemptBudget),
           h('p', null, 'Blocked by ' + (task.blockers.map(item => item.title).join(', ') || '无')),

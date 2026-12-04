@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { abortGoal, CursorRoleModel } from './cursor-model.ts'
-import { LongTermEngine } from './engine.ts'
+import { abortGoal } from './cursor-model.ts'
+import { LongTermEngine, ownerPrompt, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
 import { LoopError } from './errors.ts'
 import { LongTermStore, type Mandate } from './store.ts'
 
@@ -11,10 +11,30 @@ interface JobHandle {
   append(text: string): void
 }
 
+interface DshMessage {
+  id?: string
+  role?: string
+  content?: { type?: string, text?: string }[]
+  text?: string
+}
+
 interface DshAgent {
+  id?: string
+  followup?(message: unknown): void
+  whenIdle?(): Promise<void>
   inject(message: unknown): void
-  session: { deriveMessages?: () => { id?: string }[] }
+  session: {
+    id?: string
+    deriveMessages?: () => DshMessage[]
+    snapshotEvents?: () => { seq?: number, type?: string, data?: { content?: { text?: string }[], message?: { id?: string, role?: string, content?: { type?: string, text?: string }[] } } }[]
+  }
   inbox?: { nextTurn?: { id?: string }[], nextStep?: { id?: string }[] }
+}
+
+interface SubagentResult {
+  output?: { type?: string, text?: string }[]
+  diagnostic?: string
+  stopReason?: string
 }
 
 export interface DshServices {
@@ -33,6 +53,19 @@ export interface DshServices {
       timing: { kind: 'at', at: string }
       target?: { kind: 'session', sessionId: string }
     }): Promise<{ id: string }>
+    edit?(request: { id: string, action: 'delete' }): Promise<unknown>
+  }
+  subagents?: {
+    startActivation(spec: {
+      provider: string
+      parent: DshAgent
+      label: string
+      prompt: { type: 'text', text: string }[]
+      cwd?: string
+      signal: AbortSignal
+      delivery: 'caller'
+    }): Promise<{ childId: string, result: Promise<SubagentResult>, dispose(): Promise<void> }>
+    sendMessage?(sender: DshAgent, targetId: string, content: { type: 'text', text: string }[], options: { signal?: AbortSignal }): Promise<unknown>
   }
   sessionController?: {
     create(request: { cwd?: string }): Promise<{ sessionId: string }>
@@ -79,16 +112,25 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
   if (services?.sessionController && services.agents && services.sessions) {
     store.deliverNotice = (goalId, milestoneId, body) => deliverMilestone(goalId, milestoneId, body)
   }
-  for (const row of store.db.prepare(`SELECT id, status FROM lt_goals`).all() as { id: string, status: string }[]) {
-    if (row.status === 'waiting') arm(row.id)
+  const due: string[] = []
+  for (const row of store.db.prepare(`SELECT id, status, wait_json FROM lt_goals`).all() as { id: string, status: string, wait_json?: string }[]) {
+    if (row.status === 'waiting') {
+      const wait = row.wait_json ? JSON.parse(row.wait_json) as { at?: number, fired?: boolean } : {}
+      if (wait.fired || (wait.at ?? 0) <= Date.now()) due.push(row.id)
+      else arm(row.id)
+    }
     if (row.status === 'active') startRun(row.id)
   }
+  void recoverDueWaits(due)
   return current
 }
 
 export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | undefined): void {
   if (ctx.jobs) ctx.jobs.attachController('longterm')
   const app = runtime(config, ctx)
+  const events = ctx as { on?: (name: string, listener: (payload: { agent: DshAgent, status?: string }) => void) => void }
+  events.on?.('agent/turn-stopping', payload => { void absorbScheduleTurn(payload.agent) })
+  events.on?.('agent/status', payload => { if (payload.status === 'idle') void absorbScheduleTurn(payload.agent) })
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
@@ -158,9 +200,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
       const body = await request.json() as { id?: string, actorId?: string }
       try {
         const id = String(body.id)
-        const killed = abortGoal(id)
-        clearTimeout(timers.get(id))
-        app.store.stop(id, body.actorId || 'user:local')
+        const killed = stopGoal(id, body.actorId || 'user:local')
         return json({ id, status: 'cancelled', killed })
       } catch (error) {
         const message = error instanceof LoopError ? error.message : String(error)
@@ -170,27 +210,32 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
   })
 }
 
-const timers = new Map<string, ReturnType<typeof setTimeout>>()
+const stops = new Map<string, AbortController>()
+const scheduledAt = new Map<string, number>()
 
-export function watchWait(read: () => { at: number, fired?: boolean } | null, start: () => void, now = Date.now): ReturnType<typeof setTimeout> | undefined {
-  const wait = read()
-  if (!wait || wait.fired) return undefined
-  return setTimeout(start, Math.max(0, wait.at - now()))
+export function goalSignal(id: string): AbortSignal {
+  const existing = stops.get(id)
+  if (existing && !existing.signal.aborted) return existing.signal
+  const controller = new AbortController()
+  stops.set(id, controller)
+  return controller.signal
+}
+
+export function stopGoal(id: string, actor: string): number {
+  stops.get(id)?.abort()
+  stops.delete(id)
+  const killed = abortGoal(id)
+  const app = current
+  const scheduleId = app?.store.goal(id)['dsh_schedule_id']
+  if (scheduleId && app?.services?.schedule?.edit) void app.services.schedule.edit({ id: String(scheduleId), action: 'delete' })
+  app?.store.stop(id, actor)
+  return killed
 }
 
 export function arm(id: string): void {
   const app = current
   if (!app) return
-  clearTimeout(timers.get(id))
   if (String(app.store.goal(id)['status']) === 'cancelled') return
-  const timer = watchWait(() => {
-    const raw = app.store.goal(id)['wait_json']
-    return raw ? JSON.parse(String(raw)) as { at: number, fired?: boolean } : null
-  }, () => {
-    timers.delete(id)
-    startRun(id)
-  })
-  if (timer) timers.set(id, timer)
   void recordSchedule(id)
 }
 
@@ -198,20 +243,26 @@ async function recordSchedule(id: string): Promise<void> {
   const app = current
   if (!app?.services?.schedule) return
   const goal = app.store.goal(id)
-  if (goal['dsh_schedule_id']) return
   const raw = goal['wait_json']
   if (!raw) return
   const wait = JSON.parse(String(raw)) as { at: number, fired?: boolean, reason?: string }
   if (wait.fired || wait.at <= Date.now()) return
+  if (scheduledAt.get(id) === wait.at && goal['dsh_schedule_id']) return
+  const previous = goal['dsh_schedule_id']
+  if (previous && app.services.schedule.edit) {
+    try { await app.services.schedule.edit({ id: String(previous), action: 'delete' }) } catch { /* already gone */ }
+  }
   const sessionId = await ensureSession(id)
   if (!sessionId) return
   try {
+    const events = app.store.pendingEvents(id).map(event => ({ type: event['type'], payload: JSON.parse(String(event['payload_json'])) }))
     const entry = await app.services.schedule.create({
       title: `longterm ${id}`.slice(0, 120),
-      prompt: `[longterm-wake] goal=${id}\n${wait.reason || '定时兜底'}\n宿主会继续这个目标自己的循环。不要调用工具，不要修改文件，只回复 ack。`,
+      prompt: `[longterm-wake] goal=${id}\n这是第 ${app.store.wakeCount(id) + 1} 次定时器送达。不要回复 ack，不要重复已经发生的等待。如果这是第 1 次送达，下一个动作是第二次 wait；如果已经送达过，就按目标创建任务。\n${ownerPrompt(app.store, id, events)}`,
       timing: { kind: 'at', at: new Date(wait.at).toISOString() },
       target: { kind: 'session', sessionId },
     })
+    scheduledAt.set(id, wait.at)
     app.store.bindDsh(id, { scheduleId: entry.id })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -246,13 +297,24 @@ async function deliverMilestone(goalId: string, milestoneId: string, body: strin
     id: randomUUID(),
     role: 'user',
     content: [{ type: 'text', text: `【里程碑 ${milestoneId}】\n${body}` }],
-    source: { kind: 'user' },
+    source: { kind: 'longterm' },
   }
   agent.inject(message)
   const flushed = await app.services.sessions.flush(agent.session)
   const visible = messageVisible(agent, message.id)
   if (!flushed || !visible) return { ok: false, channel: `dsh-session:${sessionId}` }
   return { ok: true, channel: `dsh-session:${sessionId}:${message.id}` }
+}
+
+function lastSeq(agent: DshAgent): number {
+  const seqs = (agent.session.snapshotEvents?.() ?? []).map(event => Number(event.seq)).filter(seq => Number.isFinite(seq))
+  return seqs.length ? Math.max(...seqs) : 0
+}
+
+function traceAfter(agent: DshAgent, sessionId: string, before: number): { sessionId: string, fromSeq?: number, toSeq?: number, unavailable?: string } {
+  const after = lastSeq(agent)
+  if (after <= before) return { sessionId, unavailable: '这次回合没有新的 session 事件' }
+  return { sessionId, fromSeq: before + 1, toSeq: after }
 }
 
 function messageVisible(agent: DshAgent, id: string): boolean {
@@ -266,8 +328,10 @@ export function startRun(id: string): void {
   if (!app || jobs.has(id)) return
   const status = String(app.store.goal(id)['status'])
   if (status === 'cancelled' || status === 'completed' || status === 'exhausted' || status === 'failed') return
-  const model = new CursorRoleModel(app.config.agentBin || process.env.LONGTERM_AGENT || '/Users/liuqiyuan/.local/bin/agent', 420_000)
+  const model = new DshRoleModel()
   const launch = () => {
+    if (jobs.has(id)) return jobs.get(id) as Promise<unknown>
+    jobs.set(id, Promise.resolve())
     const job = app.engine.run(id, model).finally(() => {
       jobs.delete(id)
       const next = String(app.store.goal(id)['status'])
@@ -288,7 +352,7 @@ export function startRun(id: string): void {
             handle.append(JSON.stringify({ status: (view as { status?: string }).status ?? 'finished' }))
             return { status: 'completed' as const, result: JSON.stringify({ goalId: id }) }
           }).catch(error => ({ status: 'failed' as const, detail: error instanceof Error ? error.message : String(error) }))
-          return { cancel: () => { abortGoal(id) }, done }
+          return { cancel: () => { try { stopGoal(id, 'job') } catch { /* already stopped */ } }, done }
         },
       })
       app.store.bindDsh(id, { jobId })
@@ -303,4 +367,144 @@ export function startRun(id: string): void {
   }
   launch()
   void ensureSession(id)
+}
+
+class DshRoleModel implements RoleModel {
+  async complete(turn: RoleTurn): Promise<RoleReply> {
+    const app = current
+    if (!app?.services?.sessionController || !app.services.agents) throw new Error('Long term 需要 DSH Session，不能再启动独立 CLI')
+    if (turn.role === 'owner') return this.owner(turn)
+    return this.child(turn)
+  }
+
+  private async owner(turn: RoleTurn): Promise<RoleReply> {
+    const goalId = turn.goalId
+    if (!goalId) throw new Error('owner 回合缺少目标')
+    const sessionId = await ensureSession(goalId)
+    if (!sessionId) throw new Error('没有创建 Owner 会话')
+    const agent = await liveAgent(sessionId)
+    if (!agent?.followup || !agent.whenIdle) throw new Error('Owner 会话不能接收 followup')
+    const before = lastSeq(agent)
+    agent.followup({
+      id: randomUUID(),
+      role: 'user',
+      content: [{ type: 'text', text: turn.prompt }],
+      source: { kind: 'longterm' },
+    })
+    await agent.whenIdle()
+    return { text: messageText(agent, 'assistant'), sessionId, trace: traceAfter(agent, sessionId, before) }
+  }
+
+  private async child(turn: RoleTurn): Promise<RoleReply> {
+    const app = current
+    const goalId = turn.goalId
+    if (!app?.services?.subagents || !goalId) throw new Error('宿主没有 Subagent，不能在 Long term 里再启动一套 CLI')
+    const sessionId = await ensureSession(goalId)
+    if (!sessionId) throw new Error('没有 Owner 会话，不能派生子任务')
+    const parent = await liveAgent(sessionId)
+    if (!parent) throw new Error('Owner 会话不在线')
+    const signal = turn.signal ?? goalSignal(goalId)
+    if (turn.resumeSessionId && app.services.subagents.sendMessage && app.services.sessionController?.resolveAgent) {
+      const resolvedBefore = await app.services.sessionController.resolveAgent(turn.resumeSessionId)
+      const before = resolvedBefore.agent ? lastSeq(resolvedBefore.agent) : 0
+      await app.services.subagents.sendMessage(parent, turn.resumeSessionId, [{ type: 'text', text: turn.prompt }], { signal })
+      const resolved = await app.services.sessionController.resolveAgent(turn.resumeSessionId)
+      const child = resolved.agent
+      if (child?.whenIdle) {
+        await child.whenIdle()
+        return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, trace: traceAfter(child, turn.resumeSessionId, before) }
+      }
+    }
+    const activation = await app.services.subagents.startActivation({
+      provider: 'spawn',
+      parent,
+      label: turn.role,
+      prompt: [{ type: 'text', text: turn.prompt }],
+      cwd: turn.cwd,
+      signal,
+      delivery: 'caller',
+    })
+    try {
+      const result = await activation.result
+      const text = (result.output ?? []).map(block => block.text ?? '').filter(Boolean).join('\n')
+      if (result.stopReason && result.stopReason !== 'completed' && !text) throw new Error(result.diagnostic || `子会话结束：${result.stopReason}`)
+      const child = app.services.sessionController?.resolveAgent ? (await app.services.sessionController.resolveAgent(activation.childId)).agent : undefined
+      const trace = child ? traceAfter(child, activation.childId, 0) : { sessionId: activation.childId, unavailable: '子会话日志还不能读取' }
+      return { text, sessionId: activation.childId, trace }
+    } finally {
+      await activation.dispose()
+    }
+  }
+}
+
+async function liveAgent(sessionId: string): Promise<DshAgent | undefined> {
+  const app = current
+  if (!app?.services) return undefined
+  const existing = app.services.agents?.get(sessionId)
+  if (existing) return existing
+  const resolved = await app.services.sessionController?.resolveAgent?.(sessionId)
+  return resolved?.agent ?? app.services.agents?.get(sessionId)
+}
+
+function messageText(agent: DshAgent, role: string): string {
+  const found = sessionMessages(agent).filter(message => message.role === role)
+  return found.at(-1)?.text ?? ''
+}
+
+function sessionMessages(agent: DshAgent): { id?: string, role?: string, text: string }[] {
+  const fromProjection = (agent.session.deriveMessages?.() ?? []).map(message => ({
+    id: message.id,
+    role: message.role,
+    text: message.text || (message.content ?? []).map(block => block.text ?? '').filter(Boolean).join('\n'),
+  }))
+  const fromEvents = (agent.session.snapshotEvents?.() ?? []).flatMap(event => {
+    if (event.type === 'user/message') {
+      const text = (event.data?.content ?? []).map(block => block.text ?? '').join('\n')
+      return text ? [{ role: 'user', text }] : []
+    }
+    if (event.type === 'assistant/message') {
+      const message = event.data?.message
+      const text = (message?.content ?? []).filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+      return text ? [{ id: message?.id ?? `assistant:${text.length}:${text.slice(0, 40)}`, role: 'assistant', text }] : []
+    }
+    return []
+  })
+  return [...fromProjection, ...fromEvents]
+}
+
+async function recoverDueWaits(ids: string[]): Promise<void> {
+  const app = current
+  if (!app) return
+  for (const id of ids) {
+    const sessionId = String(app.store.goal(id)['dsh_session_id'] || '')
+    const agent = sessionId ? await liveAgent(sessionId) : undefined
+    if (agent) await absorbScheduleTurn(agent)
+    if (jobs.has(id)) continue
+    const status = String(app.store.goal(id)['status'])
+    const raw = app.store.goal(id)['wait_json']
+    const wait = raw ? JSON.parse(String(raw)) as { at?: number } : {}
+    if (status === 'waiting' && (wait.at ?? 0) <= Date.now()) startRun(id)
+  }
+}
+
+async function absorbScheduleTurn(agent: DshAgent): Promise<void> {
+  const app = current
+  if (!app) return
+  const sessionId = agent.id ?? agent.session.id
+  if (!sessionId) return
+  const row = app.store.db.prepare('SELECT id FROM lt_goals WHERE dsh_session_id = ?').get(sessionId) as { id?: string } | undefined
+  const goalId = row?.id
+  if (!goalId || jobs.has(goalId)) return
+  const messages = sessionMessages(agent)
+  if (!messages.some(message => message.role === 'user' && message.text.includes(`[longterm-wake] goal=${goalId}`))) return
+  const assistant = [...messages].reverse().find(message => message.role === 'assistant' && message.text.includes('{'))
+  if (!assistant?.id || !assistant.text || !app.store.claimWake(goalId, assistant.id)) return
+  const text = assistant.text
+  const model = new DshRoleModel()
+  const job = (async () => {
+    await app.engine.absorbOwnerReply(goalId, text, traceAfter(agent, sessionId, 0))
+    await app.engine.dispatch(goalId, model)
+    if (String(app.store.goal(goalId)['status']) === 'waiting') arm(goalId)
+  })().finally(() => { jobs.delete(goalId) })
+  jobs.set(goalId, job)
 }

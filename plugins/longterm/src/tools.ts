@@ -1,6 +1,6 @@
 import { defineTool } from '../../../deepseek-harness/packages/core/tools/lib/index.js'
 import { LoopError } from './errors.ts'
-import { runtime, startRun, type LongTermConfig } from './host.ts'
+import { runtime, startRun, stopGoal, type LongTermConfig } from './host.ts'
 
 interface ToolHost {
   tools: { register: (tool: unknown) => void }
@@ -40,7 +40,7 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
       const session = (exec as { agent?: { id?: string } }).agent?.id
       if (!session) return Promise.resolve({ code: 'AUTH', error: '没有会话' })
       try {
-        app.store.stop(String(args.id), session)
+        stopGoal(String(args.id), session)
         return Promise.resolve({ id: args.id, status: 'cancelled' })
       } catch (error) {
         return Promise.resolve({ code: error instanceof LoopError ? error.code : 'ERROR', error: error instanceof Error ? error.message : String(error) })

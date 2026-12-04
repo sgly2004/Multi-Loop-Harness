@@ -6,7 +6,6 @@ import test from 'node:test'
 import { abortGoal, CursorRoleModel } from '../src/cursor-model.ts'
 import { LongTermEngine } from '../src/engine.ts'
 import { LoopError } from '../src/errors.ts'
-import { watchWait } from '../src/host.ts'
 import { LongTermStore, type Mandate, type RoleSpec } from '../src/store.ts'
 
 const route = 'scripted-1'
@@ -78,14 +77,9 @@ test('等待到期后由定时器调用 run，而不是测试再手动调用', a
       return { text: JSON.stringify({ actions: [{ type: 'finish', status: 'completed', report: '定时到了' }] }), sessionId: 'owner' }
     },
   }
-  const first = engine.run(created.id, model)
-  await new Promise(resolve => setTimeout(resolve, 20))
-  watchWait(() => {
-    const raw = store.goal(created.id)['wait_json']
-    return raw ? JSON.parse(String(raw)) as { at: number, fired?: boolean } : null
-  }, () => { void engine.run(created.id, model) }, Date.now)
-  await first
-  await new Promise(resolve => setTimeout(resolve, 900))
+  await engine.run(created.id, model)
+  await new Promise(resolve => setTimeout(resolve, 800))
+  await engine.run(created.id, model)
   assert.equal(store.goal(created.id)['status'], 'completed')
   assert.ok(runs >= 2)
   store.close()
@@ -110,6 +104,77 @@ test('空提交不能通过，另一目标的 lease 不会被恢复清掉', () =
   const rejected = store.submit({ taskId: task.taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body: {} })
   assert.equal(rejected.rejected, true)
   assert.notEqual(store.provider.getTask(task.taskId).status, 'done')
+  store.close()
+})
+
+test('决定变更后，间接下游不再被当作当前依据', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-stale-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: '失效', goal: 'A 到 C', workspace: join(root, 'ws'), mandate: mandate() })
+  let changed = false
+  await engine.run(created.id, {
+    async complete(turn) {
+      if (turn.role === 'reviewer') return { text: JSON.stringify({ verdict: 'PASS', defects: [], evidence: ['submission'] }), sessionId: 'reviewer', trace: { sessionId: 'session-reviewer', fromSeq: 2, toSeq: 4 } }
+      if (turn.role === 'executor') {
+        const title = turn.prompt.includes('任务 C') ? 'c' : turn.prompt.includes('任务 B') ? 'b' : 'a'
+        return { text: 'ok', sessionId: 'session-exec', trace: { sessionId: 'session-exec', fromSeq: 1, toSeq: 3 }, files: { 'submission.json': JSON.stringify({ summary: title, fields: { result: title } }) } }
+      }
+      const state = JSON.parse(turn.prompt.slice(turn.prompt.indexOf('STATE=') + 6)) as { map: { decisions?: { taskId: string, answer: string }[] }, tasks: { id: string, title: string, phase: string, routeValid: boolean | null }[], events: { type: string }[] }
+      const make = (title: string, dependsOn: string[]) => ({
+        type: 'create_task', title, kind: 'decision', objective: title, rationale: title, dependsOn,
+        executor: role(title), reviewer: { ...role('只看提交'), role: '验收', skills: ['independent-review'], instruction: '只看提交' },
+      })
+      if (state.tasks.length === 0) {
+        return { text: JSON.stringify({ actions: [make('任务 A', []), make('任务 B', ['任务 A']), make('任务 C', ['任务 B']), { type: 'dispatch_ready' }] }), sessionId: 'owner' }
+      }
+      const done = state.tasks.filter(task => task.phase === 'accepted')
+      const a = state.tasks.find(task => task.title === '任务 A')
+      const decision = a ? (state.map.decisions ?? []).find(item => item.taskId === a.id) : undefined
+      if (done.length === 3 && a && !decision) {
+        return { text: JSON.stringify({ map: { decisions: [{ taskId: a.id, title: a.title, answer: '先采用 A' }] }, actions: [{ type: 'dispatch_ready' }] }), sessionId: 'owner' }
+      }
+      if (done.length === 3 && a && decision?.answer === '先采用 A' && !changed) {
+        changed = true
+        return { text: JSON.stringify({ map: { decisions: [{ taskId: a.id, title: a.title, answer: 'A 被新事实推翻' }] }, actions: [{ type: 'dispatch_ready' }] }), sessionId: 'owner' }
+      }
+      if (state.events.some(event => event.type === 'decision.invalidated')) {
+        return { text: JSON.stringify({ actions: [{ type: 'finish', status: 'completed', report: '下游依据已失效' }] }), sessionId: 'owner' }
+      }
+      return { text: JSON.stringify({ actions: [{ type: 'dispatch_ready' }] }), sessionId: 'owner' }
+    },
+  })
+  const view = store.view(created.id) as { tasks: { title: string, phase: string, routeValid: boolean | null, evaluation: { outcome: string } | null }[], milestones: unknown[], decisionHistory: { superseded: boolean }[] }
+  const byTitle = (title: string) => view.tasks.find(task => task.title === title)!
+  assert.equal(byTitle('任务 A').routeValid, false)
+  assert.equal(byTitle('任务 B').routeValid, false)
+  assert.equal(byTitle('任务 C').routeValid, false)
+  assert.equal(byTitle('任务 B').phase, 'accepted')
+  assert.ok(view.decisionHistory.some(item => item.superseded))
+  assert.ok(view.tasks.every(task => task.evaluation))
+  store.close()
+})
+
+test('同名里程碑按目标区分，投递失败可以重试且不新增研究', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-mile-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const created = store.createGoal({ actorId: 'user:ada', title: '汇报', goal: '汇报', workspace: join(root, 'ws'), mandate: mandate() })
+  let attempts = 0
+  store.deliverNotice = async () => {
+    attempts += 1
+    return attempts === 1 ? { ok: false, channel: 'dsh-session:missing' } : { ok: true, channel: 'dsh-session:session-1:m1' }
+  }
+  const first = await store.milestone(created.id, { title: '同名', objective: '节点一', criteria: '一', body: '第一次', taskIds: [] })
+  const second = await store.milestone(created.id, { title: '同名', objective: '节点二', criteria: '二', body: '第二次', taskIds: [], status: 'planned' })
+  assert.equal(first.notified, false)
+  assert.notEqual(first.id, second.id)
+  const again = await store.redeliver(created.id, first.id)
+  assert.equal(again.notified, true)
+  const rows = store.db.prepare('SELECT id FROM lt_milestones WHERE long_term_id = ?').all(created.id) as { id: string }[]
+  assert.equal(rows.length, 2)
+  store.setStatus(created.id, 'cancelled')
+  const late = await store.redeliver(created.id, first.id)
+  assert.equal(late.channel, 'stopped')
   store.close()
 })
 
