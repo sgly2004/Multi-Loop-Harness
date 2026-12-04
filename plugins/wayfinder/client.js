@@ -60,12 +60,12 @@ window.__ModuleLoader__.load({
           h('p', { style: meta }, '创建一个目标。之后由 Agent 自己探索、派发、验收和改路线。'),
           h('input', { 'aria-label': '标题', placeholder: '标题', value: title, onChange: event => setTitle(event.target.value), style: field }),
           h('textarea', { 'aria-label': '目标', placeholder: '只写目标，不写任务清单', value: goalText, onChange: event => setGoalText(event.target.value), style: { ...field, minHeight: '88px' } }),
-          h('button', { type: 'button', style: button, onClick: () => post('/api/longterm/goals', { title, goal: goalText, workspace: '' }).then(body => body.id && setGoalId(body.id)) }, '创建并查看'),
+          h('button', { type: 'button', style: button, onClick: () => post('/api/longterm/goals', { title, goal: goalText, workspace: '' }).then(body => { if (body.error) setError(body.error); else if (body.id) setGoalId(body.id) }) }, '创建并查看'),
         ])
       }
       const visible = tasks.filter(task => {
         if (kind && task.kind !== kind) return false
-        if (quick === 'frontier' && task.phase !== 'ready' && task.phase !== 'backlog') return false
+        if (quick === 'frontier' && !(goal.frontier || []).some(item => item.id === task.id)) return false
         if (quick === 'blocked' && task.phase !== 'blocked') return false
         const text = query.trim().toLowerCase()
         if (!text) return true
@@ -77,8 +77,10 @@ window.__ModuleLoader__.load({
             h('div', { style: meta }, 'Long term'),
             h('h1', { style: titleStyle }, goal.title),
             h('div', { style: meta }, goal.status + ' · ' + goal.ownerSessionId + ' · 模型 ' + (goal.modelCalls ?? '未记录') + '/' + (goal.budget ? goal.budget.maxModelCalls : '未记录')),
+            h('div', { style: meta }, 'DSH session ' + (goal.dshSessionId || '未建立') + ' · job ' + (goal.dshJobId || '未建立') + ' · schedule ' + (goal.dshScheduleId || '未建立')),
           ]),
           h('div', { style: { display: 'flex', gap: '8px' } }, [
+            h('select', { 'aria-label': '目标', value: goal.id, onChange: event => setGoalId(event.target.value), style: field }, (board.goals || []).map(item => h('option', { key: item.id, value: item.id }, item.id + ' ' + item.status))),
             h('button', { type: 'button', style: button, onClick: () => post('/api/longterm/run', { id: goal.id }) }, '启动'),
             h('button', { type: 'button', style: button, onClick: () => post('/api/longterm/stop', { id: goal.id }) }, '停止'),
           ]),
@@ -88,7 +90,7 @@ window.__ModuleLoader__.load({
           style: { ...tabButton, fontWeight: tab === name ? 700 : 500 },
         }, { overview: 'Overview', issues: 'Issues', milestones: 'Milestones', runs: 'Runs' }[name]))),
         error ? h('p', null, error) : null,
-        current ? detail(h, current, () => setTaskId('')) : tab === 'overview' ? overview(h, goal, task => { setTab('issues'); setTaskId(task.id) }) : tab === 'issues' ? issues(h, visible, tasks.length, { query, setQuery, kind, setKind, quick, setQuick, layout, setLayout }, setTaskId) : tab === 'milestones' ? milestones(h, goal) : runs(h, goal),
+        current ? detail(h, current, tasks, setTaskId) : tab === 'overview' ? overview(h, goal, task => { setTab('issues'); setTaskId(task.id) }) : tab === 'issues' ? issues(h, visible, tasks.length, { query, setQuery, kind, setKind, quick, setQuick, layout, setLayout }, setTaskId) : tab === 'milestones' ? milestones(h, goal) : runs(h, goal),
       ])
     }
     return {
@@ -159,7 +161,7 @@ window.__ModuleLoader__.load({
       if (!rows.length) return h('p', { style: empty }, '还没有汇报。里程碑不是任务计数，也不是审批。')
       return h('div', null, rows.map(item => h('article', { key: item.id, style: card }, [
         h('h2', { style: { fontSize: '15px' } }, item.title),
-        h('p', { style: meta }, item.status + ' · ' + item.criteria),
+        h('p', { style: meta }, item.status + ' · ' + (item.notified ? '已送达 ' + (item.delivery || '') : '未送达') + ' · ' + item.criteria),
         h('p', null, item.report ? item.report.body : '报告未记录'),
       ])))
     }
@@ -174,14 +176,15 @@ window.__ModuleLoader__.load({
           h('td', { style: cell }, run.model),
           h('td', { style: cell }, run.state),
           h('td', { style: cell }, run.sessionId),
+          h('td', { style: cell }, run.outputExcerpt || ''),
           h('td', { style: cell }, run.error || '—'),
         ]))),
       ])
     }
-    function detail(h, task, back) {
+    function detail(h, task, tasks, select) {
       return h('div', { style: split }, [
         h('article', null, [
-          h('button', { type: 'button', style: linkButton, onClick: back }, '← Issues'),
+          h('button', { type: 'button', style: linkButton, onClick: () => select('') }, '← Issues'),
           h('h1', { style: titleStyle }, task.identifier + ' · ' + task.title),
           h('p', null, task.objective),
           h('p', { style: meta }, task.rationale),
@@ -201,8 +204,24 @@ window.__ModuleLoader__.load({
           ]),
           block(h, 'Attempts', task.attempts.length ? task.attempts.map(attempt => h('div', { key: attempt.id, style: { marginBottom: '8px' } }, [
             h('div', null, '#' + attempt.n + ' ' + attempt.role + ' · ' + attempt.status + ' · ' + attempt.sessionId),
+            attempt.cursorChatId ? h('div', { style: meta }, 'Cursor ' + attempt.cursorChatId) : null,
             h('div', { style: meta }, (task.reviews.find(review => review.sessionId === attempt.sessionId) || {}).verdict || ''),
           ])) : [h('p', { style: meta }, '还没有尝试')]),
+          block(h, 'Submissions', (task.submissions || []).map(item => h('pre', { key: item.id, style: meta }, JSON.stringify(item.body)))),
+          block(h, 'Reviews', (task.reviews || []).map(item => h('div', { key: item.submissionId + item.verdict, style: { marginBottom: '8px' } }, [
+            h('div', null, item.verdict + ' · ' + (item.score ?? '无分数')),
+            h('div', { style: meta }, '缺陷：' + (item.defects || []).join('；')),
+            h('div', { style: meta }, '证据：' + (item.evidence || []).join('；')),
+            h('pre', { style: meta }, JSON.stringify(item.verification || [])),
+          ]))),
+          block(h, '依赖', [
+            h('p', null, '上游：' + ((task.upstream && task.upstream.length) ? '' : (task.blockers || []).map(item => item.title).join('， '))),
+            h('div', null, (task.upstream || []).map(item => h('button', { key: item.id, type: 'button', style: linkButton, onClick: () => select(item.id) }, item.identifier + ' ' + item.title + ' · ' + item.status))),
+            h('div', null, (task.blocking || []).map(id => {
+              const linked = tasks.find(item => item.id === id)
+              return h('button', { key: id, type: 'button', style: linkButton, onClick: () => select(id) }, linked ? linked.identifier + ' ' + linked.title : id)
+            })),
+          ]),
           block(h, '最终评价', [h('p', null, task.evaluation ? task.evaluation.outcome + ' · ' + task.evaluation.contribution : '尚未终止，或评价为未记录')]),
           block(h, 'Activity', task.activity.length ? task.activity.map(item => h('p', { key: item.at + item.kind, style: meta }, item.kind + ' · ' + item.actor)) : [h('p', { style: meta }, '没有活动')]),
         ]),
@@ -238,4 +257,4 @@ const linkButton = { border: 0, background: 'transparent', color: 'inherit', cur
 const boardGrid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }
 const cell = { textAlign: 'left', padding: '6px', borderBottom: '1px solid var(--dsw-alias-border-subtle, #eee)', fontWeight: 500 }
 const empty = { padding: '18px', border: '1px dashed var(--dsw-alias-border-subtle, #d8d3ca)', borderRadius: '10px' }
-})
+})()

@@ -1,6 +1,8 @@
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { LoopError } from './errors.ts'
+import { loadSkill } from './skills.ts'
 import type { Mandate, RoleSpec } from './store.ts'
 import { LongTermStore } from './store.ts'
 
@@ -10,6 +12,10 @@ export interface RoleTurn {
   cwd: string
   tools: boolean
   modelRoute: string
+  goalId?: string
+  resumeSessionId?: string
+  signal?: AbortSignal
+  allowedTools?: string[]
 }
 
 export interface RoleReply {
@@ -46,14 +52,17 @@ export class LongTermEngine {
   }
 
   async run(goalId: string, model: RoleModel, maxTicks = 12): Promise<unknown> {
-    this.store.recover()
+    this.store.recover(goalId)
     for (let tick = 0; tick < maxTicks; tick += 1) {
       const status = String(this.store.goal(goalId)['status'])
       if (TERMINAL.has(status)) return this.store.view(goalId)
       this.fireFallback(goalId)
       const pending = this.store.pendingEvents(goalId)
       const calls = Number(this.store.goal(goalId)['model_calls'])
-      if (calls === 0 || pending.length > 0) await this.ownerTick(goalId, model)
+      if (calls === 0 || pending.length > 0) {
+        const tick = await this.ownerTick(goalId, model)
+        if (tick === 'busy') return this.store.view(goalId)
+      }
       if (TERMINAL.has(String(this.store.goal(goalId)['status']))) return this.store.view(goalId)
       await this.drain(goalId, model)
       const after = String(this.store.goal(goalId)['status'])
@@ -90,13 +99,13 @@ export class LongTermEngine {
     this.store.setStatus(goalId, 'active')
   }
 
-  private async ownerTick(goalId: string, model: RoleModel): Promise<void> {
+  private async ownerTick(goalId: string, model: RoleModel): Promise<'busy' | 'done'> {
     const goal = this.store.goal(goalId)
-    if (TERMINAL.has(String(goal['status']))) return
+    if (TERMINAL.has(String(goal['status']))) return 'done'
     const session = String(goal['owner_session_id'])
     if (!this.store.acquireLease(goalId, session)) {
       this.store.note('owner.queued', { goalId })
-      return
+      return 'busy'
     }
     const events = this.store.pendingEvents(goalId)
     try {
@@ -108,7 +117,7 @@ export class LongTermEngine {
       this.store.charge(goalId)
       const prompt = ownerPrompt(this.store, goalId, events.map(event => ({ type: event['type'], payload: JSON.parse(String(event['payload_json'])) })))
       const runId = this.store.recordRun({ longTermId: goalId, role: 'owner', sessionId: session, modelRoute: mandate.modelRoute, state: 'running' })
-      let reply = await model.complete({ role: 'owner', prompt, cwd: String(goal['workspace']), tools: false, modelRoute: mandate.modelRoute })
+      let reply = await model.complete({ role: 'owner', prompt, cwd: String(goal['workspace']), tools: false, modelRoute: mandate.modelRoute, goalId })
       let decision: OwnerDecision
       try {
         decision = extractJson(reply.text) as OwnerDecision
@@ -121,19 +130,38 @@ export class LongTermEngine {
           cwd: String(goal['workspace']),
           tools: false,
           modelRoute: mandate.modelRoute,
+          goalId,
         })
         decision = extractJson(reply.text) as OwnerDecision
       }
-      this.store.finishRun(runId, 'finished')
-      this.store.consumeEvents(goalId)
-      this.apply(goalId, session, decision)
+      const epoch = Number(this.store.goal(goalId)['execution_epoch'])
+      if (this.stopped(goalId, epoch)) {
+        this.store.finishRun(runId, 'cancelled', '停止后丢弃这次决定', { prompt, output: reply.text })
+        return
+      }
+      this.store.finishRun(runId, 'finished', undefined, { prompt, output: reply.text })
+      await this.apply(goalId, session, decision, epoch)
+      this.store.consumeEvents(goalId, events.map(event => Number(event['id'])))
       this.log(goalId, { tick: 'owner', decision })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.store.failOpenRuns(goalId, message)
+      this.store.enqueue(goalId, 'owner.retry', { error: message }, `owner-retry:${this.store.now()}`)
+      this.log(goalId, { ownerError: message })
+      console.error(`longterm owner tick failed: ${message}`)
     } finally {
       this.store.releaseLease(goalId, session)
     }
+    return 'done'
   }
 
-  private apply(goalId: string, session: string, decision: OwnerDecision): void {
+  private stopped(goalId: string, epoch: number): boolean {
+    const goal = this.store.goal(goalId)
+    return String(goal['status']) === 'cancelled' || Number(goal['execution_epoch']) !== epoch
+  }
+
+  private async apply(goalId: string, session: string, decision: OwnerDecision, epoch: number): Promise<void> {
+    if (this.stopped(goalId, epoch)) return
     if (decision.map) this.store.updateMap(goalId, decision.map, session)
     for (const item of decision.evaluations ?? []) {
       this.store.evaluate(goalId, session, item)
@@ -161,7 +189,7 @@ export class LongTermEngine {
           attemptBudget: typeof action['attemptBudget'] === 'number' ? action['attemptBudget'] : undefined,
           executor: asRole(action['executor']),
           reviewer: asRole(action['reviewer']),
-          idempotencyKey: action['idempotencyKey'] ? String(action['idempotencyKey']) : undefined,
+          idempotencyKey: action['idempotencyKey'] ? String(action['idempotencyKey']) : String(action['title'] ?? ''),
         })
         acted = true
       } else if (type === 'cancel_task') {
@@ -178,7 +206,7 @@ export class LongTermEngine {
       } else if (type === 'dispatch_ready') {
         acted = true
       } else if (type === 'milestone') {
-        this.store.milestone(goalId, {
+        await this.store.milestone(goalId, {
           title: String(action['title']),
           objective: String(action['objective'] ?? '汇报路线变化'),
           criteria: String(action['criteria'] ?? ''),
@@ -196,17 +224,34 @@ export class LongTermEngine {
   }
 
   private async drain(goalId: string, model: RoleModel): Promise<void> {
-    const mandate = this.store.mandate(goalId)
-    const wave = this.store.ready(goalId).slice(0, mandate.concurrency).map(task => task.id)
-    for (const taskId of wave) {
-      if (TERMINAL.has(String(this.store.goal(goalId)['status']))) return
-      if (this.store.callsLeft(goalId) < 2) {
-        this.finish(goalId, 'exhausted', '剩余预算不够再完成一轮执行和验收。保持原模型。')
-        return
+    for (const task of this.store.tasks(goalId)) {
+      if (task.status !== 'in_review') continue
+      const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
+      if (pending?.id) await this.reviewOnce(goalId, task.id, pending.id, model)
+    }
+    const started = new Set<string>()
+    const inflight = new Set<Promise<void>>()
+    const launch = () => {
+      const mandate = this.store.mandate(goalId)
+      const room = mandate.concurrency - inflight.size
+      if (room <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
+      const ready = this.store.ready(goalId).filter(task => !started.has(task.id)).slice(0, room)
+      for (const task of ready) {
+        if (this.store.callsLeft(goalId) < 2) {
+          this.finish(goalId, 'exhausted', '剩余预算不够再完成一轮执行和验收。保持原模型。')
+          return
+        }
+        started.add(task.id)
+        const job = this.executeOnce(goalId, task.id, model).finally(() => { inflight.delete(job) })
+        inflight.add(job)
       }
-      const task = this.store.provider.getTask(taskId)
-      if (task.status !== 'todo' && task.status !== 'backlog') continue
-      await this.executeOnce(goalId, taskId, model)
+    }
+    launch()
+    while (inflight.size > 0) {
+      await Promise.race(inflight)
+      if (TERMINAL.has(String(this.store.goal(goalId)['status']))) break
+      if (this.store.pendingEvents(goalId).length > 0) await this.ownerTick(goalId, model)
+      launch()
     }
   }
 
@@ -217,8 +262,10 @@ export class LongTermEngine {
     const mandate = this.store.mandate(goalId)
     const workspace = String(this.store.goal(goalId)['workspace'])
     const attemptNo = Number((this.store.db.prepare('SELECT n FROM lt_attempts WHERE id = ?').get(claimed.attemptId) as { n: number }).n)
-    const prior = this.store.db.prepare(`SELECT defects_json FROM lt_reviews WHERE task_id = ? ORDER BY created_at DESC LIMIT 1`).get(taskId) as { defects_json?: string } | undefined
+    const prior = this.store.db.prepare(`SELECT defects_json FROM lt_reviews WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`).get(taskId) as { defects_json?: string } | undefined
+    const resume = attemptNo > 1 ? this.store.previousExecutorChat(taskId) ?? undefined : undefined
     this.store.charge(goalId)
+    const prompt = executorPrompt(executor, claimed.dir, workspace, attemptNo, prior?.defects_json, resume)
     const runId = this.store.recordRun({
       longTermId: goalId, role: 'executor', taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, modelRoute: mandate.modelRoute, state: 'running',
     })
@@ -227,32 +274,41 @@ export class LongTermEngine {
       reply = await model.complete({
         role: 'executor',
         cwd: workspace,
-        tools: true,
+        tools: mandate.allowedTools.some(tool => tool === 'write' || tool === 'shell'),
         modelRoute: mandate.modelRoute,
-        prompt: executorPrompt(executor, claimed.dir, workspace, attemptNo, prior?.defects_json),
+        goalId,
+        resumeSessionId: resume,
+        allowedTools: mandate.allowedTools,
+        prompt,
       })
     } catch (error) {
-      this.store.finishRun(runId, 'failed', error instanceof Error ? error.message : String(error))
+      this.store.finishRun(runId, 'failed', error instanceof Error ? error.message : String(error), { prompt, output: '' })
       this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
       return
     }
+    if (reply.sessionId) this.store.rememberChat(claimed.attemptId, reply.sessionId)
     writeReplyFiles(claimed.dir, reply.files)
     const submissionPath = join(claimed.dir, 'submission.json')
     let body: unknown
     try {
       body = JSON.parse(readFileSync(submissionPath, 'utf8'))
     } catch {
-      this.store.finishRun(runId, 'failed', 'exit without submission')
+      this.store.finishRun(runId, 'failed', 'exit without submission', { prompt, output: reply.text })
       this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
       return
     }
     const submitted = this.store.submit({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
-    this.store.finishRun(runId, 'finished')
+    this.store.finishRun(runId, 'finished', undefined, { prompt, output: reply.text })
+    if (submitted.rejected) return
     if (this.store.callsLeft(goalId) <= 0) {
       this.finish(goalId, 'exhausted', '预算在验收前用完。提交已保留，任务未自动通过。')
       return
     }
     await this.reviewOnce(goalId, taskId, submitted.submissionId, model)
+  }
+
+  async reviewSubmission(goalId: string, taskId: string, submissionId: string, model: RoleModel): Promise<void> {
+    await this.reviewOnce(goalId, taskId, submissionId, model)
   }
 
   private async reviewOnce(goalId: string, taskId: string, submissionId: string, model: RoleModel): Promise<void> {
@@ -263,6 +319,10 @@ export class LongTermEngine {
     const submission = (this.store.view(goalId) as { tasks: { id: string, submissions: { id: string, body: unknown }[] }[] }).tasks
       .find(task => task.id === taskId)?.submissions.find(item => item.id === submissionId)
     this.store.charge(goalId)
+    const workspace = String(this.store.goal(goalId)['workspace'])
+    const attemptDir = join(workspace, '.longterm', 'attempts', String(this.store.submission(submissionId)['attempt_id']))
+    const verification = verifySubmission(workspace, submission?.body, reviewer.outputContract)
+    const prompt = reviewerPrompt(reviewer, submission?.body, artifactExcerpt(workspace, attemptDir), verification)
     const runId = this.store.recordRun({
       longTermId: goalId, role: 'reviewer', taskId, attemptId: bound.attemptId, sessionId: bound.sessionId, modelRoute: mandate.modelRoute, state: 'running',
     })
@@ -270,20 +330,21 @@ export class LongTermEngine {
     try {
       reply = await model.complete({
         role: 'reviewer',
-        cwd: String(this.store.goal(goalId)['workspace']),
+        cwd: workspace,
         tools: false,
         modelRoute: mandate.modelRoute,
-        prompt: reviewerPrompt(reviewer, submission?.body),
+        goalId,
+        prompt,
       })
     } catch (error) {
-      this.store.finishRun(runId, 'failed', error instanceof Error ? error.message : String(error))
+      this.store.finishRun(runId, 'failed', error instanceof Error ? error.message : String(error), { prompt, output: '' })
       this.store.review({
         taskId, submissionId, reviewerSessionId: bound.sessionId, verdict: 'REJECT', defects: ['reviewer 没有完成判断'], evidence: [],
       })
       return
     }
-    this.store.finishRun(runId, 'finished')
-    let verdict: { verdict?: string, score?: number, defects?: string[], evidence?: string[] }
+    this.store.finishRun(runId, 'finished', undefined, { prompt, output: reply.text })
+    let verdict: { verdict?: string, score?: number, defects?: string[], evidence?: string[], verification?: unknown[] }
     try {
       verdict = extractJson(reply.text) as { verdict?: string, score?: number, defects?: string[], evidence?: string[] }
     } catch {
@@ -298,6 +359,7 @@ export class LongTermEngine {
       score: verdict.score,
       defects: verdict.defects ?? ['验收输出无法解析，按 REJECT 处理，不视为通过'],
       evidence: verdict.evidence ?? [],
+      verification: [...verification, ...(verdict.verification ?? [])],
     })
     this.log(goalId, { review: { taskId, submissionId, verdict: name, status: result.status } })
     if (result.status === 'todo') await this.executeOnce(goalId, taskId, model)
@@ -380,19 +442,22 @@ function ownerPrompt(store: LongTermStore, goalId: string, events: unknown[]): s
     '每个任务都要设计 executor 和 reviewer 的 role、instruction、skills、inputRefs、outputContract、acceptanceCriteria，并且 modelRoute 必须等于授权模型。',
     '任务结束后根据实际提交改地图和依赖。通过不等于继续原路线。证据不够就结束，不要编造正结果。',
     '只输出一个 JSON 对象。示例：{"map":{"destination":"...","fog":["还不知道的一点"],"outOfScope":["不做的事"]},"actions":[{"type":"create_task","title":"...","kind":"decision","objective":"...","rationale":"...","dependsOn":[],"executor":{"role":"...","instruction":"...","skills":["investigate"],"inputRefs":["workspace"],"outputContract":{"requiredFields":["result"],"requiredArtifacts":["submission.json"]},"acceptanceCriteria":["有 result"],"modelRoute":"必须等于授权模型"},"reviewer":{"role":"...","instruction":"只检查提交，不要补结果","skills":["independent-review"],"inputRefs":["submission"],"outputContract":{"requiredFields":["verdict"]},"acceptanceCriteria":["证据和结论一致"],"modelRoute":"必须等于授权模型"}},{"type":"dispatch_ready"}]}',
+    '等待用 {"type":"wait","minutes":1,"reason":"为什么现在不能继续"}，minutes 至少为 1，宿主到点自己继续。阶段汇报用 {"type":"milestone","title":"...","body":"..."}。结束用 {"type":"finish","status":"completed","report":"..."}。',
     `授权模型：${view.budget.modelRoute}。剩余调用：${view.callsLeft}。`,
     `工作区文件：${listWorkspace(workspace).join(', ') || '（空）'}`,
-    `STATE=${JSON.stringify({ goal: view.goal, map: view.map, events, frontier: view.frontier, tasks: view.tasks })}`,
+    skillBlock(['longterm-owner']),
+    `STATE=${JSON.stringify({ goal: view.goal, map: view.map, events, frontier: view.frontier, tasks: compactTasks(view.tasks) })}`,
   ].join('\n')
 }
 
-function executorPrompt(spec: RoleSpec, dir: string, workspace: string, attempt: number, defectsJson?: string): string {
+function executorPrompt(spec: RoleSpec, dir: string, workspace: string, attempt: number, defectsJson?: string, resume?: string): string {
   return [
     `角色：${spec.role}`,
     spec.instruction,
-    `技能：${spec.skills.join(', ')}`,
-    `输入：${spec.inputRefs.join(', ') || '工作区'}`,
+    skillBlock(spec.skills),
+    `输入材料：${resolveInputs(workspace, dir, spec.inputRefs)}`,
     `工作区：${workspace}`,
+    resume ? `恢复原执行会话 ${resume}。保留该会话里已经写过的文件，只按缺陷修订，不要整包重跑已完成的实验。` : '这是这个任务的第一次执行。',
     `第 ${attempt} 次提交`,
     defectsJson ? `上一轮验收缺陷：${defectsJson}` : '没有上一轮缺陷',
     `必须把正式提交写到 ${join(dir, 'submission.json')}。`,
@@ -401,15 +466,108 @@ function executorPrompt(spec: RoleSpec, dir: string, workspace: string, attempt:
   ].join('\n')
 }
 
-function reviewerPrompt(spec: RoleSpec, body: unknown): string {
+function reviewerPrompt(spec: RoleSpec, body: unknown, artifacts: string, verification: { op: string, ok: boolean, detail: string }[]): string {
   return [
     `角色：${spec.role}`,
     spec.instruction,
+    skillBlock(spec.skills),
     `验收条件：${(spec.acceptanceCriteria ?? []).join('；')}`,
     `合同：${JSON.stringify(spec.outputContract)}`,
-    `只输出 JSON：{"verdict":"PASS|REVISE|REJECT","score":0,"defects":[],"evidence":[]}。不要补造缺失结果。`,
+    `宿主重读了合同产物，并重跑了提交里的 command。只有核对结果里 ok 为 false 时才不能 PASS；没有核对项就按提交和产物判断。`,
+    `核对过程：${JSON.stringify(verification)}`,
+    `原始产物摘录：${artifacts || '没有读到合同要求之外的文件'}`,
+    `只输出 JSON：{"verdict":"PASS|REVISE|REJECT","score":0,"defects":[],"evidence":[],"verification":[]}。不要补造缺失结果，不要改执行者的文件。`,
     `SUBMISSION=${JSON.stringify(body)}`,
   ].join('\n')
+}
+
+function verifySubmission(workspace: string, body: unknown, contract: unknown): { op: string, ok: boolean, detail: string }[] {
+  const checks: { op: string, ok: boolean, detail: string }[] = []
+  const required = contract && typeof contract === 'object' && Array.isArray((contract as { requiredArtifacts?: unknown }).requiredArtifacts)
+    ? (contract as { requiredArtifacts: unknown[] }).requiredArtifacts.map(item => String(item))
+    : []
+  for (const name of required) {
+    if (name === 'submission.json') continue
+    const path = join(workspace, name)
+    if (!path.startsWith(workspace)) {
+      checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
+      continue
+    }
+    if (!existsSync(path)) {
+      checks.push({ op: 'read', ok: false, detail: `${name} 不存在` })
+      continue
+    }
+    checks.push({ op: 'read', ok: true, detail: `${name}:${readFileSync(path, 'utf8').slice(0, 500)}` })
+  }
+  const record = body && typeof body === 'object' ? body as { command?: unknown, fields?: { command?: unknown } } : {}
+  const command = typeof record.command === 'string'
+    ? record.command.trim()
+    : typeof record.fields?.command === 'string' ? record.fields.command.trim() : ''
+  if (!command) return checks
+  if (!safeReviewCommand(command)) {
+    checks.push({ op: 'exec', ok: false, detail: `拒绝重跑：${command}` })
+    return checks
+  }
+  const result = spawnSync('sh', ['-c', command], { cwd: workspace, timeout: 20_000, encoding: 'utf8' })
+  checks.push({
+    op: 'exec',
+    ok: result.status === 0,
+    detail: `exit ${result.status ?? 'null'}\n${result.stdout || ''}${result.stderr || ''}`.slice(0, 800),
+  })
+  return checks
+}
+
+function safeReviewCommand(command: string): boolean {
+  return command.length > 0 && command.length < 400 && !/[;&|`$<>]|\brm\b|\bmv\b|\bdd\b|\bchmod\b|\bcurl\b|\bwget\b/.test(command)
+}
+
+function compactTasks(tasks: unknown[]): unknown[] {
+  return (tasks as Record<string, unknown>[]).map(task => ({
+    id: task['id'], identifier: task['identifier'], title: task['title'], phase: task['phase'], kind: task['kind'],
+    attemptCount: task['attemptCount'], blockers: task['blockers'],
+    reviews: Array.isArray(task['reviews']) ? (task['reviews'] as { verdict?: string }[]).map(review => ({ verdict: review.verdict })) : [],
+    evaluation: task['evaluation'],
+    latestResult: latestResult(task['submissions']),
+  }))
+}
+
+function latestResult(submissions: unknown): unknown {
+  if (!Array.isArray(submissions) || submissions.length === 0) return null
+  const body = (submissions[submissions.length - 1] as { body?: { fields?: unknown, summary?: unknown } }).body
+  return { summary: body?.summary ?? null, fields: body?.fields ?? null }
+}
+
+function skillBlock(names: string[]): string {
+  const loaded = names.map(name => loadSkill(name)).filter(item => item !== null)
+  if (loaded.length === 0) return '技能正文：没有加载到。'
+  return loaded.map(skill => `技能 ${skill.name}@${skill.version} 路径 ${skill.path}\n${skill.body}`).join('\n')
+}
+
+function resolveInputs(workspace: string, attemptDir: string, refs: string[]): string {
+  if (refs.length === 0) return '工作区'
+  return refs.map(ref => {
+    if (ref === 'workspace') return `workspace:${workspace}`
+    if (ref === 'submission') {
+      const path = join(attemptDir, 'submission.json')
+      return existsSync(path) ? readFileSync(path, 'utf8').slice(0, 2000) : 'submission:还没有上一份提交'
+    }
+    const path = ref.startsWith('/') ? ref : join(workspace, ref)
+    if (!path.startsWith(workspace) || !existsSync(path)) return `${ref}:缺失`
+    return `${ref}:${readFileSync(path, 'utf8').slice(0, 2000)}`
+  }).join('\n')
+}
+
+function artifactExcerpt(workspace: string, attemptDir: string): string {
+  const path = join(attemptDir, 'submission.json')
+  const parts = [existsSync(path) ? readFileSync(path, 'utf8').slice(0, 2000) : '']
+  try {
+    for (const name of readdirSync(workspace)) {
+      if (name.startsWith('.')) continue
+      const file = join(workspace, name)
+      if (statSync(file).isFile()) parts.push(`${name}:${readFileSync(file, 'utf8').slice(0, 500)}`)
+    }
+  } catch { /* workspace may be empty */ }
+  return parts.filter(Boolean).join('\n').slice(0, 4000)
 }
 
 function listWorkspace(workspace: string): string[] {

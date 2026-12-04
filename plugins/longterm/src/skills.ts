@@ -13,13 +13,26 @@ const roots = [
   join(import.meta.dirname, '../../../.dsh-home/skills'),
 ]
 
+export interface LoadedSkill extends ResolvedSkill {
+  readonly body: string
+}
+
 /** Resolve a skill file and record a content hash. Missing skills return null. */
 export function resolveSkill(name: string): ResolvedSkill | null {
+  const loaded = loadSkill(name)
+  if (!loaded) return null
+  return { name: loaded.name, version: loaded.version, path: loaded.path }
+}
+
+/** Load the skill body. A missing file or a hash mismatch returns null. */
+export function loadSkill(name: string, expectedVersion?: string): LoadedSkill | null {
   for (const root of roots) {
     const path = join(root, name, 'SKILL.md')
     if (!existsSync(path)) continue
-    const body = readFileSync(path)
-    return { name, version: createHash('sha256').update(body).digest('hex').slice(0, 16), path }
+    const body = readFileSync(path, 'utf8')
+    const version = createHash('sha256').update(body).digest('hex').slice(0, 16)
+    if (expectedVersion && expectedVersion !== version) return null
+    return { name, version, path, body }
   }
   return null
 }
