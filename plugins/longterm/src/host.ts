@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { abortGoal } from './cursor-model.ts'
-import { LongTermEngine, ownerPrompt, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
+import { LongTermEngine, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
 import { LoopError } from './errors.ts'
 import { LongTermStore, type Mandate } from './store.ts'
 
@@ -22,6 +22,7 @@ interface DshAgent {
   id?: string
   followup?(message: unknown): void
   whenIdle?(): Promise<void>
+  cancel?(reason: { kind: string, reason?: string }): void
   inject(message: unknown): void
   session: {
     id?: string
@@ -103,11 +104,8 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
   mkdirSync(dirname(dataDir), { recursive: true })
   const store = new LongTermStore(dataDir)
   store.activeGoalIds = () => [...jobs.keys()]
-  store.onEvent = goalId => {
-    const status = String(store.goal(goalId)['status'])
-    if (status === 'cancelled' || status === 'completed' || status === 'exhausted' || status === 'failed') return
-    if (!jobs.has(goalId)) startRun(goalId)
-  }
+  store.onEvent = () => {}
+  store.recover()
   current = { store, engine: new LongTermEngine(store, join(dirname(dataDir), 'loop.jsonl')), config: config ?? {}, services }
   if (services?.sessionController && services.agents && services.sessions) {
     store.deliverNotice = (goalId, milestoneId, body) => deliverMilestone(goalId, milestoneId, body)
@@ -129,8 +127,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
   if (ctx.jobs) ctx.jobs.attachController('longterm')
   const app = runtime(config, ctx)
   const events = ctx as { on?: (name: string, listener: (payload: { agent: DshAgent, status?: string }) => void) => void }
-  events.on?.('agent/turn-stopping', payload => { void absorbScheduleTurn(payload.agent) })
-  events.on?.('agent/status', payload => { if (payload.status === 'idle') void absorbScheduleTurn(payload.agent) })
+  events.on?.('agent/turn-stopping', () => {})
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
@@ -212,6 +209,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
 
 const stops = new Map<string, AbortController>()
 const scheduledAt = new Map<string, number>()
+const sessionCreates = new Map<string, Promise<string | undefined>>()
 
 export function goalSignal(id: string): AbortSignal {
   const existing = stops.get(id)
@@ -222,14 +220,22 @@ export function goalSignal(id: string): AbortSignal {
 }
 
 export function stopGoal(id: string, actor: string): number {
+  const app = current
+  app?.store.stop(id, actor)
   stops.get(id)?.abort()
   stops.delete(id)
   const killed = abortGoal(id)
-  const app = current
   const scheduleId = app?.store.goal(id)['dsh_schedule_id']
   if (scheduleId && app?.services?.schedule?.edit) void app.services.schedule.edit({ id: String(scheduleId), action: 'delete' })
-  app?.store.stop(id, actor)
   return killed
+}
+
+export function schedulePrompt(id: string, reason: string): string {
+  return `[longterm-wake] goal=${id}\n${reason}\n调用 longterm_state 读取当前状态后再决定。这次唤醒不规定等待次数、路线或文件名。`
+}
+
+export function ownerBrief(id: string): string {
+  return `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。任务如果是 blocked，取消它并按当前认识新建任务。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。`
 }
 
 export function arm(id: string): void {
@@ -255,10 +261,10 @@ async function recordSchedule(id: string): Promise<void> {
   const sessionId = await ensureSession(id)
   if (!sessionId) return
   try {
-    const events = app.store.pendingEvents(id).map(event => ({ type: event['type'], payload: JSON.parse(String(event['payload_json'])) }))
+    const reason = String(wait.reason ?? '等待到期')
     const entry = await app.services.schedule.create({
       title: `longterm ${id}`.slice(0, 120),
-      prompt: `[longterm-wake] goal=${id}\n这是第 ${app.store.wakeCount(id) + 1} 次定时器送达。不要回复 ack，不要重复已经发生的等待。如果这是第 1 次送达，下一个动作是第二次 wait；如果已经送达过，就按目标创建任务。\n${ownerPrompt(app.store, id, events)}`,
+      prompt: schedulePrompt(id, reason),
       timing: { kind: 'at', at: new Date(wait.at).toISOString() },
       target: { kind: 'session', sessionId },
     })
@@ -276,9 +282,18 @@ async function ensureSession(id: string): Promise<string | undefined> {
   if (!app?.services?.sessionController) return undefined
   const existing = app.store.goal(id)['dsh_session_id']
   if (existing) return String(existing)
-  const created = await app.services.sessionController.create({ cwd: String(app.store.goal(id)['workspace']) })
-  app.store.bindDsh(id, { sessionId: created.sessionId })
-  return created.sessionId
+  const pending = sessionCreates.get(id)
+  if (pending) return pending
+  const creating = (async () => {
+    const again = app.store.goal(id)['dsh_session_id']
+    if (again) return String(again)
+    const created = await app.services?.sessionController?.create({ cwd: String(app.store.goal(id)['workspace']) })
+    if (!created) return undefined
+    app.store.bindDsh(id, { sessionId: created.sessionId })
+    return created.sessionId
+  })()
+  sessionCreates.set(id, creating)
+  try { return await creating } finally { sessionCreates.delete(id) }
 }
 
 async function deliverMilestone(goalId: string, milestoneId: string, body: string): Promise<{ ok: boolean, channel: string }> {
@@ -328,17 +343,24 @@ export function startRun(id: string): void {
   if (!app || jobs.has(id)) return
   const status = String(app.store.goal(id)['status'])
   if (status === 'cancelled' || status === 'completed' || status === 'exhausted' || status === 'failed') return
-  const model = new DshRoleModel()
-  const launch = () => {
-    if (jobs.has(id)) return jobs.get(id) as Promise<unknown>
-    jobs.set(id, Promise.resolve())
-    const job = app.engine.run(id, model).finally(() => {
+  const runGoal = async () => {
+    await ensureSession(id)
+    try {
+      await app.engine.dispatch(id, new DshRoleModel())
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      console.error(`longterm dispatch failed: ${message}`)
+      app.store.note('dispatch.failed', { goalId: id, error: message })
+    }
+    await wakeOwner(id)
+  }
+  const finish = (job: Promise<unknown>) => {
+    jobs.set(id, job)
+    return job.finally(() => {
       jobs.delete(id)
       const next = String(app.store.goal(id)['status'])
       if (next === 'waiting') arm(id)
     })
-    jobs.set(id, job)
-    return job
   }
   if (app.services?.jobs) {
     let started = false
@@ -348,15 +370,16 @@ export function startRun(id: string): void {
         label: `longterm ${id}`,
         run(handle) {
           started = true
-          const done = launch().then(view => {
-            handle.append(JSON.stringify({ status: (view as { status?: string }).status ?? 'finished' }))
-            return { status: 'completed' as const, result: JSON.stringify({ goalId: id }) }
+          const done = finish(runGoal()).then(() => {
+            const status = String(app.store.goal(id)['status'])
+            handle.append(JSON.stringify({ status }))
+            return { status: 'completed' as const, result: JSON.stringify({ goalId: id, status }) }
           }).catch(error => ({ status: 'failed' as const, detail: error instanceof Error ? error.message : String(error) }))
-          return { cancel: () => { try { stopGoal(id, 'job') } catch { /* already stopped */ } }, done }
+          jobs.set(id, done)
+          return { cancel: () => { try { stopGoal(id, String(app.store.goal(id)['owner_session_id'])) } catch { /* already stopped */ } }, done }
         },
       })
       app.store.bindDsh(id, { jobId })
-      void ensureSession(id)
       return
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -365,8 +388,7 @@ export function startRun(id: string): void {
       if (started) return
     }
   }
-  launch()
-  void ensureSession(id)
+  finish(runGoal())
 }
 
 class DshRoleModel implements RoleModel {
@@ -404,16 +426,20 @@ class DshRoleModel implements RoleModel {
     const parent = await liveAgent(sessionId)
     if (!parent) throw new Error('Owner 会话不在线')
     const signal = turn.signal ?? goalSignal(goalId)
-    if (turn.resumeSessionId && app.services.subagents.sendMessage && app.services.sessionController?.resolveAgent) {
-      const resolvedBefore = await app.services.sessionController.resolveAgent(turn.resumeSessionId)
-      const before = resolvedBefore.agent ? lastSeq(resolvedBefore.agent) : 0
+    if (turn.resumeSessionId && app.services.subagents.sendMessage) {
+      if (turn.attemptId) app.store.rememberChat(turn.attemptId, turn.resumeSessionId)
+      const beforeAgent = app.services.agents?.get(turn.resumeSessionId)
+      const before = beforeAgent ? lastSeq(beforeAgent) : 0
       await app.services.subagents.sendMessage(parent, turn.resumeSessionId, [{ type: 'text', text: turn.prompt }], { signal })
-      const resolved = await app.services.sessionController.resolveAgent(turn.resumeSessionId)
-      const child = resolved.agent
-      if (child?.whenIdle) {
+      const child = await residentChild(turn.resumeSessionId)
+      if (!child?.whenIdle) throw new Error('原执行会话不能继续')
+      const stop = releaseAfterCommit(turn, turn.resumeSessionId)
+      try {
         await child.whenIdle()
-        return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, trace: traceAfter(child, turn.resumeSessionId, before) }
+      } finally {
+        stop()
       }
+      return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, trace: traceAfter(child, turn.resumeSessionId, before) }
     }
     const activation = await app.services.subagents.startActivation({
       provider: 'spawn',
@@ -424,17 +450,51 @@ class DshRoleModel implements RoleModel {
       signal,
       delivery: 'caller',
     })
+    if (turn.attemptId) app.store.rememberChat(turn.attemptId, activation.childId)
+    const stop = releaseAfterCommit(turn, activation.childId)
     try {
       const result = await activation.result
       const text = (result.output ?? []).map(block => block.text ?? '').filter(Boolean).join('\n')
-      if (result.stopReason && result.stopReason !== 'completed' && !text) throw new Error(result.diagnostic || `子会话结束：${result.stopReason}`)
-      const child = app.services.sessionController?.resolveAgent ? (await app.services.sessionController.resolveAgent(activation.childId)).agent : undefined
+      const child = app.services.agents?.get(activation.childId)
       const trace = child ? traceAfter(child, activation.childId, 0) : { sessionId: activation.childId, unavailable: '子会话日志还不能读取' }
+      if (roleCommitted(turn) || text) return { text, sessionId: activation.childId, trace }
+      if (result.stopReason && result.stopReason !== 'completed') throw new Error(result.diagnostic || `子会话结束：${result.stopReason}`)
       return { text, sessionId: activation.childId, trace }
     } finally {
+      stop()
       await activation.dispose()
     }
   }
+}
+
+async function residentChild(sessionId: string): Promise<DshAgent | undefined> {
+  const app = current
+  for (let i = 0; i < 50; i += 1) {
+    const agent = app?.services?.agents?.get(sessionId)
+    if (agent?.whenIdle) return agent
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  return app?.services?.agents?.get(sessionId)
+}
+
+function roleCommitted(turn: RoleTurn): boolean {
+  const app = current
+  if (!app || !turn.attemptId) return false
+  if (turn.role === 'reviewer') {
+    const row = app.store.db.prepare(`SELECT t.status AS status FROM lt_attempts a JOIN lt_reviews r ON r.submission_id = a.submission_id JOIN tasks t ON t.id = a.task_id WHERE a.id = ?`).get(turn.attemptId) as { status?: string } | undefined
+    return Boolean(row && row.status !== 'in_review')
+  }
+  const row = app.store.db.prepare(`SELECT t.status AS status FROM lt_submissions s JOIN tasks t ON t.id = s.task_id WHERE s.attempt_id = ?`).get(turn.attemptId) as { status?: string } | undefined
+  return row?.status === 'in_review' || row?.status === 'blocked'
+}
+
+function releaseAfterCommit(turn: RoleTurn, sessionId: string): () => void {
+  if (!turn.attemptId || turn.role === 'owner') return () => {}
+  const timer = setInterval(() => {
+    if (!roleCommitted(turn)) return
+    current?.services?.agents?.get(sessionId)?.cancel?.({ kind: 'parent', reason: 'longterm role commit recorded' })
+  }, 250)
+  return () => clearInterval(timer)
 }
 
 async function liveAgent(sessionId: string): Promise<DshAgent | undefined> {
@@ -472,39 +532,40 @@ function sessionMessages(agent: DshAgent): { id?: string, role?: string, text: s
   return [...fromProjection, ...fromEvents]
 }
 
+async function wakeOwner(id: string): Promise<void> {
+  const app = current
+  if (!app?.services?.sessionController || !app.services.agents) throw new Error('Long term 需要 DSH Session，不能再启动独立决策循环')
+  const sessionId = await ensureSession(id)
+  if (!sessionId) throw new Error('没有创建 Owner 会话')
+  const agent = await liveAgent(sessionId)
+  if (!agent?.followup || !agent.whenIdle) throw new Error('Owner 会话不能接收 followup')
+  agent.followup({
+    id: randomUUID(),
+    role: 'user',
+    content: [{ type: 'text', text: ownerBrief(id) }],
+    source: { kind: 'longterm' },
+  })
+  await agent.whenIdle()
+}
+
+export async function dispatchGoal(id: string, sessionId: string): Promise<unknown> {
+  const app = current
+  if (!app) throw new Error('longterm runtime 未启动')
+  app.store.assertOwner(id, sessionId)
+  await app.engine.dispatch(id, new DshRoleModel())
+  const view = app.store.view(id) as { tasks: { id: string, title: string, phase: string }[] }
+  return {
+    tasks: view.tasks.map(task => ({ id: task.id, title: task.title, phase: task.phase })),
+    events: app.store.pendingEvents(id).map(event => ({ type: event['type'], payload: JSON.parse(String(event['payload_json'])) })),
+  }
+}
+
 async function recoverDueWaits(ids: string[]): Promise<void> {
   const app = current
   if (!app) return
   for (const id of ids) {
-    const sessionId = String(app.store.goal(id)['dsh_session_id'] || '')
-    const agent = sessionId ? await liveAgent(sessionId) : undefined
-    if (agent) await absorbScheduleTurn(agent)
     if (jobs.has(id)) continue
-    const status = String(app.store.goal(id)['status'])
-    const raw = app.store.goal(id)['wait_json']
-    const wait = raw ? JSON.parse(String(raw)) as { at?: number } : {}
-    if (status === 'waiting' && (wait.at ?? 0) <= Date.now()) startRun(id)
+    if (app.store.goal(id)['dsh_schedule_id']) continue
+    startRun(id)
   }
-}
-
-async function absorbScheduleTurn(agent: DshAgent): Promise<void> {
-  const app = current
-  if (!app) return
-  const sessionId = agent.id ?? agent.session.id
-  if (!sessionId) return
-  const row = app.store.db.prepare('SELECT id FROM lt_goals WHERE dsh_session_id = ?').get(sessionId) as { id?: string } | undefined
-  const goalId = row?.id
-  if (!goalId || jobs.has(goalId)) return
-  const messages = sessionMessages(agent)
-  if (!messages.some(message => message.role === 'user' && message.text.includes(`[longterm-wake] goal=${goalId}`))) return
-  const assistant = [...messages].reverse().find(message => message.role === 'assistant' && message.text.includes('{'))
-  if (!assistant?.id || !assistant.text || !app.store.claimWake(goalId, assistant.id)) return
-  const text = assistant.text
-  const model = new DshRoleModel()
-  const job = (async () => {
-    await app.engine.absorbOwnerReply(goalId, text, traceAfter(agent, sessionId, 0))
-    await app.engine.dispatch(goalId, model)
-    if (String(app.store.goal(goalId)['status']) === 'waiting') arm(goalId)
-  })().finally(() => { jobs.delete(goalId) })
-  jobs.set(goalId, job)
 }

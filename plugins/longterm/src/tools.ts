@@ -1,6 +1,7 @@
 import { defineTool } from '../../../deepseek-harness/packages/core/tools/lib/index.js'
 import { LoopError } from './errors.ts'
-import { runtime, startRun, stopGoal, type LongTermConfig } from './host.ts'
+import { arm, dispatchGoal, runtime, startRun, stopGoal, type LongTermConfig } from './host.ts'
+import type { GoalMap, RoleSpec } from './store.ts'
 
 interface ToolHost {
   tools: { register: (tool: unknown) => void }
@@ -42,6 +43,159 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
       try {
         stopGoal(String(args.id), session)
         return Promise.resolve({ id: args.id, status: 'cancelled' })
+      } catch (error) {
+        return Promise.resolve({ code: error instanceof LoopError ? error.code : 'ERROR', error: error instanceof Error ? error.message : String(error) })
+      }
+    },
+  }))
+  const caller = (exec: { agent?: { id?: string } }) => exec.agent?.id
+  const guard = async (exec: { agent?: { id?: string } }, id: string, run: (session: string) => Promise<unknown> | unknown) => {
+    const session = caller(exec)
+    if (!session) return { code: 'AUTH', error: '没有会话' }
+    try {
+      app.store.assertOwner(id, session)
+      return await run(session)
+    } catch (error) {
+      return { code: error instanceof LoopError ? error.code : 'ERROR', error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+  ctx.tools.register(defineTool({
+    name: 'longterm_state',
+    description: '读取这个目标此刻的地图、任务、事件、预算和等待。不要沿用历史消息里的旧状态。',
+    parameters: { id: { type: 'string', required: true } },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), () => app.store.view(String(args.id))),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_map',
+    description: '更新路线地图。只提交这次要改的字段。',
+    parameters: { id: { type: 'string', required: true }, patch: { type: 'object', required: true, additionalProperties: true } },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), session => {
+      app.store.updateMap(String(args.id), args.patch as Partial<GoalMap>, session)
+      return { updated: true }
+    }),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_create_task',
+    description: '创建一个任务。执行者和验收者必须使用目标授权的模型、技能和输出合同。',
+    parameters: {
+      id: { type: 'string', required: true }, title: { type: 'string', required: true }, objective: { type: 'string', required: true },
+      rationale: { type: 'string', required: true },
+      executor: { type: 'object', required: true, additionalProperties: true },
+      reviewer: { type: 'object', required: true, additionalProperties: true },
+      dependsOn: { type: 'array' }, kind: { type: 'string' },
+    },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), session => app.store.createTask(String(args.id), session, {
+      title: String(args.title),
+      kind: args.kind === 'execution' ? 'execution' : 'decision',
+      objective: String(args.objective),
+      rationale: String(args.rationale),
+      dependsOn: Array.isArray(args.dependsOn) ? args.dependsOn.map(String) : [],
+      executor: args.executor as RoleSpec,
+      reviewer: args.reviewer as RoleSpec,
+      idempotencyKey: String(args.title),
+    })),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_cancel_task',
+    description: '取消一个尚未结束的任务。',
+    parameters: { id: { type: 'string', required: true }, taskId: { type: 'string', required: true }, reason: { type: 'string', required: true } },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), session => {
+      app.store.cancelTask(String(args.id), session, String(args.taskId), String(args.reason))
+      return { cancelled: args.taskId }
+    }),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_replace_dependency',
+    description: '改一个任务未来要依赖的上游。已经验收的旧交付不会因此重新变成有效依据。',
+    parameters: { id: { type: 'string', required: true }, taskId: { type: 'string', required: true }, remove: { type: 'array' }, add: { type: 'array' }, reason: { type: 'string', required: true } },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), session => {
+      app.store.replaceDependency(String(args.id), session, String(args.taskId), (args.remove as string[] | undefined) ?? [], (args.add as string[] | undefined) ?? [], String(args.reason))
+      return { updated: args.taskId }
+    }),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_dispatch',
+    description: '派出当前依赖已满足的任务。每个任务单独执行并验收。',
+    parameters: { id: { type: 'string', required: true } },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), session => dispatchGoal(String(args.id), session)),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_wait',
+    description: '设置一次等待。等待原因由你根据目标决定，宿主不规定要等几次。',
+    parameters: { id: { type: 'string', required: true }, minutes: { type: 'number', required: true }, reason: { type: 'string', required: true } },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), () => {
+      const minutes = Number(args.minutes)
+      app.store.setWait(String(args.id), { at: app.store.now() + minutes * 60_000, reason: String(args.reason), fired: false })
+      arm(String(args.id))
+      return { waiting: true, minutes }
+    }),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_milestone',
+    description: '记录或达成一个里程碑，并送进当前会话。',
+    parameters: { id: { type: 'string', required: true }, title: { type: 'string', required: true }, objective: { type: 'string', required: true }, body: { type: 'string', required: true }, milestoneId: { type: 'string' }, status: { type: 'string' } },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), () => app.store.milestone(String(args.id), {
+      title: String(args.title), objective: String(args.objective), criteria: '', body: String(args.body), taskIds: [],
+      status: args.status === 'planned' || args.status === 'superseded' || args.status === 'cancelled' ? args.status : 'reached',
+      milestoneId: args.milestoneId ? String(args.milestoneId) : undefined,
+    })),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_evaluate',
+    description: '对一个已经结束的任务写下最终评价。',
+    parameters: { id: { type: 'string', required: true }, taskId: { type: 'string', required: true }, outcome: { type: 'string', required: true }, contribution: { type: 'string', required: true }, issues: { type: 'string' } },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), session => {
+      app.store.evaluate(String(args.id), session, { taskId: String(args.taskId), outcome: String(args.outcome), contribution: String(args.contribution), issues: String(args.issues ?? '') })
+      return { evaluated: args.taskId }
+    }),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_finish',
+    description: '结束目标。完成后不能再派发任务。',
+    parameters: { id: { type: 'string', required: true }, status: { type: 'string', required: true }, report: { type: 'string', required: true } },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), session => {
+      app.store.finishGoal(String(args.id), session, String(args.status), String(args.report))
+      return { status: args.status }
+    }),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_submit',
+    description: '执行者提交当前任务的正式结果。只有正在执行的会话可以调用。',
+    parameters: { body: { type: 'object', required: true, additionalProperties: true } },
+    output,
+    execute(args, exec) {
+      const session = caller(exec)
+      if (!session) return Promise.resolve({ code: 'AUTH', error: '没有会话' })
+      try { return Promise.resolve(app.store.submitFromCaller(session, args.body)) }
+      catch (error) { return Promise.resolve({ code: error instanceof LoopError ? error.code : 'ERROR', error: error instanceof Error ? error.message : String(error) }) }
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_review',
+    description: '验收者提交 PASS、REVISE 或 REJECT。执行者不能调用。',
+    parameters: { verdict: { type: 'string', required: true }, defects: { type: 'array' }, evidence: { type: 'array' }, score: { type: 'number' } },
+    output,
+    execute(args, exec) {
+      const session = caller(exec)
+      if (!session) return Promise.resolve({ code: 'AUTH', error: '没有会话' })
+      const verdict = args.verdict === 'PASS' || args.verdict === 'REVISE' || args.verdict === 'REJECT' ? args.verdict : undefined
+      if (!verdict) return Promise.resolve({ code: 'CONTRACT', error: '结论必须是 PASS、REVISE 或 REJECT' })
+      try {
+        return Promise.resolve(app.store.reviewFromCaller(session, {
+          verdict, score: typeof args.score === 'number' ? args.score : undefined,
+          defects: Array.isArray(args.defects) ? args.defects.map(String) : [],
+          evidence: Array.isArray(args.evidence) ? args.evidence.map(String) : [],
+        }))
       } catch (error) {
         return Promise.resolve({ code: error instanceof LoopError ? error.code : 'ERROR', error: error instanceof Error ? error.message : String(error) })
       }

@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { SqliteTaskboardProvider } from '../../taskboard/vendor/lib/sqlite/index.js'
 import type { TaskboardTask } from '../../taskboard/vendor/lib/domain/index.js'
 import { LoopError } from './errors.ts'
-import { loadSkill, resolveSkill, type ResolvedSkill } from './skills.ts'
+import { listSkills, loadSkill, resolveSkill, type ResolvedSkill } from './skills.ts'
 
 export interface RoleSpec {
   role: string
@@ -236,6 +236,7 @@ export class LongTermStore {
       'ALTER TABLE lt_milestones ADD COLUMN delivery TEXT',
       'ALTER TABLE lt_milestones ADD COLUMN trace_json TEXT',
       'ALTER TABLE lt_task_meta ADD COLUMN accepted_resolution INTEGER',
+      'ALTER TABLE lt_task_meta ADD COLUMN accepted_deps_json TEXT',
     ]) {
       try { this.db.exec(sql) } catch { /* column already exists */ }
     }
@@ -289,6 +290,13 @@ export class LongTermStore {
 
   updateMap(id: string, patch: Partial<GoalMap>, sessionId: string): void {
     this.requireOwner(id, sessionId)
+    if (patch.decisions) {
+      for (const item of patch.decisions) {
+        if (!item || typeof item !== 'object' || !item.taskId || !item.title || !item.answer) {
+          throw new LoopError('CONTRACT', '决定必须包含 taskId、title 和 answer')
+        }
+      }
+    }
     const current = this.mapOf(id)
     const decisions = patch.decisions ? this.mergeDecisions(id, current.decisions, patch.decisions) : current.decisions
     const next = { ...current, ...patch, decisions }
@@ -400,12 +408,16 @@ export class LongTermStore {
   }
 
   setStatus(id: string, status: string, report?: string): void {
+    const current = String(this.goal(id)['status'])
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(current)) return
     this.db.prepare('UPDATE lt_goals SET status = ?, final_report = COALESCE(?, final_report), wait_json = CASE WHEN ? IN (\'completed\',\'exhausted\',\'failed\',\'cancelled\') THEN NULL ELSE wait_json END, updated_at = ? WHERE id = ?').run(
       status, report ?? null, status, this.now(), id,
     )
   }
 
   setWait(id: string, wait: { at: number, reason: string, fired: boolean } | null): void {
+    const current = String(this.goal(id)['status'])
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(current)) throw new LoopError('STOPPED', `目标状态 ${current}，不能再等待`)
     this.db.prepare('UPDATE lt_goals SET wait_json = ?, status = ?, updated_at = ? WHERE id = ?').run(
       wait ? JSON.stringify(wait) : null, wait ? 'waiting' : 'active', this.now(), id,
     )
@@ -430,6 +442,60 @@ export class LongTermStore {
       this.provider.cancel(task.id, task.version, this.owner(id))
     }
     this.note('goal.stopped', { id, epoch })
+  }
+
+  finishGoal(id: string, sessionId: string, status: string, report: string): void {
+    this.assertOwner(id, sessionId)
+    const allowed = status === 'completed' || status === 'failed' || status === 'exhausted' ? status : 'exhausted'
+    this.setStatus(id, allowed, report)
+    for (const task of this.tasks(id)) {
+      if (task.status === 'done' || task.status === 'canceled') continue
+      try { this.provider.cancel(task.id, task.version, this.owner(id)) } catch { /* already terminal */ }
+    }
+    this.releaseLease(id, sessionId)
+    this.note('goal.finished', { id, status: allowed, report })
+  }
+
+  submitFromCaller(chatId: string, body: unknown): { submissionId: string } {
+    const ids = [chatId, chatId.replace(/^session-/, ''), chatId.startsWith('session-') ? chatId : `session-${chatId}`]
+    const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id IN (${ids.map(() => '?').join(',')}) AND role = 'executor' AND status = 'running'`).get(...ids) as Row | undefined
+    if (!attempt) throw new LoopError('AUTH', '当前会话不是正在执行的任务')
+    const taskId = String(attempt['task_id'])
+    const workspace = String(this.goal(String(this.meta(taskId)['long_term_id']))['workspace'])
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+      const files = (body as { files?: unknown }).files
+      if (files && typeof files === 'object' && !Array.isArray(files)) this.writeSubmittedFiles(workspace, files as Record<string, unknown>)
+    }
+    return this.submit({ taskId, attemptId: String(attempt['id']), sessionId: String(attempt['session_id']), body })
+  }
+
+  private writeSubmittedFiles(workspace: string, files: Record<string, unknown>): void {
+    const root = realpathSync(workspace)
+    for (const [name, content] of Object.entries(files)) {
+      if (typeof content !== 'string' || name.includes('\0') || name.split('/').includes('..') || name.startsWith('/')) {
+        throw new LoopError('CONTRACT', `文件 ${name} 不能写入工作区`)
+      }
+      const path = join(root, name)
+      mkdirSync(dirname(path), { recursive: true })
+      const parent = realpathSync(dirname(path))
+      if (parent !== root && !parent.startsWith(`${root}/`)) throw new LoopError('CONTRACT', `文件 ${name} 超出工作区`)
+      writeFileSync(path, content)
+    }
+  }
+
+  reviewFromCaller(chatId: string, input: { verdict: 'PASS' | 'REVISE' | 'REJECT', score?: number, defects: string[], evidence: string[] }): { status: string } {
+    const ids = [chatId, chatId.replace(/^session-/, ''), chatId.startsWith('session-') ? chatId : `session-${chatId}`]
+    const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id IN (${ids.map(() => '?').join(',')}) AND role = 'reviewer' AND status = 'running'`).get(...ids) as Row | undefined
+    if (!attempt) throw new LoopError('AUTH', '当前会话不是正在验收的任务')
+    return this.review({
+      taskId: String(attempt['task_id']),
+      submissionId: String(attempt['submission_id']),
+      reviewerSessionId: String(attempt['session_id']),
+      verdict: input.verdict,
+      score: input.score,
+      defects: input.defects,
+      evidence: input.evidence,
+    })
   }
 
   createTask(id: string, sessionId: string, input: {
@@ -620,9 +686,11 @@ export class LongTermStore {
   basisStale(taskId: string, seen = new Set<string>()): boolean {
     if (seen.has(taskId)) return false
     seen.add(taskId)
-    const meta = this.db.prepare('SELECT resolution_version, accepted_resolution FROM lt_task_meta WHERE task_id = ?').get(taskId) as Row | undefined
+    const meta = this.db.prepare('SELECT resolution_version, accepted_resolution, accepted_deps_json FROM lt_task_meta WHERE task_id = ?').get(taskId) as Row | undefined
     if (meta && meta['accepted_resolution'] != null && Number(meta['resolution_version']) > Number(meta['accepted_resolution'])) return true
-    const deps = this.db.prepare('SELECT depends_on, resolution_version FROM lt_deps WHERE task_id = ?').all(taskId) as Row[]
+    const deps = meta?.['accepted_deps_json']
+      ? JSON.parse(String(meta['accepted_deps_json'])) as { depends_on: string, resolution_version: number }[]
+      : this.db.prepare('SELECT depends_on, resolution_version FROM lt_deps WHERE task_id = ?').all(taskId) as { depends_on: string, resolution_version: number }[]
     for (const dep of deps) {
       const source = String(dep['depends_on'])
       if (this.resolutionOf(source) > Number(dep['resolution_version'])) return true
@@ -774,7 +842,8 @@ export class LongTermStore {
     const fresh = this.provider.getTask(input.taskId)
     let status = fresh.status
     if (verdict === 'PASS') {
-      this.db.prepare('UPDATE lt_task_meta SET accepted_resolution = ? WHERE task_id = ?').run(this.resolutionOf(input.taskId), input.taskId)
+      const deps = this.db.prepare('SELECT depends_on, resolution_version FROM lt_deps WHERE task_id = ?').all(input.taskId)
+      this.db.prepare('UPDATE lt_task_meta SET accepted_resolution = ?, accepted_deps_json = ? WHERE task_id = ?').run(this.resolutionOf(input.taskId), JSON.stringify(deps), input.taskId)
       status = this.provider.accept(fresh.id, fresh.version, actor).status
       this.enqueue(String(meta['long_term_id']), 'task.accepted', { taskId: input.taskId, submissionId: input.submissionId }, `accepted:${input.submissionId}`)
     } else if (verdict === 'REVISE') {
@@ -817,6 +886,18 @@ export class LongTermStore {
 
   async milestone(id: string, input: { title: string, objective: string, criteria: string, body: string, taskIds: string[], status?: 'planned' | 'reached' | 'superseded' | 'cancelled', milestoneId?: string }): Promise<{ id: string, duplicate: boolean, notified: boolean }> {
     const status = input.status ?? 'reached'
+    if (input.milestoneId && status === 'reached') {
+      const prior = this.db.prepare('SELECT id, notified FROM lt_milestones WHERE id = ? AND long_term_id = ?').get(input.milestoneId, id) as Row | undefined
+      if (!prior) throw new LoopError('NOT_FOUND', `里程碑 ${input.milestoneId} 不存在`)
+      this.db.prepare(`UPDATE lt_milestones SET title = ?, reporting_objective = ?, criteria = ?, status = 'reached', report_json = ?, updated_at = ? WHERE id = ?`).run(
+        input.title, input.objective, input.criteria, JSON.stringify({ body: input.body, taskIds: input.taskIds }), this.now(), String(prior['id']),
+      )
+      const receipt = await this.sendMilestone(id, String(prior['id']), input.body)
+      this.db.prepare('UPDATE lt_milestones SET notified = ?, delivery = ?, updated_at = ? WHERE id = ?').run(
+        receipt.ok ? 1 : Number(prior['notified']), receipt.channel, this.now(), String(prior['id']),
+      )
+      return { id: String(prior['id']), duplicate: false, notified: receipt.ok || Number(prior['notified']) === 1 }
+    }
     if (input.milestoneId || status === 'superseded' || status === 'cancelled') {
       const prior = input.milestoneId
         ? this.db.prepare('SELECT id, notified FROM lt_milestones WHERE id = ? AND long_term_id = ?').get(input.milestoneId, id) as Row | undefined
@@ -854,6 +935,8 @@ export class LongTermStore {
   async redeliver(id: string, milestoneId: string): Promise<{ id: string, notified: boolean, channel: string }> {
     const row = this.db.prepare('SELECT * FROM lt_milestones WHERE id = ? AND long_term_id = ?').get(milestoneId, id) as Row | undefined
     if (!row) throw new LoopError('NOT_FOUND', `里程碑 ${milestoneId} 不存在`)
+    if (String(this.goal(id)['status']) === 'cancelled') return { id: milestoneId, notified: Number(row['notified']) === 1, channel: 'stopped' }
+    if (Number(row['notified']) === 1) return { id: milestoneId, notified: true, channel: String(row['delivery'] ?? 'already-delivered') }
     if (String(row['status']) !== 'reached') return { id: milestoneId, notified: false, channel: 'not-reached' }
     const report = JSON.parse(String(row['report_json'] ?? '{}')) as { body?: string }
     const receipt = await this.sendMilestone(id, milestoneId, String(report.body ?? ''))
@@ -871,19 +954,20 @@ export class LongTermStore {
   }
 
   private traceSpan(goalId: string): { sessionId: string | null, fromRun: string | null, toRun: string | null, fromSeq: number | null, toSeq: number | null } {
-    const goal = this.goal(goalId)
-    const runs = this.db.prepare('SELECT id, trace_json FROM lt_runs WHERE long_term_id = ? ORDER BY started_at').all(goalId) as Row[]
-    const first = runs[0]
-    const last = runs[runs.length - 1]
-    const parsed = last?.['trace_json'] ? JSON.parse(String(last['trace_json'])) as { fromSeq?: number, toSeq?: number } : {}
-    const opened = first?.['trace_json'] ? JSON.parse(String(first['trace_json'])) as { fromSeq?: number } : {}
+    const last = this.db.prepare(`SELECT id, session_id, trace_json FROM lt_runs WHERE long_term_id = ? AND role = 'owner' ORDER BY started_at DESC LIMIT 1`).get(goalId) as Row | undefined
+    const parsed = last?.['trace_json'] ? JSON.parse(String(last['trace_json'])) as { fromSeq?: number, toSeq?: number, sessionId?: string } : {}
     return {
-      sessionId: goal['dsh_session_id'] ? String(goal['dsh_session_id']) : null,
-      fromRun: first ? String(first['id']) : null,
+      sessionId: parsed.sessionId ?? (last?.['session_id'] ? String(last['session_id']) : null),
+      fromRun: last ? String(last['id']) : null,
       toRun: last ? String(last['id']) : null,
-      fromSeq: opened.fromSeq ?? null,
+      fromSeq: parsed.fromSeq ?? null,
       toSeq: parsed.toSeq ?? null,
     }
+  }
+
+  assertOwner(id: string, sessionId: string): void {
+    this.requireOwner(id, sessionId)
+    this.requireActive(id)
   }
 
   private writeNotice(goalId: string, milestoneId: string, body: string): { ok: boolean, channel: string } {
@@ -922,7 +1006,11 @@ export class LongTermStore {
       if (String(attempt['role']) === 'executor' && !attempt['submission_id'] && task.status === 'in_progress') {
         this.db.prepare('UPDATE lt_attempts SET status = \'orphaned\', ended_at = ? WHERE id = ?').run(this.now(), String(attempt['id']))
         const actor = { kind: 'agent' as const, actorId: String(attempt['session_id']), sessionId: String(attempt['session_id']), agentId: String(attempt['session_id']) }
-        try { this.provider.block(task.id, task.version, '执行进程消失且没有提交', actor) } catch { /* claim may already be gone */ }
+        try {
+          this.provider.releaseClaim(task.id, task.version, '执行进程消失，同一任务回到待执行', actor)
+        } catch {
+          try { this.provider.block(task.id, task.version, '执行进程消失且没有提交', actor) } catch { /* claim may already be gone */ }
+        }
       }
       orphaned.push(String(attempt['id']))
     }
@@ -969,6 +1057,7 @@ export class LongTermStore {
       mapRevision: goal['map_revision'],
       modelCalls: goal['model_calls'],
       modelRoute: this.mandate(id).modelRoute,
+      skills: listSkills(),
       budget: this.mandate(id),
       callsLeft: this.callsLeft(id),
       wait,
@@ -1113,12 +1202,14 @@ export class LongTermStore {
   }
 
   private requireOwner(id: string, sessionId: string): void {
-    if (sessionId !== String(this.goal(id)['owner_session_id'])) throw new LoopError('AUTH', '只有 Long term owner 可以改路线或创建任务')
+    const goal = this.goal(id)
+    if (sessionId === String(goal['owner_session_id']) || (goal['dsh_session_id'] && sessionId === String(goal['dsh_session_id']))) return
+    throw new LoopError('AUTH', '只有 Long term owner 可以改路线或创建任务')
   }
 
   private requireOwnerOrHuman(id: string, sessionId: string): void {
     const goal = this.goal(id)
-    if (sessionId === String(goal['owner_session_id']) || sessionId === String(goal['created_by'])) return
+    if (sessionId === String(goal['owner_session_id']) || sessionId === String(goal['created_by']) || (goal['dsh_session_id'] && sessionId === String(goal['dsh_session_id']))) return
     throw new LoopError('AUTH', '无权停止这个目标')
   }
 

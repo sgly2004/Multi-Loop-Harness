@@ -18,10 +18,12 @@
 
 ## 删掉的重复实现
 
-- `arm` / `watchWait` / `setTimeout` 不再驱动生产循环。到期只由 Schedule 的 `followup` 触发下一次决定。
+- `arm` / `watchWait` / `setTimeout` 不再驱动生产循环。到期由 Schedule 把一条短唤醒送进 Owner 会话。
 - 生产路径不再构造 `CursorRoleModel`。Owner 是持久 DSH Session；Executor 和 Reviewer 是 `spawn` 子会话。
-- Schedule 的提示不再要求回复 ack。提示就是下一次路线决定，第一行带 `[longterm-wake]`，宿主用这个标记吸收回复，不再另开一轮模型调用。
+- 生产路径不再扫描聊天记录、猜测哪一段 JSON 是决定。`absorbScheduleTurn` 已删除。Owner 用 `longterm_state`、`longterm_map`、`longterm_create_task`、`longterm_dispatch`、`longterm_wait`、`longterm_milestone`、`longterm_evaluate`、`longterm_finish` 读写领域状态。工具成功才算提交。
+- Schedule 提示只带目标 id 和这次等待的原因，不附带状态快照，也不规定要等几次或下一步做什么。
 - 已有 `dsh_schedule_id` 不再阻止下一次等待。新的 `wait.at` 会先删掉旧日程再注册。
+- 领域写入先核对 Owner 身份和终态。停止先授权，再中断进程和删除日程。预算不够时不再把已经占着预算的任务收成 exhausted。验收输出不是 JSON 时记为 `reviewer.failed`，不写成 REJECT。
 
 ## 仍然留在插件里的状态
 
@@ -31,11 +33,15 @@ Taskboard 是任务和依赖的权威。Wayfinder 只保存 Destination、Fog、
 
 ## 已经落地的调用
 
-- Owner 的第一回合走 `session.followup`，之后的等待只注册 Schedule `at`。送达后的助手回复由 `agent/turn-stopping` 吸收，不再为了 ack 再开一轮。
-- Executor 和 Reviewer 用 `subagents.startActivation({provider:'spawn', delivery:'caller'})`。修订优先 `sendMessage` 回到原来的子会话。
-- 生产路径不再构造 `CursorRoleModel`。
-- 技能缺失会退回 Owner。合同产物用真实路径核对。模型的 PASS 不能盖过核对失败。执行和验收先占用两次调用。停止会删掉尚未送达的日程。
-- 里程碑先落库，再注入会话，来源不是 `user`。文件副本不算送达。
+- 用户启动或进程恢复时，宿主对 Owner 会话 `followup` 一段工具说明，然后 `whenIdle`。决定发生在这次 DSH 回合的工具调用里。
+- 等待只注册 Schedule `at`。到期后的唤醒由 DSH 投递，宿主不再从历史助手消息里取 JSON。
+- Executor 和 Reviewer 用 `subagents.startActivation({provider:'spawn', delivery:'caller'})`。修订优先 `sendMessage` 回到原来的子会话。执行者调用 `longterm_submit`，验收者调用 `longterm_review`。
+- 技能缺失会退回 Owner。合同产物用真实路径核对。模型的 PASS 不能盖过核对失败。每一轮执行加验收先占用两次调用，REVISE 再占用一次。停止会删掉尚未送达的日程。
+- 里程碑先落库，再注入会话。已经送达的不再重发。把 planned 标成 reached 时沿用同一个 id。轨迹只取最近一条 Owner 运行，不把不同会话的序号拼成一段。
+
+## 还留在引擎里的部分
+
+`engine.dispatch` 仍然负责把准备好的任务派给子会话，并在子会话没有调用提交工具时，从回复里的 JSON 补写 `submission.json`。这是任务执行的收尾，不是第二条 Owner 决策循环。脚本测试仍可直接调用 `engine.run`，那条路径不服务生产启动。
 
 ## 本轮顺序
 

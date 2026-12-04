@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { abortGoal, CursorRoleModel } from '../src/cursor-model.ts'
+import { schedulePrompt } from '../src/host.ts'
 import { LongTermEngine } from '../src/engine.ts'
 import { LoopError } from '../src/errors.ts'
 import { LongTermStore, type Mandate, type RoleSpec } from '../src/store.ts'
@@ -64,7 +65,7 @@ test('并行任务重叠，先完成的结果先被 Owner 吸收', async () => {
   store.close()
 })
 
-test('等待到期后由定时器调用 run，而不是测试再手动调用', async () => {
+test('脚本引擎里的等待状态可以在第二次 run 后结束', async () => {
   const root = mkdtempSync(join(tmpdir(), 'lt-wake-'))
   const store = new LongTermStore(join(root, 'lt.sqlite'), Date.now)
   const engine = new LongTermEngine(store)
@@ -175,6 +176,34 @@ test('同名里程碑按目标区分，投递失败可以重试且不新增研�
   store.setStatus(created.id, 'cancelled')
   const late = await store.redeliver(created.id, first.id)
   assert.equal(late.channel, 'stopped')
+  store.close()
+})
+
+test('绑定的 DSH 会话可以改路线，其他会话不行', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-owner-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const created = store.createGoal({ actorId: 'user:ada', title: '身份', goal: '身份', workspace: join(root, 'ws'), mandate: mandate() })
+  store.bindDsh(created.id, { sessionId: 'session-owner' })
+  store.updateMap(created.id, { notes: '由持久会话写入' }, 'session-owner')
+  assert.equal(store.mapOf(created.id).notes, '由持久会话写入')
+  assert.throws(() => store.updateMap(created.id, { notes: '别人' }, 'session-other'), /owner/)
+  store.close()
+})
+
+test('唤醒只携带目标标识，不规定等待次数', () => {
+  const text = schedulePrompt('LT-0001', '上游结果还没到')
+  assert.equal(text.includes('第二次'), false)
+  assert.equal(text.includes('longterm_state'), true)
+  assert.equal(text.includes('STATE='), false)
+})
+
+test('结束后不能再改成等待', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-terminal-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const created = store.createGoal({ actorId: 'user:ada', title: '结束', goal: '结束', workspace: join(root, 'ws'), mandate: mandate() })
+  store.setStatus(created.id, 'completed', '完成')
+  assert.throws(() => store.setWait(created.id, { at: store.now() + 1000, reason: '再等', fired: false }), /不能再等待/)
+  assert.equal(store.goal(created.id)['status'], 'completed')
   store.close()
 })
 

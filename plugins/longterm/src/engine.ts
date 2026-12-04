@@ -12,6 +12,7 @@ export interface RoleTurn {
   tools: boolean
   modelRoute: string
   goalId?: string
+  attemptId?: string
   resumeSessionId?: string
   signal?: AbortSignal
   allowedTools?: string[]
@@ -242,15 +243,16 @@ export class LongTermEngine {
       if (pending?.id) await this.reviewOnce(goalId, task.id, pending.id, model, true)
     }
     const started = new Set<string>()
+    const wave = new Set(this.store.ready(goalId).map(task => task.id))
     const inflight = new Set<Promise<void>>()
     const launch = () => {
       const mandate = this.store.mandate(goalId)
       const room = mandate.concurrency - inflight.size
       if (room <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
-      const ready = this.store.ready(goalId).filter(task => !started.has(task.id)).slice(0, room)
+      const ready = this.store.ready(goalId).filter(task => wave.has(task.id) && !started.has(task.id)).slice(0, room)
       for (const task of ready) {
         if (!this.store.reserve(goalId, 2)) {
-          this.finish(goalId, 'exhausted', '剩余预算不够再完成一轮执行和验收。保持原模型。')
+          this.store.note('budget.held', { goalId, taskId: task.id })
           return
         }
         started.add(task.id)
@@ -262,7 +264,6 @@ export class LongTermEngine {
     while (inflight.size > 0) {
       await Promise.race(inflight)
       if (TERMINAL.has(String(this.store.goal(goalId)['status']))) break
-      if (this.store.pendingEvents(goalId).length > 0) await this.ownerTick(goalId, model)
       launch()
     }
   }
@@ -296,11 +297,13 @@ export class LongTermEngine {
           tools: mandate.allowedTools.some(tool => tool === 'write' || tool === 'shell'),
           modelRoute: mandate.modelRoute,
           goalId,
+          attemptId: claimed.attemptId,
           resumeSessionId: resume,
           allowedTools: mandate.allowedTools,
           prompt,
         })
       } catch (error) {
+        if (await this.reviewRecordedSubmission(goalId, taskId, claimed.attemptId, model, runId, prompt, undefined, () => take())) return
         const message = error instanceof Error ? error.message : String(error)
         this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
         this.store.enqueue(goalId, error instanceof LoopError && error.code === 'SKILL' ? 'skill.blocked' : 'task.failed', { taskId, error: message }, `exec:${claimed.attemptId}`)
@@ -308,6 +311,7 @@ export class LongTermEngine {
         return
       }
       if (reply.sessionId) this.store.rememberChat(claimed.attemptId, reply.sessionId)
+      if (await this.reviewRecordedSubmission(goalId, taskId, claimed.attemptId, model, runId, prompt, reply, () => take())) return
       writeReplyFiles(claimed.dir, reply.files)
       const submissionPath = join(claimed.dir, 'submission.json')
       if (!existsSync(submissionPath)) {
@@ -401,22 +405,30 @@ export class LongTermEngine {
         tools: false,
         modelRoute: mandate.modelRoute,
         goalId,
+        attemptId: bound.attemptId,
         prompt,
       })
     } catch (error) {
+      if (await this.continueStoredReview(goalId, taskId, submissionId, model, runId, prompt)) return
       const message = error instanceof Error ? error.message : String(error)
       this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
       this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: message }, `review-fail:${submissionId}:${this.store.now()}`)
       return
     }
+    if (await this.continueStoredReview(goalId, taskId, submissionId, model, runId, prompt, reply)) return
     this.store.finishRun(runId, 'finished', undefined, runTrace(reply, prompt))
     let verdict: { verdict?: string, score?: number, defects?: string[], evidence?: string[], verification?: unknown[] }
     try {
       verdict = extractJson(reply.text) as { verdict?: string, score?: number, defects?: string[], evidence?: string[] }
     } catch {
-      verdict = { verdict: 'REJECT', defects: ['验收输出不是 JSON'], evidence: [] }
+      this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: '验收输出不是 JSON' }, `review-parse:${submissionId}`)
+      return
     }
-    let name = verdict.verdict === 'PASS' || verdict.verdict === 'REVISE' || verdict.verdict === 'REJECT' ? verdict.verdict : 'REJECT'
+    if (verdict.verdict !== 'PASS' && verdict.verdict !== 'REVISE' && verdict.verdict !== 'REJECT') {
+      this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: '验收结论不是 PASS、REVISE 或 REJECT' }, `review-parse:${submissionId}`)
+      return
+    }
+    let name = verdict.verdict
     const defects = [...(verdict.defects ?? [])]
     if (name === 'PASS' && verification.some(item => !item.ok)) {
       name = 'REVISE'
@@ -433,7 +445,38 @@ export class LongTermEngine {
       verification: [...verification, ...(verdict.verification ?? [])],
     })
     this.log(goalId, { review: { taskId, submissionId, verdict: name, status: result.status } })
-    if (result.status === 'todo') await this.executeOnce(goalId, taskId, model)
+    await this.rework(goalId, taskId, model, result.status)
+  }
+
+  private async reviewRecordedSubmission(goalId: string, taskId: string, attemptId: string, model: RoleModel, runId: string, prompt: string, reply: RoleReply | undefined, take: () => void): Promise<boolean> {
+    const recorded = this.store.db.prepare(`SELECT s.id, a.status FROM lt_submissions s JOIN lt_attempts a ON a.id = s.attempt_id WHERE s.attempt_id = ?`).get(attemptId) as { id: string, status: string } | undefined
+    if (!recorded) return false
+    this.store.finishRun(runId, 'finished', undefined, runTrace(reply ?? { text: '', sessionId: '' }, prompt))
+    if (recorded.status === 'contract_invalid') return true
+    if (this.store.callsLeft(goalId) <= 0) {
+      this.finish(goalId, 'exhausted', '预算在验收前用完。提交已保留，任务未自动通过。')
+      return true
+    }
+    take()
+    await this.reviewOnce(goalId, taskId, recorded.id, model, false)
+    return true
+  }
+
+  private async continueStoredReview(goalId: string, taskId: string, submissionId: string, model: RoleModel, runId: string, prompt: string, reply?: RoleReply): Promise<boolean> {
+    const prior = this.store.db.prepare('SELECT id FROM lt_reviews WHERE submission_id = ?').get(submissionId) as { id?: string } | undefined
+    if (!prior) return false
+    this.store.finishRun(runId, 'finished', undefined, runTrace(reply ?? { text: '', sessionId: '' }, prompt))
+    await this.rework(goalId, taskId, model, this.store.provider.getTask(taskId).status)
+    return true
+  }
+
+  private async rework(goalId: string, taskId: string, model: RoleModel, status: string): Promise<void> {
+    if (status !== 'todo') return
+    if (!this.store.reserve(goalId, 2)) {
+      this.store.note('budget.held', { goalId, taskId })
+      return
+    }
+    await this.executeOnce(goalId, taskId, model)
   }
 
   private finish(goalId: string, status: string, report: string): void {
@@ -535,6 +578,7 @@ export function ownerPrompt(store: LongTermStore, goalId: string, events: unknow
 
 function executorPrompt(store: LongTermStore, goalId: string, spec: RoleSpec, dir: string, workspace: string, attempt: number, defectsJson?: string, resume?: string): string {
   return [
+    'Ask 模式只是模型通道。必须调用 longterm_submit 完成正式提交。合同要求的文件放进 files，键是工作区内的相对路径，值是文件正文，由宿主写入。不要因为 Ask 模式停止。',
     `角色：${spec.role}`,
     spec.instruction,
     skillBlock(spec.skills),
@@ -543,8 +587,9 @@ function executorPrompt(store: LongTermStore, goalId: string, spec: RoleSpec, di
     resume ? `恢复原执行会话 ${resume}。保留该会话里已经写过的文件，只按缺陷修订，不要整包重跑已完成的实验。` : '这是这个任务的第一次执行。',
     `第 ${attempt} 次提交`,
     defectsJson ? `上一轮验收缺陷：${defectsJson}` : '没有上一轮缺陷',
-    `必须把正式提交写到 ${join(dir, 'submission.json')}。`,
-    'Cursor 的 Ask 模式只是模型通道，不代表不能交付。写工作区文件时使用会话里已有的写文件工具，由 DSH 执行；不要把 Ask 模式解释成失败。回复的最后再放提交 JSON，宿主会把它写成 submission.json。',
+    `必须把正式提交写到 ${join(dir, 'submission.json')}，并调用 longterm_submit 提交同一份 JSON。`,
+    'longterm_submit 成功后立即结束这个回合。不要查找验收记录、数据库或仓库源码。验收在这个回合结束之后才开始。',
+    '写工作区文件时使用会话里已有的写文件工具，由 DSH 执行。',
     `JSON 需要 summary 和 fields，字段合同为 ${JSON.stringify(spec.outputContract)}。`,
     '不要写 PASS，不要把自己标成完成。',
   ].join('\n')
@@ -553,6 +598,7 @@ function executorPrompt(store: LongTermStore, goalId: string, spec: RoleSpec, di
 function reviewerPrompt(store: LongTermStore, goalId: string, spec: RoleSpec, body: unknown, artifacts: string, verification: { op: string, ok: boolean, detail: string }[], attemptDir: string): string {
   const workspace = String(store.goal(goalId)['workspace'])
   return [
+    'Ask 模式只是模型通道。必须调用 longterm_review 提交 PASS、REVISE 或 REJECT。不要因为 Ask 模式停止。',
     `角色：${spec.role}`,
     spec.instruction,
     skillBlock(spec.skills),
@@ -562,7 +608,8 @@ function reviewerPrompt(store: LongTermStore, goalId: string, spec: RoleSpec, bo
     `宿主只核对自己能安全读取的合同产物。ok 为 false 时不能 PASS。宿主不会执行提交者自己写的命令。`,
     `核对过程：${JSON.stringify(verification)}`,
     `原始产物摘录：${artifacts || '没有读到合同要求之外的文件'}`,
-    `只输出 JSON：{"verdict":"PASS|REVISE|REJECT","score":0,"defects":[],"evidence":[],"verification":[]}。不要补造缺失结果，不要改执行者的文件。`,
+    `调用 longterm_review 给出 {"verdict":"PASS|REVISE|REJECT","score":0,"defects":[],"evidence":[]}。不要补造缺失结果，不要改执行者的文件。`,
+    'longterm_review 成功后立即结束这个回合。',
     `SUBMISSION=${JSON.stringify(body)}`,
   ].join('\n')
 }

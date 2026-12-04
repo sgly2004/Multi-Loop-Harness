@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 export interface ResolvedSkill {
@@ -18,6 +18,12 @@ export interface LoadedSkill extends ResolvedSkill {
 }
 
 /** Resolve a skill file and record a content hash. Missing skills return null. */
+export function listSkills(): string[] {
+  const root = roots[0]
+  if (!root || !existsSync(root)) return []
+  return readdirSync(root).filter(name => existsSync(join(root, name, 'SKILL.md')))
+}
+
 export function resolveSkill(name: string): ResolvedSkill | null {
   const loaded = loadSkill(name)
   if (!loaded) return null
