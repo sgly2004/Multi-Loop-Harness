@@ -817,10 +817,10 @@ export class LongTermStore {
     if (task.status !== 'in_review') throw new LoopError('STATE', `当前状态 ${task.status} 不能验收`)
     let verdict = input.verdict
     const defects = [...input.defects]
-    const failedCheck = (input.verification ?? []).some(item => {
-      const record = item as { ok?: boolean }
-      return record != null && typeof record === 'object' && record.ok === false
-    })
+    const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
+    const hostChecks = artifactChecks(String(goal['workspace']), executor.outputContract)
+    const verification = [...hostChecks, ...(input.verification ?? [])]
+    const failedCheck = verification.some(item => item != null && typeof item === 'object' && (item as { ok?: boolean }).ok === false)
     if (verdict === 'PASS' && (Number(submission['contract_ok']) !== 1 || failedCheck)) {
       verdict = 'REVISE'
       defects.push('合同或确定性核对失败，宿主拒绝 PASS')
@@ -829,7 +829,7 @@ export class LongTermStore {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       randomUUID(), input.submissionId, input.taskId, input.reviewerSessionId, verdict, input.score ?? null,
       JSON.stringify(defects), JSON.stringify(input.evidence), Number(submission['execution_epoch']), this.now(),
-      JSON.stringify(input.verification ?? []),
+      JSON.stringify(verification),
     )
     this.db.prepare('UPDATE lt_attempts SET status = ?, ended_at = ? WHERE id = ?').run(verdict, this.now(), String(reviewerAttempt['id']))
     const actor = {
@@ -1240,4 +1240,33 @@ export class LongTermStore {
       ON CONFLICT(key) DO UPDATE SET result_json = CAST(CAST(result_json AS INTEGER) + 1 AS TEXT) RETURNING result_json`).get(`counter:${name}`) as Row
     return Number(row['result_json'])
   }
+}
+
+function artifactChecks(workspace: string, contract: RoleSpec['outputContract']): { op: string, ok: boolean, detail: string }[] {
+  const checks: { op: string, ok: boolean, detail: string }[] = []
+  let root = workspace
+  try { root = realpathSync(workspace) } catch { /* 工作区还不存在时按原路径核对 */ }
+  for (const name of contract.requiredArtifacts ?? []) {
+    if (name === 'submission.json') continue
+    if (name.includes('\0') || name.split('/').includes('..')) {
+      checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
+      continue
+    }
+    const path = join(root, name)
+    if (!existsSync(path)) {
+      checks.push({ op: 'read', ok: false, detail: `${name} 不存在` })
+      continue
+    }
+    let resolved = path
+    try { resolved = realpathSync(path) } catch {
+      checks.push({ op: 'read', ok: false, detail: `${name} 无法确认位置` })
+      continue
+    }
+    if (resolved !== root && !resolved.startsWith(`${root}/`)) {
+      checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
+      continue
+    }
+    checks.push({ op: 'read', ok: true, detail: `${name}:${readFileSync(resolved, 'utf8').slice(0, 500)}` })
+  }
+  return checks
 }

@@ -22,6 +22,8 @@ export interface RoleReply {
   text: string
   sessionId: string
   files?: Record<string, string>
+  /** tool：生产子会话只认 longterm_submit / longterm_review。text：脚本模型的回复。 */
+  source?: 'tool' | 'text'
   trace?: { sessionId?: string, fromSeq?: number, toSeq?: number, unavailable?: string }
 }
 
@@ -47,9 +49,37 @@ const TERMINAL = new Set(['completed', 'exhausted', 'failed', 'cancelled'])
 export class LongTermEngine {
   readonly store: LongTermStore
   readonly logFile: string | undefined
+  onTerminal?: (goalId: string, taskId: string, status: string) => void
+  private readonly waves = new Map<string, Set<string>>()
+  private readonly running = new Map<string, Map<string, Promise<void>>>()
   constructor(store: LongTermStore, logFile?: string) {
     this.store = store
     this.logFile = logFile
+  }
+
+  /** 启动这一轮已经就绪的任务并立即返回。完成时通过 onTerminal 通知，不把调用方留在任务里。 */
+  launch(goalId: string, model: RoleModel): string[] {
+    const status = String(this.store.goal(goalId)['status'])
+    if (TERMINAL.has(status)) return []
+    const wave = this.waves.get(goalId) ?? new Set<string>()
+    const live = this.running.get(goalId)
+    const started: string[] = []
+    for (const task of this.store.tasks(goalId)) {
+      if (live?.has(task.id)) continue
+      if (task.status === 'in_review' || this.store.ready(goalId).some(item => item.id === task.id)) {
+        wave.add(task.id)
+        started.push(task.id)
+      }
+    }
+    this.waves.set(goalId, wave)
+    this.pump(goalId, model)
+    return started
+  }
+
+  whenIdle(goalId: string): Promise<void> {
+    const live = this.running.get(goalId)
+    if (!live || live.size === 0) return Promise.resolve()
+    return Promise.allSettled([...live.values()]).then(() => this.whenIdle(goalId))
   }
 
   async run(goalId: string, model: RoleModel, maxTicks = 12): Promise<unknown> {
@@ -312,6 +342,11 @@ export class LongTermEngine {
       }
       if (reply.sessionId) this.store.rememberChat(claimed.attemptId, reply.sessionId)
       if (await this.reviewRecordedSubmission(goalId, taskId, claimed.attemptId, model, runId, prompt, reply, () => take())) return
+      if (reply.source === 'tool') {
+        this.store.finishRun(runId, 'failed', 'exit without submission', runTrace(reply, prompt))
+        this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
+        return
+      }
       writeReplyFiles(claimed.dir, reply.files)
       const submissionPath = join(claimed.dir, 'submission.json')
       if (!existsSync(submissionPath)) {
@@ -369,9 +404,62 @@ export class LongTermEngine {
 
   async dispatch(goalId: string, model: RoleModel): Promise<unknown> {
     const status = String(this.store.goal(goalId)['status'])
-    if (TERMINAL.has(status)) return this.store.view(goalId)
-    await this.drain(goalId, model)
-    return this.store.view(goalId)
+    if (TERMINAL.has(status)) return { started: [] }
+    return { started: this.launch(goalId, model) }
+  }
+
+  private pump(goalId: string, model: RoleModel): void {
+    const wave = this.waves.get(goalId) ?? new Set<string>()
+    const live = this.running.get(goalId) ?? new Map<string, Promise<void>>()
+    this.running.set(goalId, live)
+    const mandate = this.store.mandate(goalId)
+    const room = () => mandate.concurrency - live.size
+    for (const task of this.store.tasks(goalId)) {
+      if (room() <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
+      if (!wave.has(task.id) || live.has(task.id) || task.status !== 'in_review') continue
+      const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
+      if (!pending?.id) {
+        wave.delete(task.id)
+        continue
+      }
+      const taskId = task.id
+      const submissionId = pending.id
+      const job = this.reviewOnce(goalId, taskId, submissionId, model, true).then(() => undefined, error => {
+        console.error(`longterm review failed: ${error instanceof Error ? error.message : String(error)}`)
+      }).finally(() => {
+        live.delete(taskId)
+        const next = this.store.provider.getTask(taskId).status
+        if (next === 'in_review') wave.delete(taskId)
+        this.finishTask(goalId, taskId)
+        this.pump(goalId, model)
+      })
+      live.set(taskId, job)
+    }
+    for (const task of this.store.ready(goalId)) {
+      if (room() <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
+      if (!wave.has(task.id) || live.has(task.id)) continue
+      if (!this.store.reserve(goalId, 2)) {
+        this.store.note('budget.held', { goalId, taskId: task.id })
+        return
+      }
+      const taskId = task.id
+      const job = this.executeOnce(goalId, taskId, model).then(() => undefined, error => {
+        console.error(`longterm execute failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+      }).finally(() => {
+        live.delete(taskId)
+        const next = this.store.provider.getTask(taskId).status
+        if (next !== 'todo' && next !== 'backlog') wave.delete(taskId)
+        this.finishTask(goalId, taskId)
+        this.pump(goalId, model)
+      })
+      live.set(taskId, job)
+    }
+  }
+
+  private finishTask(goalId: string, taskId: string): void {
+    if (TERMINAL.has(String(this.store.goal(goalId)['status']))) return
+    const status = this.store.provider.getTask(taskId).status
+    if (status === 'done' || status === 'canceled' || status === 'blocked') this.onTerminal?.(goalId, taskId, status)
   }
 
   private async reviewOnce(goalId: string, taskId: string, submissionId: string, model: RoleModel, charge: boolean): Promise<void> {
@@ -416,6 +504,11 @@ export class LongTermEngine {
       return
     }
     if (await this.continueStoredReview(goalId, taskId, submissionId, model, runId, prompt, reply)) return
+    if (reply.source === 'tool') {
+      this.store.finishRun(runId, 'failed', '验收没有调用 longterm_review', runTrace(reply, prompt))
+      this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: '验收没有调用 longterm_review' }, `review-tool:${submissionId}`)
+      return
+    }
     this.store.finishRun(runId, 'finished', undefined, runTrace(reply, prompt))
     let verdict: { verdict?: string, score?: number, defects?: string[], evidence?: string[], verification?: unknown[] }
     try {
@@ -582,7 +675,7 @@ function executorPrompt(store: LongTermStore, goalId: string, spec: RoleSpec, di
     `角色：${spec.role}`,
     spec.instruction,
     skillBlock(spec.skills),
-    `输入材料：${resolveInputs(store, goalId, workspace, dir, spec.inputRefs)}`,
+    `输入材料：${resolveInputs(store, goalId, workspace, dir, spec.inputRefs ?? [])}`,
     `工作区：${workspace}`,
     resume ? `恢复原执行会话 ${resume}。保留该会话里已经写过的文件，只按缺陷修订，不要整包重跑已完成的实验。` : '这是这个任务的第一次执行。',
     `第 ${attempt} 次提交`,
@@ -602,7 +695,7 @@ function reviewerPrompt(store: LongTermStore, goalId: string, spec: RoleSpec, bo
     `角色：${spec.role}`,
     spec.instruction,
     skillBlock(spec.skills),
-    `输入材料：${resolveInputs(store, goalId, workspace, attemptDir, spec.inputRefs)}`,
+    `输入材料：${resolveInputs(store, goalId, workspace, attemptDir, spec.inputRefs ?? [])}`,
     `验收条件：${(spec.acceptanceCriteria ?? []).join('；')}`,
     `合同：${JSON.stringify(spec.outputContract)}`,
     `宿主只核对自己能安全读取的合同产物。ok 为 false 时不能 PASS。宿主不会执行提交者自己写的命令。`,

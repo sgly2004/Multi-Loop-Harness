@@ -33,7 +33,7 @@ Taskboard 是任务和依赖的权威。Wayfinder 只保存 Destination、Fog、
 
 ## 已经落地的调用
 
-- 用户启动或进程恢复时，宿主对 Owner 会话 `followup` 一段工具说明，然后 `whenIdle`。决定发生在这次 DSH 回合的工具调用里。
+- 用户启动或进程恢复时，宿主对 Owner 会话 `followup` 一段工具说明，然后 `whenIdle`。决定发生在这次 DSH 回合的工具调用里。`longterm_dispatch` 只把已经就绪的任务交出去并立即返回。任务自己做完 Execute–Review 后，宿主用 `followup` 另起一条消息把终态送回 Owner，不打断其他仍在执行的任务。
 - 等待只注册 Schedule `at`。到期后的唤醒由 DSH 投递，宿主不再从历史助手消息里取 JSON。
 - Executor 和 Reviewer 用 `subagents.startActivation({provider:'spawn', delivery:'caller'})`。修订优先 `sendMessage` 回到原来的子会话。执行者调用 `longterm_submit`，验收者调用 `longterm_review`。
 - 技能缺失会退回 Owner。合同产物用真实路径核对。模型的 PASS 不能盖过核对失败。每一轮执行加验收先占用两次调用，REVISE 再占用一次。停止会删掉尚未送达的日程。

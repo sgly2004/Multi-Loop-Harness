@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { abortGoal, CursorRoleModel } from '../src/cursor-model.ts'
-import { schedulePrompt } from '../src/host.ts'
+import { resultPrompt, schedulePrompt } from '../src/host.ts'
 import { LongTermEngine } from '../src/engine.ts'
 import { LoopError } from '../src/errors.ts'
 import { LongTermStore, type Mandate, type RoleSpec } from '../src/store.ts'
@@ -218,3 +218,127 @@ test('停止会终止正在运行的执行进程', async () => {
   assert.equal(abortGoal('LT-stop') > 0, true)
   await assert.rejects(pending, /已取消/)
 })
+
+test('派发立即返回，先结束的任务在另一个任务执行期间通知', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-async-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: '异步', goal: 'A 先结束', workspace: join(root, 'ws'), mandate: mandate() })
+  const owner = `owner:${created.id}`
+  const spec = (title: string, skill: string) => ({ ...role(title), role: title, skills: [skill], instruction: title })
+  const make = (title: string) => store.createTask(created.id, owner, {
+    title, kind: 'execution', objective: title, rationale: title,
+    executor: spec(title, 'investigate'),
+    reviewer: spec('只看提交', 'independent-review'),
+  })
+  const fast = make('fast')
+  const slow = make('slow')
+  let releaseSlow = () => {}
+  const gate = new Promise<void>(resolve => { releaseSlow = resolve })
+  let slowEntered = false
+  let slowReleased = false
+  let cEntered = false
+  const notices: string[] = []
+  engine.onTerminal = (_goalId, taskId, status) => {
+    const title = store.provider.getTask(taskId).title
+    notices.push(`${title}:${status}:slow=${slowEntered && !slowReleased}`)
+  }
+  const model = {
+    async complete(turn: { role: string, prompt: string }) {
+      if (turn.role === 'reviewer') return { text: JSON.stringify({ verdict: 'PASS', defects: [], evidence: ['submission'] }), sessionId: 'reviewer' }
+      if (turn.prompt.includes('from-fast')) cEntered = true
+      if (turn.prompt.includes('\nslow\n') || turn.prompt.includes('角色：slow')) {
+        slowEntered = true
+        await gate
+        slowReleased = true
+      }
+      const title = turn.prompt.includes('from-fast') ? 'from-fast' : turn.prompt.includes('角色：slow') ? 'slow' : 'fast'
+      return { text: title, sessionId: title, files: { 'submission.json': JSON.stringify({ summary: title, fields: { result: title } }) } }
+    },
+  }
+  const started = engine.launch(created.id, model)
+  assert.deepEqual(started.sort(), [fast.taskId, slow.taskId].sort())
+  await waitFor(() => notices.some(item => item.startsWith('fast:done')))
+  assert.equal(slowEntered, true)
+  assert.equal(slowReleased, false)
+  const taskC = make('from-fast')
+  assert.ok(engine.launch(created.id, model).includes(taskC.taskId))
+  await waitFor(() => cEntered)
+  assert.equal(slowReleased, false)
+  assert.equal(store.provider.getTask(slow.taskId).status, 'in_progress')
+  releaseSlow()
+  await engine.whenIdle(created.id)
+  assert.equal(store.provider.getTask(slow.taskId).status, 'done')
+  assert.equal(store.provider.getTask(taskC.taskId).status, 'done')
+  store.close()
+})
+
+test('缺少字段时验收入口不能 PASS', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-pass-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const created = store.createGoal({ actorId: 'user:ada', title: '合同', goal: '合同', workspace: join(root, 'ws'), mandate: mandate() })
+  const owner = `owner:${created.id}`
+  const task = store.createTask(created.id, owner, {
+    title: '缺字段', kind: 'execution', objective: '提交', rationale: '合同',
+    executor: role('提交'), reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  const claimed = store.claimExecutor(created.id, task.taskId)
+  const submitted = store.submit({ taskId: task.taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body: { summary: '空', fields: {} } })
+  const reviewer = store.beginReview(task.taskId, submitted.submissionId)
+  const result = store.review({
+    taskId: task.taskId, submissionId: submitted.submissionId,
+    reviewerSessionId: reviewer.sessionId, verdict: 'PASS', defects: [], evidence: ['submission'],
+  })
+  assert.equal(result.status, 'todo')
+  assert.match(JSON.stringify(store.db.prepare('SELECT defects_json FROM lt_reviews WHERE task_id = ?').get(task.taskId)), /宿主拒绝 PASS/)
+  store.close()
+})
+
+test('停止后迟到的验收不能把任务改成通过', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-late-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: '停止', goal: '停止', workspace: join(root, 'ws'), mandate: mandate() })
+  const owner = `owner:${created.id}`
+  const task = store.createTask(created.id, owner, {
+    title: 'late', kind: 'execution', objective: 'late', rationale: 'late',
+    executor: role('late'), reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  let release = () => {}
+  const gate = new Promise<void>(resolve => { release = resolve })
+  engine.launch(created.id, {
+    async complete(turn: { role: string }) {
+      if (turn.role === 'executor') await gate
+      return { text: 'late', sessionId: 'late', files: { 'submission.json': JSON.stringify({ summary: 'late', fields: { result: 'late' } }) } }
+    },
+  })
+  await waitFor(() => store.provider.getTask(task.taskId).status === 'in_progress')
+  store.stop(created.id, 'user:ada')
+  release()
+  await engine.whenIdle(created.id)
+  assert.equal(store.goal(created.id)['status'], 'cancelled')
+  assert.equal(store.provider.getTask(task.taskId).status, 'canceled')
+  store.close()
+})
+
+test('结果通知只带目标、任务和状态', () => {
+  const text = resultPrompt('LT-0001', 'task-1', 'done')
+  assert.equal(text.includes('[longterm-result]'), true)
+  assert.equal(text.includes('longterm_state'), true)
+  assert.equal(text.includes('choice.txt'), false)
+})
+
+function waitFor(ready: () => boolean): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('等待条件超时')), 3000)
+    const poll = () => {
+      if (!ready()) {
+        setTimeout(poll, 10)
+        return
+      }
+      clearTimeout(timer)
+      resolve()
+    }
+    poll()
+  })
+}

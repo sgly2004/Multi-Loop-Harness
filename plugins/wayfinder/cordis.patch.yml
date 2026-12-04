@@ -4,5 +4,5 @@
       config:
         dataDir: /Users/liuqiyuan/Documents/RSI/dsh-rsi/.dsh-home/longterm/longterm.sqlite
         agentBin: /Users/liuqiyuan/.local/bin/agent
-        model: grok-4.7-medium
+        model: composer-2.5
         maxModelCalls: 48

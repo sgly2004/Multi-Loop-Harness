@@ -120,7 +120,7 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   }))
   ctx.tools.register(defineTool({
     name: 'longterm_dispatch',
-    description: '派出当前依赖已满足的任务。每个任务单独执行并验收。',
+    description: '派出当前依赖已满足的任务。调用后立即返回，每个任务自己执行并验收，结束后另起消息通知。',
     parameters: { id: { type: 'string', required: true } },
     output,
     execute: (args, exec) => guard(exec, String(args.id), session => dispatchGoal(String(args.id), session)),

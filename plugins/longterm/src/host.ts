@@ -65,6 +65,7 @@ export interface DshServices {
       cwd?: string
       signal: AbortSignal
       delivery: 'caller'
+      agentOptions?: { model?: string }
     }): Promise<{ childId: string, result: Promise<SubagentResult>, dispose(): Promise<void> }>
     sendMessage?(sender: DshAgent, targetId: string, content: { type: 'text', text: string }[], options: { signal?: AbortSignal }): Promise<unknown>
   }
@@ -106,7 +107,9 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
   store.activeGoalIds = () => [...jobs.keys()]
   store.onEvent = () => {}
   store.recover()
-  current = { store, engine: new LongTermEngine(store, join(dirname(dataDir), 'loop.jsonl')), config: config ?? {}, services }
+  const engine = new LongTermEngine(store, join(dirname(dataDir), 'loop.jsonl'))
+  engine.onTerminal = (goalId, taskId, status) => { void notifyResult(goalId, taskId, status) }
+  current = { store, engine, config: config ?? {}, services }
   if (services?.sessionController && services.agents && services.sessions) {
     store.deliverNotice = (goalId, milestoneId, body) => deliverMilestone(goalId, milestoneId, body)
   }
@@ -155,7 +158,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     fetch: async request => {
       try {
         const body = await request.json() as { title?: string, goal?: string, workspace?: string, actorId?: string }
-        const model = app.config.model || 'grok-4.7-medium'
+        const model = app.config.model || 'composer-2.5'
         const mandate: Mandate = {
           scope: '用户启动时授权的工作区',
           allowedTools: ['read', 'shell'],
@@ -210,6 +213,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
 const stops = new Map<string, AbortController>()
 const scheduledAt = new Map<string, number>()
 const sessionCreates = new Map<string, Promise<string | undefined>>()
+const liveChildren = new Map<string, Set<string>>()
 
 export function goalSignal(id: string): AbortSignal {
   const existing = stops.get(id)
@@ -225,9 +229,16 @@ export function stopGoal(id: string, actor: string): number {
   stops.get(id)?.abort()
   stops.delete(id)
   const killed = abortGoal(id)
+  const sessions = new Set(liveChildren.get(id) ?? [])
+  const ownerSession = app?.store.goal(id)['dsh_session_id']
+  if (ownerSession) sessions.add(String(ownerSession))
+  for (const sessionId of sessions) {
+    app?.services?.agents?.get(sessionId)?.cancel?.({ kind: 'user' })
+  }
+  liveChildren.delete(id)
   const scheduleId = app?.store.goal(id)['dsh_schedule_id']
   if (scheduleId && app?.services?.schedule?.edit) void app.services.schedule.edit({ id: String(scheduleId), action: 'delete' })
-  return killed
+  return killed + sessions.size
 }
 
 export function schedulePrompt(id: string, reason: string): string {
@@ -235,7 +246,11 @@ export function schedulePrompt(id: string, reason: string): string {
 }
 
 export function ownerBrief(id: string): string {
-  return `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。任务如果是 blocked，取消它并按当前认识新建任务。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。`
+  return `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。longterm_dispatch 派出任务后立即返回，不要等任务结束。任务进入终态后，宿主会另起一条消息把结果送回这个会话。收到结果后先调用 longterm_state，再决定是否改路线或继续派发。不要取消仍在执行的任务。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。任务如果是 blocked，取消它并按当前认识新建任务。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。`
+}
+
+export function resultPrompt(id: string, taskId: string, status: string): string {
+  return `[longterm-result] goal=${id} task=${taskId} status=${status}\n调用 longterm_state 读取当前状态后再决定。这次消息不规定路线或文件名。其他仍在执行的任务继续。`
 }
 
 export function arm(id: string): void {
@@ -428,18 +443,20 @@ class DshRoleModel implements RoleModel {
     const signal = turn.signal ?? goalSignal(goalId)
     if (turn.resumeSessionId && app.services.subagents.sendMessage) {
       if (turn.attemptId) app.store.rememberChat(turn.attemptId, turn.resumeSessionId)
+      trackChild(goalId, turn.resumeSessionId)
       const beforeAgent = app.services.agents?.get(turn.resumeSessionId)
       const before = beforeAgent ? lastSeq(beforeAgent) : 0
       await app.services.subagents.sendMessage(parent, turn.resumeSessionId, [{ type: 'text', text: turn.prompt }], { signal })
       const child = await residentChild(turn.resumeSessionId)
       if (!child?.whenIdle) throw new Error('原执行会话不能继续')
+      restrictRole(child, turn.role)
       const stop = releaseAfterCommit(turn, turn.resumeSessionId)
       try {
         await child.whenIdle()
       } finally {
         stop()
       }
-      return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, trace: traceAfter(child, turn.resumeSessionId, before) }
+      return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, source: 'tool', trace: traceAfter(child, turn.resumeSessionId, before) }
     }
     const activation = await app.services.subagents.startActivation({
       provider: 'spawn',
@@ -449,22 +466,62 @@ class DshRoleModel implements RoleModel {
       cwd: turn.cwd,
       signal,
       delivery: 'caller',
+      agentOptions: { model: turn.modelRoute },
     })
     if (turn.attemptId) app.store.rememberChat(turn.attemptId, activation.childId)
+    trackChild(goalId, activation.childId)
+    const spawned = app.services.agents?.get(activation.childId)
+    if (spawned) restrictRole(spawned, turn.role)
     const stop = releaseAfterCommit(turn, activation.childId)
     try {
       const result = await activation.result
       const text = (result.output ?? []).map(block => block.text ?? '').filter(Boolean).join('\n')
       const child = app.services.agents?.get(activation.childId)
       const trace = child ? traceAfter(child, activation.childId, 0) : { sessionId: activation.childId, unavailable: '子会话日志还不能读取' }
-      if (roleCommitted(turn) || text) return { text, sessionId: activation.childId, trace }
+      if (roleCommitted(turn) || text) return { text, sessionId: activation.childId, source: 'tool', trace }
       if (result.stopReason && result.stopReason !== 'completed') throw new Error(result.diagnostic || `子会话结束：${result.stopReason}`)
-      return { text, sessionId: activation.childId, trace }
+      return { text, sessionId: activation.childId, source: 'tool', trace }
     } finally {
       stop()
       await activation.dispose()
     }
   }
+}
+
+function trackChild(goalId: string, sessionId: string): void {
+  const set = liveChildren.get(goalId) ?? new Set<string>()
+  set.add(sessionId)
+  liveChildren.set(goalId, set)
+}
+
+function restrictRole(agent: DshAgent, role: string): void {
+  const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { deny: string[] }) => void } } }).ctx?.tools
+  if (!tools?.restrict) return
+  const ownerOnly = ['longterm_create_task', 'longterm_dispatch', 'longterm_finish', 'longterm_map', 'longterm_wait', 'longterm_cancel_task', 'longterm_replace_dependency', 'longterm_evaluate', 'longterm_milestone', 'longterm_run', 'longterm_stop']
+  const deny = role === 'reviewer'
+    ? ['bash', 'shell', 'write', 'edit', 'delete', 'longterm_submit', ...ownerOnly]
+    : ['longterm_review', ...ownerOnly]
+  try { tools.restrict({ deny }) } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    console.error(`longterm tool restrict failed: ${message}`)
+  }
+}
+
+async function notifyResult(id: string, taskId: string, status: string): Promise<void> {
+  const app = current
+  if (!app) return
+  if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(app.store.goal(id)['status']))) return
+  const sessionId = await ensureSession(id)
+  if (!sessionId) return
+  const agent = await liveAgent(sessionId)
+  if (!agent?.followup) return
+  if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(app.store.goal(id)['status']))) return
+  agent.followup({
+    id: randomUUID(),
+    role: 'user',
+    content: [{ type: 'text', text: resultPrompt(id, taskId, status) }],
+    source: { kind: 'longterm' },
+  })
 }
 
 async function residentChild(sessionId: string): Promise<DshAgent | undefined> {
@@ -552,9 +609,10 @@ export async function dispatchGoal(id: string, sessionId: string): Promise<unkno
   const app = current
   if (!app) throw new Error('longterm runtime 未启动')
   app.store.assertOwner(id, sessionId)
-  await app.engine.dispatch(id, new DshRoleModel())
+  const dispatched = await app.engine.dispatch(id, new DshRoleModel()) as { started?: string[] }
   const view = app.store.view(id) as { tasks: { id: string, title: string, phase: string }[] }
   return {
+    started: dispatched.started ?? [],
     tasks: view.tasks.map(task => ({ id: task.id, title: task.title, phase: task.phase })),
     events: app.store.pendingEvents(id).map(event => ({ type: event['type'], payload: JSON.parse(String(event['payload_json'])) })),
   }
