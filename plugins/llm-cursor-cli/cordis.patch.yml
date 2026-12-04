@@ -1,0 +1,8 @@
+- insert:
+    - id: llm-cursor-cli
+      name: "@local/dsh-llm-cursor-cli"
+      config:
+        agentBin: /Users/liuqiyuan/.local/bin/agent
+        workspace: /Users/liuqiyuan/Documents/RSI/dsh-rsi/workspace/cursor-cli-empty
+        debugLogDir: /Users/liuqiyuan/Documents/RSI/dsh-rsi/workspace/llm-cursor-cli-logs
+        discoverModels: false

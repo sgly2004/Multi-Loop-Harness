@@ -1,4 +1,4 @@
-import { harnessFrom, registerTools, taskTools } from '../../research-harness/src/plugin.ts'
+import { harnessFrom, registerTools, taskTools } from '../research-harness/src/plugin.ts'
 
 export const name = '@local/dsh-task'
 export const inject = ['tools', 'connection']

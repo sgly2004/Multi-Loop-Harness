@@ -1,33 +1,10 @@
-import { harnessFrom, registerTools, projectTools } from '../../research-harness/src/plugin.ts'
+import { registerLongTermTools } from '../../longterm/src/tools.ts'
+import { apply as applyLongTerm, type LongTermConfig } from '../../longterm/src/host.ts'
 
 export const name = '@local/dsh-wayfinder'
-export const inject = ['tools', 'connection']
+export const inject = ['connection', 'tools']
 
-interface Host {
-  tools: { register: (tool: unknown) => void }
-  connection: { fetch: { register: (route: Route) => () => void } }
-}
-
-interface Route {
-  path: string
-  methods: string[]
-  requestBody: 'buffered'
-  fetch: () => Response
-}
-
-export function apply(ctx: Host, config: { dataDir?: string } | undefined): void {
-  registerTools(ctx, projectTools, config)
-  const app = harnessFrom(config)
-  ctx.connection.fetch.register({
-    path: '/api/dsh-wayfinder/board',
-    methods: ['GET'],
-    requestBody: 'buffered',
-    fetch: () => json({ projects: app.wayfinder.board() }),
-  })
-}
-
-function json(body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-  })
+export function apply(ctx: { connection: { fetch: { register: (route: unknown) => unknown } }, tools: { register: (tool: unknown) => void } }, config: LongTermConfig | undefined): void {
+  applyLongTerm(ctx, config)
+  registerLongTermTools(ctx, config)
 }

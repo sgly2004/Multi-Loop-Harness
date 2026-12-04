@@ -4,52 +4,91 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
+    const phases = [
+      ['ready', 'Ready'],
+      ['executing', 'Executing'],
+      ['revising', 'Revising'],
+      ['reviewing', 'Reviewing'],
+      ['blocked', 'Blocked'],
+      ['accepted', 'Accepted'],
+      ['cancelled', 'Cancelled'],
+      ['backlog', 'Backlog'],
+    ]
     function Icon({ size }) {
       return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
-        h('circle', { cx: 6, cy: 17, r: 1.6, stroke: 'currentColor', strokeWidth: 1.6 }),
-        h('circle', { cx: 12, cy: 11, r: 1.6, stroke: 'currentColor', strokeWidth: 1.6 }),
-        h('circle', { cx: 18, cy: 6, r: 1.6, stroke: 'currentColor', strokeWidth: 1.6 }),
-        h('path', { d: 'M7.4 15.8L10.6 12.2M13.3 10L16.6 7.2', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' }))
+        h('circle', { cx: 6, cy: 16, r: 1.7, stroke: 'currentColor', strokeWidth: 1.6 }),
+        h('circle', { cx: 18, cy: 8, r: 1.7, stroke: 'currentColor', strokeWidth: 1.6 }),
+        h('path', { d: 'M8 15.2L16 9', stroke: 'currentColor', strokeWidth: 1.6 }))
     }
     function Page() {
-      const [projects, setProjects] = React.useState([])
+      const [board, setBoard] = React.useState(null)
       const [error, setError] = React.useState('')
-      const [selected, setSelected] = React.useState('')
-      const [tab, setTab] = React.useState('route')
+      const [goalId, setGoalId] = React.useState('')
+      const [tab, setTab] = React.useState('overview')
+      const [taskId, setTaskId] = React.useState('')
+      const [query, setQuery] = React.useState('')
+      const [kind, setKind] = React.useState('')
+      const [quick, setQuick] = React.useState('')
+      const [layout, setLayout] = React.useState('list')
+      const [title, setTitle] = React.useState('')
+      const [goalText, setGoalText] = React.useState('')
       React.useEffect(() => {
         let stop = false
         const load = () => {
-          fetch('/api/dsh-wayfinder/board', { credentials: 'same-origin' }).then(response => {
-            if (!response.ok) throw new Error('项目地图读取失败 ' + response.status)
+          const url = goalId ? '/api/longterm/board?id=' + encodeURIComponent(goalId) : '/api/longterm/board'
+          fetch(url, { credentials: 'same-origin' }).then(response => {
+            if (!response.ok) throw new Error('Long term 读取失败 ' + response.status)
             return response.json()
-          }).then(body => { if (!stop) { setProjects(body.projects || []); setError('') } })
+          }).then(body => { if (!stop) { setBoard(body); setError('') } })
             .catch(reason => { if (!stop) setError(String(reason.message || reason)) })
         }
         load()
-        const timer = setInterval(load, 3000)
+        const timer = setInterval(load, 2000)
         return () => { stop = true; clearInterval(timer) }
-      }, [])
-      const current = projects.find(project => project.id === selected) || projects[0] || null
-      const railKids = [
-        h('div', { style: { padding: '14px 14px 8px', fontSize: '16px', fontWeight: 650 } }, '路径'),
-      ]
-      if (error) railKids.push(h('div', { style: { color: '#9b2c2c', padding: '0 14px' } }, error))
-      if (projects.length === 0) railKids.push(h('div', { style: { padding: '14px', opacity: 0.7 } }, '还没有项目。'))
-      projects.forEach(project => {
-        const active = current && current.id === project.id
-        const open = (project.tasks || []).filter(task => task.status !== 'done' && task.status !== 'cancelled').length
-        const fog = asList((project.map || {}).fog).length
-        railKids.push(h('button', {
-          key: project.id, type: 'button', onClick: () => setSelected(project.id),
-          style: { ...projectButton, background: active ? 'var(--dsw-alias-bg-layer-2, rgba(127,127,127,0.12))' : 'transparent', borderColor: active ? 'var(--dsw-alias-border-subtle, #e4e0d8)' : 'transparent' },
-        }, [
-          h('div', { style: clamp }, [h('span', { style: meta }, project.id + ' '), project.title]),
-          h('div', { style: { ...meta, marginTop: '4px' } }, statusText(project.status) + ' · ' + open + ' 个未收束 · ' + fog + ' 处迷雾'),
-        ]))
+      }, [goalId])
+      const goal = board && board.goal
+      const tasks = goal ? goal.tasks : []
+      const current = tasks.find(task => task.id === taskId) || null
+      function post(path, body) {
+        return fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+          .then(response => response.json())
+      }
+      if (!goal) {
+        return h('div', { style: page }, [
+          h('h1', { style: titleStyle }, 'Long term'),
+          error ? h('p', null, error) : null,
+          h('p', { style: meta }, '创建一个目标。之后由 Agent 自己探索、派发、验收和改路线。'),
+          h('input', { 'aria-label': '标题', placeholder: '标题', value: title, onChange: event => setTitle(event.target.value), style: field }),
+          h('textarea', { 'aria-label': '目标', placeholder: '只写目标，不写任务清单', value: goalText, onChange: event => setGoalText(event.target.value), style: { ...field, minHeight: '88px' } }),
+          h('button', { type: 'button', style: button, onClick: () => post('/api/longterm/goals', { title, goal: goalText, workspace: '' }).then(body => body.id && setGoalId(body.id)) }, '创建并查看'),
+        ])
+      }
+      const visible = tasks.filter(task => {
+        if (kind && task.kind !== kind) return false
+        if (quick === 'frontier' && task.phase !== 'ready' && task.phase !== 'backlog') return false
+        if (quick === 'blocked' && task.phase !== 'blocked') return false
+        const text = query.trim().toLowerCase()
+        if (!text) return true
+        return (task.identifier + ' ' + task.title).toLowerCase().includes(text)
       })
-      return h('div', { style: shell }, [
-        h('aside', { style: rail }, railKids),
-        h('main', { style: main }, current ? mapView(h, current, tab, setTab) : h('div', { style: { padding: '28px' } }, '先创建一个项目，这里会画出从现状到目的地的路线。')),
+      return h('div', { style: page }, [
+        h('header', { style: header }, [
+          h('div', null, [
+            h('div', { style: meta }, 'Long term'),
+            h('h1', { style: titleStyle }, goal.title),
+            h('div', { style: meta }, goal.status + ' · ' + goal.ownerSessionId + ' · 模型 ' + (goal.modelCalls ?? '未记录') + '/' + (goal.budget ? goal.budget.maxModelCalls : '未记录')),
+          ]),
+          h('div', { style: { display: 'flex', gap: '8px' } }, [
+            h('button', { type: 'button', style: button, onClick: () => post('/api/longterm/run', { id: goal.id }) }, '启动'),
+            h('button', { type: 'button', style: button, onClick: () => post('/api/longterm/stop', { id: goal.id }) }, '停止'),
+          ]),
+        ]),
+        h('nav', { style: tabs }, ['overview', 'issues', 'milestones', 'runs'].map(name => h('button', {
+          key: name, type: 'button', onClick: () => { setTab(name); setTaskId('') },
+          style: { ...tabButton, fontWeight: tab === name ? 700 : 500 },
+        }, { overview: 'Overview', issues: 'Issues', milestones: 'Milestones', runs: 'Runs' }[name]))),
+        error ? h('p', null, error) : null,
+        current ? detail(h, current, () => setTaskId('')) : tab === 'overview' ? overview(h, goal, task => { setTab('issues'); setTaskId(task.id) }) : tab === 'issues' ? issues(h, visible, tasks.length, { query, setQuery, kind, setKind, quick, setQuick, layout, setLayout }, setTaskId) : tab === 'milestones' ? milestones(h, goal) : runs(h, goal),
       ])
     }
     return {
@@ -57,257 +96,146 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'dsh-wayfinder' }, Page))
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-          name: 'sidebar.panellist', id: 'dsh-wayfinder', order: 41, label: () => '路径',
+          name: 'sidebar.panellist', id: 'dsh-wayfinder', order: 41, label: () => 'Long term',
         }, Icon))
       },
+    }
+    function overview(h, goal, openTask) {
+      const latest = (goal.milestones || []).slice(-1)[0]
+      return h('div', { style: split }, [
+        h('section', null, [
+          block(h, 'Destination', [h('p', null, goal.map.destination || goal.goal), h('p', { style: meta }, (goal.map.constraints || []).join(' · ') || '约束未记录')]),
+          block(h, '最近汇报', latest ? [h('strong', null, latest.title), h('p', null, latest.report ? latest.report.body : '未记录')] : [h('p', { style: meta }, '还没有里程碑')]),
+          block(h, 'Frontier（' + goal.frontier.length + '）', goal.frontier.length ? goal.frontier.map(task => h('button', { key: task.id, type: 'button', style: linkButton, onClick: () => openTask(task) }, task.title)) : [h('p', { style: meta }, '当前没有可执行任务')]),
+          block(h, 'Decisions so far', (goal.map.decisions || []).length ? goal.map.decisions.map(item => h('p', { key: item.taskId }, item.title + '：' + item.answer)) : [h('p', { style: meta }, '还没有被证据改写的决策')]),
+          block(h, 'Not yet specified', (goal.map.fog || []).length ? goal.map.fog.map(item => h('p', { key: item }, item)) : [h('p', { style: meta }, '没有留下 Fog')]),
+          h('p', { style: meta }, 'Out of scope：' + ((goal.map.outOfScope || []).join('、') || '未记录')),
+        ]),
+        h('aside', { style: side }, [
+          block(h, '当前状态', [
+            h('p', null, 'Owner: ' + goal.status),
+            h('p', null, goal.wait ? '等待：' + goal.wait.reason : '等待：没有挂起的唤醒'),
+          ]),
+          block(h, '资源', [h('p', null, '剩余调用 ' + (goal.callsLeft ?? '未记录')), h('p', null, '并发上限 ' + (goal.budget ? goal.budget.concurrency : '未记录'))]),
+          block(h, '里程碑', (goal.milestones || []).map(item => h('p', { key: item.id }, (item.status === 'reached' ? '✓ ' : '○ ') + item.title))),
+          block(h, '计数', [h('p', null, '运行 ' + goal.counts.running + ' · 待验收 ' + goal.counts.reviewing + ' · 阻塞 ' + goal.counts.blocked)]),
+        ]),
+      ])
+    }
+    function issues(h, visible, total, filter, openTask) {
+      const groups = phases.map(([phase, label]) => [phase, label, visible.filter(task => task.phase === phase)]).filter(([, , rows]) => rows.length)
+      return h('div', null, [
+        h('div', { style: tabs }, [
+          h('input', { 'aria-label': '搜索任务', placeholder: '搜索任务', value: filter.query, onChange: event => filter.setQuery(event.target.value), style: field }),
+          h('button', { type: 'button', style: button, onClick: () => filter.setQuick(filter.quick === 'frontier' ? '' : 'frontier') }, 'Frontier'),
+          h('button', { type: 'button', style: button, onClick: () => filter.setQuick(filter.quick === 'blocked' ? '' : 'blocked') }, 'Blocked'),
+          h('select', { 'aria-label': '类型', value: filter.kind, onChange: event => filter.setKind(event.target.value), style: field }, [h('option', { value: '' }, 'Type'), h('option', { value: 'decision' }, 'Decision'), h('option', { value: 'execution' }, 'Execution')]),
+          h('button', { type: 'button', style: button, onClick: () => filter.setLayout(filter.layout === 'list' ? 'board' : 'list') }, filter.layout === 'list' ? 'Board' : 'List'),
+          h('span', { style: meta }, '共 ' + total + '，当前 ' + visible.length),
+        ]),
+        visible.length === 0 ? h('p', { style: empty }, '没有任务。空列表来自权威查询，不是分页被截断。') : filter.layout === 'board'
+          ? h('div', { style: boardGrid }, groups.map(([phase, label, rows]) => h('section', { key: phase }, [
+            h('h2', { style: groupTitle }, label + ' (' + rows.length + ')'),
+            rows.map(task => h('button', { key: task.id, type: 'button', style: card, onClick: () => openTask(task.id) }, [
+              h('strong', null, task.title),
+              h('div', { style: meta }, task.kind + ' · ' + task.attemptCount + '/' + task.attemptBudget + (task.blockers.length ? ' · 阻塞' : '')),
+            ])),
+          ])))
+          : groups.map(([phase, label, rows]) => h('section', { key: phase }, [
+            h('h2', { style: groupTitle }, label + ' (' + rows.length + ')'),
+            rows.map(task => h('button', { key: task.id, type: 'button', style: rowButton, onClick: () => openTask(task.id) }, [
+              h('span', { style: meta }, task.identifier),
+              h('strong', null, task.title),
+              h('span', null, task.kind),
+              h('span', null, task.executor.role),
+              h('span', null, task.attemptCount + '/' + task.attemptBudget),
+              h('span', { style: meta }, task.blockers.map(item => item.identifier).join(', ') || '—'),
+            ])),
+          ])),
+      ])
+    }
+    function milestones(h, goal) {
+      const rows = goal.milestones || []
+      if (!rows.length) return h('p', { style: empty }, '还没有汇报。里程碑不是任务计数，也不是审批。')
+      return h('div', null, rows.map(item => h('article', { key: item.id, style: card }, [
+        h('h2', { style: { fontSize: '15px' } }, item.title),
+        h('p', { style: meta }, item.status + ' · ' + item.criteria),
+        h('p', null, item.report ? item.report.body : '报告未记录'),
+      ])))
+    }
+    function runs(h, goal) {
+      const rows = goal.runs || []
+      if (!rows.length) return h('p', { style: empty }, '还没有运行。')
+      return h('table', { style: { width: '100%', borderCollapse: 'collapse' } }, [
+        h('thead', null, h('tr', null, ['角色', '任务', '模型', '状态', '会话', '错误'].map(label => h('th', { key: label, style: cell }, label)))),
+        h('tbody', null, rows.map(run => h('tr', { key: run.id }, [
+          h('td', { style: cell }, run.role),
+          h('td', { style: cell }, run.taskId || 'owner'),
+          h('td', { style: cell }, run.model),
+          h('td', { style: cell }, run.state),
+          h('td', { style: cell }, run.sessionId),
+          h('td', { style: cell }, run.error || '—'),
+        ]))),
+      ])
+    }
+    function detail(h, task, back) {
+      return h('div', { style: split }, [
+        h('article', null, [
+          h('button', { type: 'button', style: linkButton, onClick: back }, '← Issues'),
+          h('h1', { style: titleStyle }, task.identifier + ' · ' + task.title),
+          h('p', null, task.objective),
+          h('p', { style: meta }, task.rationale),
+          block(h, 'Contract v' + task.contractVersion, [
+            h('p', null, '产出：' + JSON.stringify(task.executor.outputContract)),
+            h('p', null, '验收：' + (task.reviewer.acceptanceCriteria || []).join('；')),
+          ]),
+          block(h, 'Executor', [
+            h('p', null, task.executor.role),
+            h('p', null, task.executor.instruction),
+            h('p', { style: meta }, 'Skills ' + JSON.stringify(task.executor.resolvedSkills || task.executor.skills) + ' · ' + task.executor.modelRoute),
+          ]),
+          block(h, 'Reviewer', [
+            h('p', null, task.reviewer.role),
+            h('p', null, task.reviewer.instruction),
+            h('p', { style: meta }, 'Skills ' + (task.reviewer.skills || []).join(', ')),
+          ]),
+          block(h, 'Attempts', task.attempts.length ? task.attempts.map(attempt => h('div', { key: attempt.id, style: { marginBottom: '8px' } }, [
+            h('div', null, '#' + attempt.n + ' ' + attempt.role + ' · ' + attempt.status + ' · ' + attempt.sessionId),
+            h('div', { style: meta }, (task.reviews.find(review => review.sessionId === attempt.sessionId) || {}).verdict || ''),
+          ])) : [h('p', { style: meta }, '还没有尝试')]),
+          block(h, '最终评价', [h('p', null, task.evaluation ? task.evaluation.outcome + ' · ' + task.evaluation.contribution : '尚未终止，或评价为未记录')]),
+          block(h, 'Activity', task.activity.length ? task.activity.map(item => h('p', { key: item.at + item.kind, style: meta }, item.kind + ' · ' + item.actor)) : [h('p', { style: meta }, '没有活动')]),
+        ]),
+        h('aside', { style: side }, [
+          h('p', null, 'Status ' + task.phase),
+          h('p', null, 'Kind ' + task.kind),
+          h('p', null, 'Budget ' + task.attemptCount + '/' + task.attemptBudget),
+          h('p', null, 'Blocked by ' + (task.blockers.map(item => item.title).join(', ') || '无')),
+          h('p', { style: meta }, task.skillBlock ? '技能未加载：' + task.skillBlock : '技能已解析'),
+        ]),
+      ])
+    }
+    function block(h, title, children) {
+      return h('section', { style: card }, [h('h2', { style: groupTitle }, title), ...children])
     }
   },
 })
 
-const shell = { height: '100%', minHeight: 0, display: 'grid', gridTemplateColumns: '280px minmax(0, 1fr)', background: 'var(--dsw-alias-bg-layer-1, transparent)', color: 'var(--dsw-alias-label-primary, inherit)', font: '13px/1.45 system-ui, sans-serif' }
-const rail = { borderRight: '1px solid var(--dsw-alias-border-subtle, #e4e0d8)', overflow: 'auto' }
-const main = { minWidth: 0, minHeight: 0, overflow: 'hidden' }
-const projectButton = { display: 'block', width: 'calc(100% - 16px)', margin: '0 8px 6px', textAlign: 'left', border: '1px solid transparent', borderRadius: '10px', color: 'inherit', cursor: 'pointer', padding: '10px 12px', minHeight: '58px' }
-const clamp = { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', fontWeight: 640, lineHeight: 1.4 }
-const tabButton = { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: '8px 10px', borderRadius: '8px 8px 0 0' }
+const page = { height: '100%', overflow: 'auto', padding: '16px 20px 32px', color: 'var(--dsw-alias-label-primary, inherit)', background: 'var(--dsw-alias-bg-layer-1, transparent)', font: '13px/1.45 ui-sans-serif, system-ui, sans-serif' }
+const header = { display: 'flex', justifyContent: 'space-between', gap: '16px', alignItems: 'flex-start' }
+const titleStyle = { fontSize: '18px', margin: '2px 0' }
 const meta = { color: 'var(--dsw-alias-label-secondary, #6d6a64)', fontSize: '12px' }
-const card = { border: '1px solid var(--dsw-alias-border-subtle, #e4e0d8)', borderRadius: '12px', padding: '14px', background: 'var(--dsw-alias-bg-layer-1, transparent)' }
-const heading = { fontSize: '13px', margin: '0 0 10px', letterSpacing: '0.04em' }
-
-function statusText(status) {
-  return { running: '进行中', paused: '已暂停', exhausted: '预算耗尽', accepted: '已收束', cancelled: '已取消' }[status] || status
-}
-function taskText(status) {
-  return { backlog: '待办', ready: '可开始', executing: '执行中', reviewing: '验收中', paused: '暂停', blocked: '阻塞', failed: '失败', done: '已完成', cancelled: '已取消' }[status] || status
-}
-
-function asList(value) {
-  if (Array.isArray(value)) return value
-  if (typeof value === 'string' && value.trim()) return [value]
-  return []
-}
-function kindText(kind) {
-  return { now: '现状', path: '候选路径', open: '未闭合候选', fog: '迷雾', goal: '目的地', gap: '缺口' }[kind] || kind
-}
-function whenText(value) {
-  const time = Number(value)
-  if (!time) return '写入时间未记'
-  return new Date(time).toLocaleString('zh-CN', { hour12: false })
-}
-
-function mapView(h, project, tab, setTab) {
-  function routeGraph(h, project) {
-    const graph = buildGraph(project)
-    const laid = layoutGraph(graph)
-    const edges = laid.edges.map((edge, index) => h('path', {
-      key: edge.from + '-' + edge.to + index,
-      d: edge.d,
-      fill: 'none',
-      stroke: 'var(--dsw-alias-label-secondary, #8a867e)',
-      strokeWidth: 1.4,
-      strokeDasharray: edge.dashed ? '4 4' : undefined,
-    }))
-    const cards = laid.nodes.map(node => h('div', {
-      key: node.id,
-      style: { position: 'absolute', left: node.x + 'px', top: node.y + 'px', width: node.w + 'px', minHeight: node.h + 'px', boxSizing: 'border-box', ...card, borderStyle: node.kind === 'fog' || node.kind === 'gap' ? 'dashed' : 'solid' },
-    }, [
-      h('div', { style: { fontSize: '11px', fontWeight: 700, letterSpacing: '0.04em', color: 'var(--dsw-alias-label-secondary, #6d6a64)' } }, kindText(node.kind)),
-      h('div', { style: { fontWeight: 650, marginTop: '4px', lineHeight: 1.35 } }, node.name),
-      h('div', { style: { marginTop: '6px', lineHeight: 1.45 } }, node.text),
-      h('div', { style: { ...meta, marginTop: '8px' } }, node.state + ' · ' + whenText(node.createdAt)),
-      node.hang ? h('div', { style: { ...meta, marginTop: '4px' } }, node.hang) : null,
-      node.condition ? h('div', { style: { ...meta, marginTop: '4px' } }, '成立于 ' + node.condition) : null,
-    ]))
-    return h('section', { style: card }, [
-      h('h2', { style: heading }, '路径图'),
-      h('div', { style: meta }, '边表示从这里可以走到那里。几条候选可以分叉，也可以汇合。迷雾不是这一路上的一步：每条迷雾用虚线挂在它的 from 上，没有 from 就挂在现状，并且不连到目的地。'),
-      h('div', { style: { position: 'relative', height: laid.height + 'px', marginTop: '14px', overflowX: 'auto' } }, [
-        h('svg', { width: laid.width, height: laid.height, style: { position: 'absolute', inset: 0 } }, edges),
-        ...cards,
-      ]),
-    ])
-  }
-  function buildGraph(project) {
-    const map = project.map || {}
-    const createdAt = map.createdAt
-    const raw = asList(map.paths)
-    const nodes = [{ id: 'now', kind: 'now', name: '现状', text: textOf(asList(map.understanding)[0]) || '还没有写下当前认识。', state: '进行中', createdAt }]
-    const edges = []
-    const ids = new Set(['now'])
-    raw.forEach((item, index) => {
-      const object = item && typeof item === 'object'
-      const id = object && item.id ? String(item.id) : 'path-' + index
-      ids.add(id)
-      const open = object ? item.open === true : false
-      nodes.push({
-        id,
-        kind: open ? 'open' : 'path',
-        name: object && (item.name || item.title) ? (item.name || item.title) : '候选',
-        text: object ? (item.text || '') : String(item),
-        condition: object ? (item.condition || '') : '',
-        from: object && Array.isArray(item.from) && item.from.length ? item.from.map(String) : ['now'],
-        open,
-        state: open ? '仍开放' : '已写下',
-        createdAt: object && item.createdAt ? item.createdAt : createdAt,
-      })
-    })
-    nodes.forEach(node => {
-      if (!node.from) return
-      node.from.forEach(source => {
-        if (!ids.has(source)) return
-        edges.push({ from: source, to: node.id })
-      })
-    })
-    const pointed = new Set(nodes.flatMap(node => node.from || []))
-    nodes.forEach(node => {
-      if (node.id === 'now' || node.open || pointed.has(node.id)) return
-      edges.push({ from: node.id, to: 'goal' })
-    })
-    asList(map.fog).forEach((item, index) => {
-      const object = item && typeof item === 'object'
-      const from = object && Array.isArray(item.from) && item.from.length ? item.from.map(String) : ['now']
-      const id = object && item.id ? String(item.id) : 'fog-' + index
-      nodes.push({
-        id, kind: 'fog', name: object && (item.title || item.name) ? (item.title || item.name) : '迷雾',
-        text: object ? (item.text || '') : String(item), from, state: '未揭开', createdAt: object && item.createdAt ? item.createdAt : createdAt,
-        hang: '挂在 ' + from.map(id => id === 'now' ? '现状' : id === 'goal' ? '目的地' : id).join('、') + '，不连到目的地',
-      })
-      from.forEach(source => {
-        if (ids.has(source)) edges.push({ from: source, to: id, dashed: true })
-      })
-    })
-    if (!raw.length) edges.push({ from: 'now', to: 'goal', dashed: true })
-    nodes.push({ id: 'goal', kind: 'goal', name: '目的地', text: project.destination || '没有目的地', state: project.status === 'accepted' ? '已到达' : '未到达', createdAt })
-    return { nodes, edges }
-  }
-  function layoutGraph(graph) {
-    const rank = { now: 0 }
-    for (let pass = 0; pass < graph.nodes.length; pass += 1) {
-      graph.edges.forEach(edge => {
-        if (edge.to === 'goal' || edge.dashed) return
-        if (rank[edge.from] == null) return
-        rank[edge.to] = Math.max(rank[edge.to] || 0, rank[edge.from] + 1)
-      })
-    }
-    const solidMax = Math.max(0, ...graph.nodes.filter(node => node.kind !== 'fog' && node.id !== 'goal').map(node => rank[node.id] || 0))
-    rank.goal = solidMax + 1
-    graph.nodes.forEach(node => { if (node.kind === 'fog') rank[node.id] = (rank[node.from && node.from[0]] || 0) + 0.5 })
-    const columns = new Map()
-    graph.nodes.forEach(node => {
-      const key = String(rank[node.id] || 0)
-      const column = columns.get(key) || []
-      column.push(node)
-      columns.set(key, column)
-    })
-    const order = [...columns.keys()].sort((a, b) => Number(a) - Number(b))
-    const width = 230
-    const height = 168
-    const gapX = 72
-    const gapY = 28
-    const nodes = []
-    order.forEach((key, columnIndex) => {
-      columns.get(key).forEach((node, index) => {
-        nodes.push({ ...node, x: columnIndex * (width + gapX), y: index * (height + gapY), w: width, h: height })
-      })
-    })
-    const byId = Object.fromEntries(nodes.map(node => [node.id, node]))
-    const edges = graph.edges.filter(edge => byId[edge.from] && byId[edge.to]).map(edge => {
-      const source = byId[edge.from]
-      const target = byId[edge.to]
-      const x1 = source.x + source.w
-      const y1 = source.y + 36
-      const x2 = target.x
-      const y2 = target.y + 36
-      const bend = Math.max(24, (x2 - x1) / 2)
-      return { ...edge, d: 'M ' + x1 + ' ' + y1 + ' C ' + (x1 + bend) + ' ' + y1 + ', ' + (x2 - bend) + ' ' + y2 + ', ' + x2 + ' ' + y2 }
-    })
-    const bottom = nodes.reduce((max, node) => Math.max(max, node.y + node.h), 180)
-    const right = nodes.reduce((max, node) => Math.max(max, node.x + node.w), 240)
-    return { nodes, edges, width: right + 8, height: bottom + 8 }
-  }
-  const map = project.map || {}
-  const tabs = [['route', '路线'], ['known', '认识'], ['decision', '决策']]
-  const panel = tab === 'route'
-    ? [routeGraph(h, project)]
-    : tab === 'known'
-      ? [
-        h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '12px' } }, [
-          factList(h, '已经知道', map.understanding, 'know'),
-          factList(h, '迷雾', map.fog, 'fog'),
-        ]),
-        h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '12px', marginTop: '12px' } }, [
-          factList(h, '约束', map.constraints, 'plain'),
-          factList(h, '不做', map.outOfScope, 'plain'),
-        ]),
-      ]
-      : [decisionList(h, project.decisions || [])]
-  const body = [
-    h('div', { style: { padding: '16px 22px 0', borderBottom: '1px solid var(--dsw-alias-border-subtle, #e4e0d8)' } }, [
-      h('div', { style: meta }, project.id + ' · 修订 ' + (map.revision ?? 1)),
-      h('h1', { style: { fontSize: '20px', margin: '4px 0 4px', lineHeight: 1.35 } }, project.title),
-      h('div', { style: { lineHeight: 1.5, marginBottom: '12px' } }, project.destination),
-      h('div', { role: 'tablist', 'aria-label': '项目地图', style: { display: 'flex', gap: '4px' } }, tabs.map(([id, label]) => h('button', {
-        key: id, type: 'button', role: 'tab', 'aria-selected': tab === id, onClick: () => setTab(id),
-        style: { ...tabButton, fontWeight: tab === id ? 700 : 500, borderBottom: tab === id ? '2px solid var(--dsw-alias-label-primary, currentColor)' : '2px solid transparent' },
-      }, label))),
-    ]),
-    h('div', { style: { minHeight: 0, overflow: 'auto', padding: '16px 22px 28px' } }, panel),
-  ]
-  return h('div', { style: { height: '100%', minHeight: 0, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 300px' } }, [
-    h('div', { style: { minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' } }, body),
-    sideRail(h, project),
-  ])
-}
-
-function textOf(item) {
-  if (item && typeof item === 'object') return item.text || item.title || item.statement || ''
-  return item == null ? '' : String(item)
-}
-
-function factList(h, title, items, tone) {
-  const list = asList(items)
-  const rows = list.length
-    ? list.map((item, index) => h('div', { key: title + index, style: { display: 'flex', gap: '8px', padding: '6px 0', lineHeight: 1.5 } }, [
-      mark(h, tone),
-      h('div', null, textOf(item)),
-    ]))
-    : [h('div', { style: meta }, '还没有')]
-  return h('section', { style: card }, [h('h2', { style: heading }, title), ...rows])
-}
-
-function mark(h, tone) {
-  const color = tone === 'fog' ? '#9a6b12' : tone === 'know' ? '#2f6f4e' : 'currentColor'
-  return h('span', { style: { width: '8px', height: '8px', marginTop: '6px', borderRadius: tone === 'fog' ? '2px' : '50%', background: color, flex: '0 0 auto' } })
-}
-
-function decisionList(h, decisions) {
-  const rows = decisions.length
-    ? decisions.map(item => h('div', { key: item.id, style: { padding: '8px 0', borderTop: '1px solid var(--dsw-alias-border-subtle, #e4e0d8)', opacity: item.superseded ? 0.45 : 1 } }, [
-      h('div', null, item.statement),
-      h('div', { style: meta }, '依据 ' + (item.evidence || '未写')),
-    ]))
-    : [h('div', { style: meta }, '还没有决策。事实变化后，被替代的决策会留在这里。')]
-  return h('section', { style: { ...card, marginTop: '12px' } }, [h('h2', { style: heading }, '决策'), ...rows])
-}
-
-function sideRail(h, project) {
-  const tasks = project.tasks || []
-  const taskRows = tasks.length
-    ? tasks.map(task => h('div', { key: task.id, style: { display: 'grid', gridTemplateColumns: '58px minmax(0, 1fr)', gap: '8px', padding: '8px 0', borderTop: '1px solid var(--dsw-alias-border-subtle, #e4e0d8)' } }, [
-      h('span', { style: meta }, task.id),
-      h('div', null, [
-        h('div', null, task.title),
-        h('div', { style: meta }, taskText(task.status) + (task.purpose ? ' · ' + task.purpose : '')),
-      ]),
-    ]))
-    : [h('div', { style: meta }, '还没有挂到这个项目上的任务。')]
-  return h('aside', { style: { borderLeft: '1px solid var(--dsw-alias-border-subtle, #e4e0d8)', overflow: 'auto', padding: '16px' } }, [
-    h('div', { style: card }, [
-      h('h2', { style: heading }, '现在在等什么'),
-      h('div', { style: { lineHeight: 1.5 } }, project.pendingWakeId ? '有一条规划还没写回地图。' : '没有待写回的规划。任务完成不会自动改这条路线。'),
-      h('div', { style: { ...meta, marginTop: '8px' } }, '状态 ' + statusText(project.status) + ' · 剩余预算 ' + project.budgetRemaining + ' / ' + project.budgetTotal + (project.hold ? ' · 已暂停委托' : '')),
-    ]),
-    h('div', { style: { ...card, marginTop: '12px' } }, [h('h2', { style: heading }, '这条路上的任务'), ...taskRows]),
-  ])
-}
-})()
+const tabs = { display: 'flex', gap: '8px', alignItems: 'center', margin: '12px 0', flexWrap: 'wrap' }
+const tabButton = { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: '6px 2px' }
+const button = { border: '1px solid var(--dsw-alias-border-subtle, #d8d3ca)', background: 'transparent', color: 'inherit', borderRadius: '8px', padding: '6px 10px', cursor: 'pointer' }
+const field = { border: '1px solid var(--dsw-alias-border-subtle, #d8d3ca)', background: 'transparent', color: 'inherit', borderRadius: '8px', padding: '6px 8px' }
+const split = { display: 'grid', gridTemplateColumns: 'minmax(0, 2fr) minmax(220px, 1fr)', gap: '16px' }
+const side = { position: 'sticky', top: '12px', alignSelf: 'start' }
+const card = { border: '1px solid var(--dsw-alias-border-subtle, #e4e0d8)', borderRadius: '10px', padding: '12px', marginBottom: '10px', textAlign: 'left', color: 'inherit', background: 'transparent', width: '100%' }
+const groupTitle = { fontSize: '12px', letterSpacing: '0.04em', margin: '0 0 8px' }
+const rowButton = { display: 'grid', gridTemplateColumns: '72px minmax(0, 1.4fr) 90px 140px 50px 120px', gap: '8px', width: '100%', textAlign: 'left', border: 0, borderBottom: '1px solid var(--dsw-alias-border-subtle, #eee)', background: 'transparent', color: 'inherit', padding: '8px 0', cursor: 'pointer' }
+const linkButton = { border: 0, background: 'transparent', color: 'inherit', cursor: 'pointer', padding: 0, display: 'block', textAlign: 'left' }
+const boardGrid = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }
+const cell = { textAlign: 'left', padding: '6px', borderBottom: '1px solid var(--dsw-alias-border-subtle, #eee)', fontWeight: 500 }
+const empty = { padding: '18px', border: '1px dashed var(--dsw-alias-border-subtle, #d8d3ca)', borderRadius: '10px' }
+})

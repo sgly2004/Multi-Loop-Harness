@@ -1,4 +1,4 @@
-import { harnessFrom, registerTools, researchTools } from '../../research-harness/src/plugin.ts'
+import { harnessFrom, registerTools, researchTools } from '../research-harness/src/plugin.ts'
 
 export const name = '@local/dsh-autoresearch'
 export const inject = ['tools', 'connection']

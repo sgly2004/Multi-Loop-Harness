@@ -1,0 +1,71 @@
+import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import type { RoleModel, RoleReply, RoleTurn } from './engine.ts'
+
+export function buildCursorArgs(turn: RoleTurn & { chatId: string }): string[] {
+  const args = [
+    '-p', '--resume', turn.chatId, '--output-format', 'text', '--model', turn.modelRoute,
+    '--workspace', turn.cwd, '--trust',
+  ]
+  if (turn.tools) args.push('--force')
+  else args.push('--mode', 'ask')
+  args.push(turn.prompt)
+  return args
+}
+
+export class CursorRoleModel implements RoleModel {
+  private readonly agentBin: string
+  private readonly timeoutMs: number
+  constructor(agentBin: string, timeoutMs = 180_000) {
+    this.agentBin = agentBin
+    this.timeoutMs = timeoutMs
+  }
+
+  async complete(turn: RoleTurn): Promise<RoleReply> {
+    const chatId = await createChat(this.agentBin, this.timeoutMs)
+    const args = buildCursorArgs({ ...turn, chatId })
+    console.error(`cursor ${turn.role} promptChars=${turn.prompt.length} tools=${turn.tools}`)
+    const output = await run(this.agentBin, args, turn.cwd, this.timeoutMs)
+    return { text: output, sessionId: chatId }
+  }
+}
+
+function createChat(agentBin: string, timeoutMs: number): Promise<string> {
+  return run(agentBin, ['create-chat'], process.cwd(), Math.min(timeoutMs, 30_000)).then(text => {
+    const match = text.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i)
+    if (!match) throw new Error(`create-chat 没有返回会话：${text.slice(0, 200)}`)
+    return match[0]
+  })
+}
+
+function run(command: string, args: string[], cwd: string, timeoutMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    const timer = setTimeout(() => {
+      child.kill('SIGTERM')
+      reject(new Error(`cursor agent 超时 stderr=${stderr.slice(0, 400)}`))
+    }, timeoutMs)
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', error => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    child.on('close', code => {
+      clearTimeout(timer)
+      if (code !== 0 && stdout.trim().length === 0) {
+        reject(new Error(`agent exit ${code}: ${stderr.slice(0, 500)}`))
+        return
+      }
+      resolve(stdout.trim() || stderr.trim())
+    })
+  })
+}
+
+export function newRunId(): string {
+  return randomUUID()
+}

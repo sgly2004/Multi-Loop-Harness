@@ -1,0 +1,12 @@
+DSH-taskboard
+Upstream: https://github.com/shengsheng90/DSH-taskboard
+Commit: 69a3db3b46ee04a960968af64a26f0ac901c82a5
+License: Apache-2.0 (see LICENSE)
+
+Vendored modules: domain/, sqlite/.
+Local changes: OwnerActor and ReviewerActor; approve and cancel allow the long-term owner;
+accept, returnForRework, and cancel allow a reviewer only when lt_reviews already stores
+the matching PASS, REVISE, or REJECT for that submission and session.
+
+The upstream automation scheduler and Typert client are not mounted. This checkout's
+DeepSeek Harness is 0.2.3-alpha.3; upstream peerDependencies pin 0.1.6-alpha.1.
