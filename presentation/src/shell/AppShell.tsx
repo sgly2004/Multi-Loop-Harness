@@ -12,7 +12,7 @@ import { useCallback, useState, type PointerEvent as ReactPointerEvent, type Rea
 import { useLocation, useNavigate } from "react-router-dom";
 
 const SHELL_MAIN_PADDING = "px-2 py-1.5 md:px-3.5 md:py-2.5 lg:px-5 lg:py-3";
-const CONTENT_INSET = "h-full flex-1 pl-0 pb-1 pr-1 pt-0.5 md:pb-1.5 md:pr-1.5 md:pt-1";
+const CONTENT_INSET = "h-full flex-1 pb-2 pl-0 pr-2 pt-2";
 
 function familyForPath(pathname: string): WorkspaceColumnFamily {
   if (pathname.startsWith("/cowork")) return "messenger";
@@ -76,7 +76,7 @@ export function AppShell({ sidebar, children, flush = false }: { sidebar: ReactN
         <div className={cn("flex min-w-0 flex-col", isMobile ? "w-full" : CONTENT_INSET)}>
           <div data-testid="workspace-shell" className={cn("flex min-h-0 min-w-0 flex-1 flex-col", "workspace-shell overflow-hidden")}>
             <div className="flex min-h-0 min-w-0 flex-1">
-              <div className="relative flex min-h-0 min-w-0 flex-1 px-[3px] pb-[3px] pt-[1px] md:px-1 md:pb-1 md:pt-0.5">
+              <div className="relative flex min-h-0 min-w-0 flex-1">
                 <div
                   data-testid="workspace-context-card"
                   aria-hidden={!contextSidebarVisible}

@@ -138,9 +138,10 @@ export function registerSurface(ctx: SurfaceHost): void {
 
   ctx.connection.fetch.register({
     path: '/api/dsh/plugins',
-    methods: ['POST'],
+    methods: ['GET', 'POST'],
     requestBody: 'buffered',
     fetch: async request => {
+      if (request.method === 'GET') return json(await readPlugins(ctx))
       if (!ctx.pluginManager) return json({ error: '宿主没有插件管理' }, 503)
       const body = await request.json() as { name?: string, enabled?: boolean }
       const name = String(body.name || '')

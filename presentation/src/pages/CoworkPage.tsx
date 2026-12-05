@@ -1,7 +1,13 @@
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { nativeHost, type BrowserSession, type BrowserWorkspace, type LayoutSnapshot } from "@/host/native";
 import { AppShell, ColumnTitle } from "@/shell/AppShell";
 import { ContextItem, SlidingContextNav } from "@/shell/ContextNav";
-import { ChevronDown, ChevronRight, Folder, FolderOpen, MessageSquare, Pin, Plus } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronDown, ChevronRight, ExternalLink, Folder, FolderOpen, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
@@ -220,7 +226,9 @@ function WorkspaceFolder({ workspace, open, active, onToggle, onOpen, onError }:
       </button>
       <button
         type="button"
-        className="rounded px-1 text-xs text-muted-foreground hover:bg-accent"
+        className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+        aria-label="打开文件夹"
+        title="打开文件夹"
         disabled={!workspace.path}
         onClick={() => {
           const host = nativeHost();
@@ -231,7 +239,7 @@ function WorkspaceFolder({ workspace, open, active, onToggle, onOpen, onError }:
           host.revealPath(workspace.path).catch(reason => onError(reason instanceof Error ? reason.message : String(reason)));
         }}
       >
-        打开
+        <ExternalLink className="h-3.5 w-3.5" />
       </button>
     </div>
   );
@@ -280,19 +288,44 @@ function SessionRow({ workspaceId, session, active, onError }: {
 function SessionMenu({ session, onRename, onError }: { session: BrowserSession; onRename: () => void; onError: (message: string) => void }) {
   const host = nativeHost();
   if (!host?.pinSession) return null;
+  const fail = (reason: unknown) => onError(reason instanceof Error ? reason.message : String(reason));
   return (
-    <div className="absolute right-2 top-1 hidden gap-1 group-hover:flex">
-      <button type="button" className="rounded bg-card px-1 text-[10px]" onClick={event => {
-        event.preventDefault();
-        const action = session.pinned ? host.unpinSession(session.id) : host.pinSession(session.id);
-        action.catch(reason => onError(reason instanceof Error ? reason.message : String(reason)));
-      }}>{session.pinned ? "取消置顶" : "置顶"}</button>
-      <button type="button" className="rounded bg-card px-1 text-[10px]" onClick={event => {
-        event.preventDefault();
-        const action = session.archived ? host.unarchiveSession(session.id) : host.archiveSession(session.id);
-        action.catch(reason => onError(reason instanceof Error ? reason.message : String(reason)));
-      }}>{session.archived ? "取消归档" : "归档"}</button>
-      <button type="button" className="rounded bg-card px-1 text-[10px]" onClick={event => { event.preventDefault(); onRename(); }}>重命名</button>
+    <div className="absolute right-1.5 top-1/2 z-10 -translate-y-1/2">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className="flex h-7 w-7 items-center justify-center rounded-md border border-border/80 bg-card text-foreground shadow-sm hover:bg-accent"
+            aria-label="会话操作"
+            title="置顶、归档、重命名"
+            onClick={event => event.preventDefault()}
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side="right" align="start" className="w-36">
+          <DropdownMenuItem onClick={event => {
+            event.stopPropagation();
+            const action = session.pinned ? host.unpinSession(session.id) : host.pinSession(session.id);
+            action.catch(fail);
+          }}>
+            {session.pinned ? <PinOff className="h-4 w-4" /> : <Pin className="h-4 w-4" />}
+            {session.pinned ? "取消置顶" : "置顶"}
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={event => {
+            event.stopPropagation();
+            const action = session.archived ? host.unarchiveSession(session.id) : host.archiveSession(session.id);
+            action.catch(fail);
+          }}>
+            {session.archived ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
+            {session.archived ? "取消归档" : "归档"}
+          </DropdownMenuItem>
+          <DropdownMenuItem onClick={event => { event.stopPropagation(); onRename(); }}>
+            <Pencil className="h-4 w-4" />
+            重命名
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }

@@ -4,22 +4,25 @@ import { PriorityIcon } from "@/components/PriorityIcon";
 import { StatusIcon } from "@/components/StatusIcon";
 import { DialogProvider } from "@/context/DialogContext";
 import { AppShell, ColumnTitle } from "@/shell/AppShell";
-import { ContextItem, SlidingContextNav } from "@/shell/ContextNav";
-import type { Issue, IssueStatus } from "@collwe/shared";
-import { Ban, CircleCheckBig, CircleDashed, CircleDot, Eye, ListTodo, OctagonAlert, PauseCircle } from "lucide-react";
+import { ContextItem } from "@/shell/ContextNav";
+import type { Issue } from "@collwe/shared";
+import { Clock3, FolderKanban, ListTodo } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
-const LANES: { status: IssueStatus | "all"; label: string; icon: typeof ListTodo }[] = [
-  { status: "all", label: "全部任务", icon: ListTodo },
-  { status: "backlog", label: "积压", icon: CircleDashed },
-  { status: "todo", label: "待办", icon: CircleDot },
-  { status: "in_progress", label: "进行中", icon: PauseCircle },
-  { status: "in_review", label: "评审中", icon: Eye },
-  { status: "blocked", label: "阻塞", icon: OctagonAlert },
-  { status: "done", label: "已完成", icon: CircleCheckBig },
-  { status: "cancelled", label: "已取消", icon: Ban },
-];
+const RECENT_KEY = "mlh-recent-tasks";
+const RECENT_LIMIT = 5;
+
+type RecentTask = { id: string; title: string; identifier: string };
+
+function readRecent(): RecentTask[] {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RECENT_KEY) || "[]") as RecentTask[];
+    return Array.isArray(parsed) ? parsed.filter(item => item?.id && item.title) : [];
+  } catch {
+    return [];
+  }
+}
 
 function useTasks() {
   const [tasks, setTasks] = useState<LongTermTaskRecord[] | null>(null);
@@ -57,11 +60,22 @@ export function TaskBoardPage() {
   const { tasks, error } = useTasks();
   const issues = useMemo(() => (tasks ?? []).map(taskToKanbanIssue), [tasks]);
   const task = tasks?.find(item => item.id === taskId) ?? null;
+  const openIssue = issues.find(item => item.id === taskId) ?? null;
+  const [recent, setRecent] = useState<RecentTask[]>(readRecent);
+  useEffect(() => {
+    if (!openIssue) return;
+    const next = [
+      { id: openIssue.id, title: openIssue.title || "未命名", identifier: openIssue.identifier || "" },
+      ...readRecent().filter(item => item.id !== openIssue.id),
+    ].slice(0, 12);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+    setRecent(next);
+  }, [openIssue]);
 
   return (
     <DialogProvider>
-      <AppShell sidebar={<TaskSidebar issues={issues} taskId={taskId} />}>
-        {taskId ? <TaskDetail task={task} issue={issues.find(item => item.id === taskId) ?? null} error={error} /> : (
+      <AppShell sidebar={<TaskSidebar issues={issues} taskId={taskId} recent={recent} />}>
+        {taskId ? <TaskDetail task={task} issue={openIssue} error={error} /> : (
           <TaskList issues={issues} tasks={tasks} error={error} />
         )}
       </AppShell>
@@ -69,10 +83,10 @@ export function TaskBoardPage() {
   );
 }
 
-function TaskSidebar({ issues, taskId }: { issues: Issue[]; taskId: string }) {
+function TaskSidebar({ issues, taskId, recent }: { issues: Issue[]; taskId: string; recent: RecentTask[] }) {
   const [params] = useSearchParams();
-  const status = params.get("status") || "all";
   const goal = params.get("goal") || "";
+  const recentItems = recent.slice(0, RECENT_LIMIT);
   const goals = new Map<string, { id: string; title: string; count: number }>();
   for (const issue of issues) {
     const id = issue.projectId || "";
@@ -82,40 +96,38 @@ function TaskSidebar({ issues, taskId }: { issues: Issue[]; taskId: string }) {
     current.count += 1;
     goals.set(id, current);
   }
-  const views = LANES.map(lane => ({
-    ...lane,
-    count: lane.status === "all" ? issues.length : issues.filter(issue => issue.status === lane.status).length,
-    active: !taskId && !goal && status === lane.status,
-  }));
-  const activeIndex = goal
-    ? views.length + [...goals.keys()].indexOf(goal)
-    : Math.max(0, views.findIndex(view => view.active));
 
   return (
     <>
-      <ColumnTitle title="任务" description="状态、长期目标和最近任务" />
-      <SlidingContextNav activeIndex={activeIndex} ariaLabel="任务" className="min-h-0 flex-1 overflow-y-auto py-1">
-        {views.map(view => (
+      <ColumnTitle title="任务" description="全部任务、最近浏览和项目" />
+      <nav aria-label="任务" className="scrollbar-auto-hide flex min-h-0 flex-1 flex-col overflow-y-auto py-1">
+        <ContextItem to="/tasks" icon={ListTodo} label="全部任务" active={!taskId && !goal} />
+        <div className="px-3 pb-1 pt-3 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">最近浏览</div>
+        {recentItems.length === 0 ? (
+          <p className="px-3 py-1 text-xs text-muted-foreground">打开一条任务后会出现在这里。</p>
+        ) : recentItems.map(item => (
           <ContextItem
-            key={view.status}
-            to={view.status === "all" ? "/tasks" : `/tasks?status=${view.status}`}
-            icon={view.icon}
-            label={`${view.label}  ${view.count}`}
-            active={view.active}
-            slidingActiveIndicator
+            key={item.id}
+            to={`/tasks/${item.id}`}
+            icon={Clock3}
+            label={item.identifier ? `${item.identifier}  ${item.title}` : item.title}
+            active={taskId === item.id}
           />
         ))}
-        {[...goals.values()].map(item => (
+        <div className="mx-3 my-2 h-px shrink-0 bg-[color:var(--border-soft)]" />
+        <div className="px-3 pb-1 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">项目</div>
+        {[...goals.values()].length === 0 ? (
+          <p className="px-3 py-1 text-xs text-muted-foreground">还没有按项目归类的任务。</p>
+        ) : [...goals.values()].map(item => (
           <ContextItem
             key={item.id}
             to={`/tasks?goal=${encodeURIComponent(item.id)}`}
-            icon={ListTodo}
-            label={`${item.title}  ${item.count}`}
+            icon={FolderKanban}
+            label={item.title}
             active={!taskId && goal === item.id}
-            slidingActiveIndicator
           />
         ))}
-      </SlidingContextNav>
+      </nav>
     </>
   );
 }
@@ -177,7 +189,7 @@ function TaskDetail({ task, issue, error }: { task: LongTermTaskRecord | null; i
           <h2 className="text-xl font-bold">{task.title || "未命名"}</h2>
         </section>
         <aside className="issue-detail-rail min-w-0">
-          <div className="issue-detail-properties min-w-0 space-y-3" data-testid="issue-detail-sidebar">
+          <div className="issue-detail-properties-panel divide-y divide-[color:var(--border-soft)] overflow-hidden rounded-lg border border-[color:var(--border-soft)]" data-testid="issue-detail-sidebar">
             <Property label="阶段" value={task.phase || task.status || "未知"} />
             <Property label="状态" value={task.status || "未知"} />
             <Property label="优先级" value={task.priority || "未知"} />
@@ -214,9 +226,9 @@ function TaskDetail({ task, issue, error }: { task: LongTermTaskRecord | null; i
 
 function Property({ label, value }: { label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between gap-3 text-sm">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="min-w-0 truncate">{value}</span>
+    <div className="flex items-center justify-between gap-4 px-3 py-2.5 text-[13px]">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <span className="min-w-0 truncate text-right font-medium">{value}</span>
     </div>
   );
 }

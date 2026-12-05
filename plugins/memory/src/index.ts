@@ -44,12 +44,21 @@ export function apply(ctx: { connection: { fetch: { register: (route: unknown) =
     const scopes = ['global', live.id ? sessions.get(live.id) || '' : ''].filter(Boolean)
     const injection = store.injection(scopes, budget)
     if (!injection.text || !live.inject) return
-    live.inject({
-      id: `memory-${injection.versions.map(item => item.revision).join('-')}`,
-      role: 'user',
-      content: [{ type: 'text', text: injection.text }],
-      source: { kind: 'memory' },
-    })
+    const id = `memory-${injection.versions.map(item => item.revision).join('-')}`
+    const inbox = (live as { inbox?: { nextTurn?: { id?: string }[], nextStep?: { id?: string }[] } }).inbox
+    const queued = [...(inbox?.nextTurn ?? []), ...(inbox?.nextStep ?? [])]
+    if (queued.some(message => message.id === id)) return
+    try {
+      live.inject({
+        id,
+        role: 'user',
+        content: [{ type: 'text', text: injection.text }],
+        source: { kind: 'memory' },
+      })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      if (!message.includes('already pending')) throw error
+    }
   })
   const prompts = (ctx as { systemPrompt?: { context(spec: unknown): void } }).systemPrompt
   prompts?.context({

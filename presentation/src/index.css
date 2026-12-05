@@ -1538,7 +1538,8 @@
   }
 
   .workspace-context-card,
-  .workspace-main-card {
+  .workspace-main-card,
+  .primary-rail-shell {
     background: var(--desktop-content-surface-light);
     border: 1px solid var(--desktop-content-border-light);
     border-radius: var(--desktop-workspace-radius);
@@ -1548,7 +1549,8 @@
   }
 
   .dark .workspace-context-card,
-  .dark .workspace-main-card {
+  .dark .workspace-main-card,
+  .dark .primary-rail-shell {
     background: var(--desktop-content-surface-dark);
     border-color: var(--desktop-content-border-dark);
     box-shadow:
@@ -1556,7 +1558,7 @@
       0 10px 18px -16px rgb(0 0 0 / 0.2);
   }
 
-  html.desktop-shell-glass :is(.workspace-context-card, .workspace-main-card) {
+  html.desktop-shell-glass :is(.workspace-context-card, .workspace-main-card, .primary-rail-shell) {
     background: var(--desktop-content-surface-light);
     border-color: rgb(220 214 207 / 0.88);
     box-shadow:
@@ -1565,7 +1567,7 @@
       inset 0 1px 0 rgb(255 255 255 / 0.64);
   }
 
-  html.dark.desktop-shell-glass :is(.workspace-context-card, .workspace-main-card) {
+  html.dark.desktop-shell-glass :is(.workspace-context-card, .workspace-main-card, .primary-rail-shell) {
     background: var(--desktop-content-surface-dark);
     border-color: rgb(76 75 70 / 0.86);
     box-shadow:

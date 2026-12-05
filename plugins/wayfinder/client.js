@@ -264,7 +264,6 @@ window.__ModuleLoader__.load({
           h(PresentationMount),
           h('div', { 'data-shell-overlay': 'true', style: { position: 'absolute', inset: 0, zIndex: 40, pointerEvents: 'none' } }, renderSlot('shell.overlay', {})),
           h('div', { 'data-shell-bottom': 'true', style: { position: 'relative', zIndex: 25, flex: '0 0 auto' } }, renderSlot('shell.bottom', {})),
-          h('div', { 'data-shell-leading': 'true', style: { position: 'absolute', top: 8, left: 8, zIndex: 26 } }, renderSlot('shell.leading', {})),
         ])
       })
     }

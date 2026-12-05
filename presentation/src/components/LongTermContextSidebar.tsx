@@ -124,13 +124,13 @@ export function LongTermContextSidebar() {
     if (isMobile) setSidebarOpen(false);
   };
 
-  const contextTitle = zh ? "长期" : "Long-term";
+  const contextTitle = zh ? "长程" : "Long-range";
   const contextDescription = zh ? "进行中的规划与路线图" : "Plans and roadmaps in progress";
 
   return (
     <aside
       data-testid="workspace-sidebar"
-      className="workspace-context-sidebar flex min-h-0 w-full min-w-0 shrink-0 flex-col"
+      className="workspace-context-sidebar flex min-h-0 w-full min-w-0 flex-1 flex-col"
     >
       <WorkspaceContextColumnHeader title={contextTitle} description={contextDescription} />
       <LongTermCreateDialog
@@ -147,7 +147,7 @@ export function LongTermContextSidebar() {
           type="search"
           value={search}
           onChange={(event) => setSearch(event.target.value)}
-          placeholder={zh ? "搜索 Long-term…" : "Search long-term…"}
+          placeholder={zh ? "搜索长程…" : "Search long-range…"}
           className="h-8 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-border/60 bg-background px-2.5 text-xs"
         />
         <Button

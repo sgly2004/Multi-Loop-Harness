@@ -2,6 +2,7 @@ import { useI18n } from "@/context/I18nContext";
 import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
 import type { LongTermListItem } from "@collwe/shared";
+import { Archive, ArchiveRestore, Pin, PinOff } from "lucide-react";
 
 export function groupLongTermListItems(items: LongTermListItem[]) {
   const pinned: LongTermListItem[] = [];
@@ -74,42 +75,47 @@ export function LongTermListGroup({
                 {t("longTerm.list.fog", { count: item.openFogCount })}
               </div>
             </Link>
-            <div className="absolute right-1 top-2 flex gap-0.5 opacity-70 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+            <div className="absolute right-1 top-1.5 flex gap-0.5 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
               <button
                 type="button"
-                className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
                 aria-label={item.pinnedAt ? t("longTerm.list.unpin") : t("longTerm.list.pin")}
+                title={item.pinnedAt ? t("longTerm.list.unpin") : t("longTerm.list.pin")}
                 onClick={(event) => {
                   event.preventDefault();
                   event.stopPropagation();
                   onPinToggle(item);
                 }}
               >
-                {item.pinnedAt ? "Unpin" : "Pin"}
+                {item.pinnedAt ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
               </button>
               {onUnarchive ? (
                 <button
                   type="button"
-                  className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                  aria-label="Restore"
+                  title="Restore"
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
                     onUnarchive(item);
                   }}
                 >
-                  Restore
+                  <ArchiveRestore className="h-3.5 w-3.5" />
                 </button>
               ) : !item.archivedAt ? (
                 <button
                   type="button"
-                  className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                  className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                  aria-label="Archive"
+                  title="Archive"
                   onClick={(event) => {
                     event.preventDefault();
                     event.stopPropagation();
                     onArchive(item);
                   }}
                 >
-                  Archive
+                  <Archive className="h-3.5 w-3.5" />
                 </button>
               ) : null}
             </div>
