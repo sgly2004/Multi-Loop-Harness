@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { abortGoal } from './cursor-model.ts'
-import { LongTermEngine, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
+import { LongTermEngine, sessionUnavailable, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
 import { LoopError } from './errors.ts'
 import { LongTermStore, type Mandate } from './store.ts'
 
@@ -115,6 +115,7 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
   const store = new LongTermStore(dataDir)
   store.activeGoalIds = () => [...jobs.keys()]
   store.onTasksCanceled = cancelRoleSessions
+  store.onBudgetShort = (goalId, detail) => { void notifyBudget(goalId, detail) }
   store.onEvent = goalId => { for (const listener of loopWatchers) listener({ goalId, kind: 'note' }) }
   store.recover()
   const engine = new LongTermEngine(store, join(dirname(dataDir), 'loop.jsonl'))
@@ -237,7 +238,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
       const body = await request.json() as {
         title?: string, objective?: string, workspace?: string, longTermId?: string,
         executorModel?: string, reviewerModel?: string, executorInstruction?: string, reviewerInstruction?: string,
-        priority?: string,
+        priority?: string, metrics?: string[], verificationPlan?: string,
       }
       try {
         const model = app.config.model || 'step-5'
@@ -253,17 +254,21 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
           goalId = created.id
         }
         const owner = app.store.owner(goalId)
+        const metrics = Array.isArray(body.metrics) && body.metrics.length ? body.metrics.map(String) : ['结果写进合同字段']
         const task = app.store.createTask(goalId, owner.sessionId, {
           title: String(body.title || '').trim(),
           kind: 'execution',
           objective: String(body.objective || '').trim(),
           rationale: '用户在任务页创建',
+          metrics,
+          verificationPlan: typeof body.verificationPlan === 'string' ? body.verificationPlan : '',
           executor: {
             role: 'executor',
             instruction: body.executorInstruction || '按目标完成，并把结果写进合同要求的字段。',
             skills: ['investigate'],
             inputRefs: ['workspace'],
             outputContract: { requiredFields: ['result'], requiredArtifacts: ['submission.json'] },
+            acceptanceCriteria: metrics,
             modelRoute: body.executorModel || model,
           },
           reviewer: {
@@ -272,7 +277,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
             skills: ['independent-review'],
             inputRefs: ['submission'],
             outputContract: { requiredFields: ['verdict'] },
-            acceptanceCriteria: ['结论和产物一致'],
+            acceptanceCriteria: metrics,
             modelRoute: body.reviewerModel || model,
           },
         })
@@ -337,7 +342,7 @@ export function schedulePrompt(id: string, reason: string): string {
 }
 
 export function ownerBrief(id: string): string {
-  return `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。longterm_dispatch 派出任务后立即返回，不要等任务结束。任务进入终态后，宿主会另起一条消息把结果送回这个会话。收到结果后先调用 longterm_state，再决定是否改路线或继续派发。不要取消仍有子会话、正在健康执行的任务。提交失败、验收中断和执行退出由任务循环在同一个任务里恢复；blocked 只表示这个任务自己已经无法继续，吸收原因后再决定路线，不要为了重试去取消并新建。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。inputRefs 可以是文件或目录。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。longterm_wait 只登记一次未来的原生日程，然后结束本回合；不要调用 wait_agent，也不要重复改同一条等待。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。`
+  return `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_relate、longterm_confirm_contract、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。longterm_create_task 必须带同一份 metrics，以及 verificationPlan；没有单独验收方案时 verificationPlan 传空字符串，不要留空让两套角色指标各说各话。执行依赖写 dependsOn，或用 longterm_relate 且 blocks 为 true。只是认识来源用 longterm_relate，blocks 为 false。不要把 links 写进 longterm_map。旧任务指标冲突时用 longterm_confirm_contract 确认唯一指标后再继续。longterm_dispatch 派出任务后立即返回，不要等任务结束。任务进入终态后，宿主会另起一条消息把结果送回这个会话。预算不够继续时也会另起一条消息，健康任务不会因此被取消。收到结果后先调用 longterm_state，再决定是否改路线或继续派发。不要取消仍有子会话、正在健康执行的任务。提交失败、验收中断和执行退出由任务循环在同一个任务里恢复；blocked 只表示这个任务自己已经无法继续，吸收原因后再决定路线，不要为了重试去取消并新建。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。inputRefs 可以是文件或目录。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。longterm_wait 只登记一次未来的原生日程，然后结束本回合；不要调用 wait_agent，也不要重复改同一条等待。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。验收 PASS 只说明这次交付过关，科学结论仍由 longterm_evaluate 记录。`
 }
 
 export function resultPrompt(id: string, taskId: string, status: string): string {
@@ -544,14 +549,17 @@ class DshRoleModel implements RoleModel {
       try {
         await app.services.subagents.sendMessage(parent, turn.resumeSessionId, [{ type: 'text', text: turn.prompt }], { signal })
       } catch (error) {
-        cancelRoleSessions([turn.resumeSessionId])
+        if (!sessionUnavailable(error)) throw error
+        const stopped = await revokeSession(turn.resumeSessionId)
+        if (!stopped) throw new Error('原会话尚未停止，不能接续')
+        for (const set of liveChildren.values()) set.delete(turn.resumeSessionId)
         throw new Error(`原执行会话不可用：${error instanceof Error ? error.message : String(error)}`)
       }
       const child = await residentChild(turn.resumeSessionId)
       if (!child?.whenIdle) throw new Error('原执行会话不能继续')
-      restrictRole(child, turn.role)
       const stop = releaseAfterCommit(turn, turn.resumeSessionId)
       try {
+        restrictRole(child, turn.role)
         await child.whenIdle()
       } finally {
         stop()
@@ -568,12 +576,14 @@ class DshRoleModel implements RoleModel {
       delivery: 'caller',
       agentOptions: turn.modelRoute === 'step-5' ? { provider: 'step', model: turn.modelRoute } : { model: turn.modelRoute },
     })
-    if (turn.attemptId) app.store.rememberChat(turn.attemptId, activation.childId)
-    trackChild(goalId, activation.childId)
-    const spawned = app.services.agents?.get(activation.childId)
-    if (spawned) restrictRole(spawned, turn.role)
-    const stop = releaseAfterCommit(turn, activation.childId)
+    let stop = (): void => {}
     try {
+      if (turn.attemptId) app.store.rememberChat(turn.attemptId, activation.childId)
+      trackChild(goalId, activation.childId)
+      const spawned = app.services.agents?.get(activation.childId)
+      if (!spawned) throw new Error('子会话没有挂上，不能在未收紧权限时继续')
+      restrictRole(spawned, turn.role)
+      stop = releaseAfterCommit(turn, activation.childId)
       const result = await activation.result
       const text = (result.output ?? []).map(block => block.text ?? '').filter(Boolean).join('\n')
       const child = app.services.agents?.get(activation.childId)
@@ -586,6 +596,34 @@ class DshRoleModel implements RoleModel {
       await activation.dispose()
     }
   }
+}
+
+async function revokeSession(sessionId: string): Promise<boolean> {
+  const app = current
+  const agent = app?.services?.agents?.get(sessionId)
+  if (!agent) return true
+  if (!agent.cancel) return false
+  agent.cancel({ kind: 'parent', reason: 'longterm session unavailable' })
+  let settled = false
+  const idle = agent.whenIdle?.().then(() => { settled = true }).catch(() => { settled = true })
+  await Promise.race([idle ?? Promise.resolve(), new Promise(resolve => setTimeout(resolve, 400))])
+  return settled || !app?.services?.agents?.get(sessionId)
+}
+
+async function notifyBudget(id: string, detail: { taskId: string, callsLeft: number, needed: number }): Promise<void> {
+  const app = current
+  if (!app) return
+  if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(app.store.goal(id)['status']))) return
+  const sessionId = await ensureSession(id)
+  if (!sessionId) return
+  const agent = await liveAgent(sessionId)
+  if (!agent?.followup) return
+  agent.followup({
+    id: randomUUID(),
+    role: 'user',
+    content: [{ type: 'text', text: `[longterm-budget] goal=${id} task=${detail.taskId} callsLeft=${detail.callsLeft} needed=${detail.needed}\n这次调用不够继续。调用 longterm_state 查看预算。仍可完成的验收会继续，健康任务不会被取消。` }],
+    source: { kind: 'longterm' },
+  })
 }
 
 export function cancelRoleSessions(chatIds: string[]): void {
@@ -605,7 +643,7 @@ function trackChild(goalId: string, sessionId: string): void {
 function restrictRole(agent: DshAgent, role: string): void {
   const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { deny: string[] }) => void } } }).ctx?.tools
   if (!tools?.restrict) throw new Error(`角色 ${role} 不能收紧工具权限，已停止`)
-  const ownerOnly = ['longterm_create_task', 'longterm_dispatch', 'longterm_finish', 'longterm_map', 'longterm_wait', 'longterm_cancel_task', 'longterm_replace_dependency', 'longterm_evaluate', 'longterm_milestone', 'longterm_run', 'longterm_stop', 'longterm_state', 'longterm_get']
+  const ownerOnly = ['longterm_create_task', 'longterm_relate', 'longterm_confirm_contract', 'longterm_dispatch', 'longterm_finish', 'longterm_map', 'longterm_wait', 'longterm_cancel_task', 'longterm_replace_dependency', 'longterm_evaluate', 'longterm_milestone', 'longterm_run', 'longterm_stop', 'longterm_state', 'longterm_get']
   const deny = role === 'reviewer'
     ? ['bash', 'shell', 'write', 'edit', 'delete', 'longterm_submit', ...ownerOnly]
     : ['longterm_review', ...ownerOnly]

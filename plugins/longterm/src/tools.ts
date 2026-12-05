@@ -4,7 +4,7 @@ import { registerMemoryTools } from '../../memory/src/index.ts'
 import { registerSecretaryTools } from '../../super-agent/src/index.ts'
 import { LoopError } from './errors.ts'
 import { arm, dispatchGoal, runtime, startRun, stopGoal, type LongTermConfig } from './host.ts'
-import type { GoalMap, RoleSpec } from './store.ts'
+import { LongTermStore, type GoalMap, type RoleSpec } from './store.ts'
 
 interface ToolHost {
   tools: { register: (tool: unknown) => void }
@@ -82,7 +82,9 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
     parameters: { id: { type: 'string', required: true }, patch: { type: 'object', required: true, additionalProperties: true } },
     output,
     execute: (args, exec) => guard(exec, String(args.id), session => {
-      return { updated: app.store.updateMap(String(args.id), args.patch as Partial<GoalMap>, session) }
+      const patch = { ...(args.patch as Partial<GoalMap>) }
+      if ('links' in (args.patch as object)) throw new LoopError('CONTRACT', '路线关系用 longterm_relate 建立、修改或删除，不要写进地图补丁')
+      return { updated: app.store.updateMap(String(args.id), patch, session) }
     }),
   }))
   ctx.tools.register(defineTool({
@@ -94,18 +96,57 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
       executor: { type: 'object', required: true, additionalProperties: true },
       reviewer: { type: 'object', required: true, additionalProperties: true },
       dependsOn: { type: 'array' }, kind: { type: 'string' },
+      metrics: { type: 'array', required: true },
+      verificationPlan: { type: 'string', required: true },
     },
     output,
-    execute: (args, exec) => guard(exec, String(args.id), session => app.store.createTask(String(args.id), session, {
-      title: String(args.title),
-      kind: args.kind === 'execution' ? 'execution' : 'decision',
-      objective: String(args.objective),
-      rationale: String(args.rationale),
-      dependsOn: Array.isArray(args.dependsOn) ? args.dependsOn.map(String) : [],
-      executor: args.executor as RoleSpec,
-      reviewer: args.reviewer as RoleSpec,
-      idempotencyKey: String(args.title),
-    })),
+    execute: (args, exec) => guard(exec, String(args.id), session => {
+      const metrics = Array.isArray(args.metrics) ? args.metrics.map(String) : []
+      if (!metrics.length || metrics.some(item => !item.trim())) throw new LoopError('CONTRACT', '创建任务必须给出同一份验收指标 metrics')
+      if (typeof args.verificationPlan !== 'string') throw new LoopError('CONTRACT', '必须明确写出 verificationPlan，没有单独验收方案时传空字符串')
+      return app.store.createTask(String(args.id), session, {
+        title: String(args.title),
+        kind: args.kind === 'execution' ? 'execution' : 'decision',
+        objective: String(args.objective),
+        rationale: String(args.rationale),
+        dependsOn: Array.isArray(args.dependsOn) ? args.dependsOn.map(String) : [],
+        metrics,
+        verificationPlan: args.verificationPlan,
+        executor: args.executor as RoleSpec,
+        reviewer: args.reviewer as RoleSpec,
+        idempotencyKey: String(args.title),
+      })
+    }),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_relate',
+    description: '建立、修改或删除两个任务之间的路线关系。blocks 为 true 才是执行依赖；为 false 只记录认识来源，不挡住任务。',
+    parameters: {
+      id: { type: 'string', required: true }, from: { type: 'string', required: true }, to: { type: 'string', required: true },
+      reason: { type: 'string' }, blocks: { type: 'boolean' }, remove: { type: 'boolean' },
+    },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), session => {
+      const goalId = String(args.id)
+      const fromId = resolveTask(app.store, goalId, String(args.from))
+      const toId = resolveTask(app.store, goalId, String(args.to))
+      app.store.linkRoute(goalId, session, fromId, toId, String(args.reason ?? ''), args.blocks === true, args.remove === true)
+      return { from: fromId, to: toId, blocks: args.blocks === true, removed: args.remove === true }
+    }),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_confirm_contract',
+    description: '确认一个任务唯一的验收指标和验收方案。旧任务两套指标不一致时，先确认再继续验收。',
+    parameters: {
+      id: { type: 'string', required: true }, taskId: { type: 'string', required: true },
+      metrics: { type: 'array', required: true }, verificationPlan: { type: 'string', required: true },
+    },
+    output,
+    execute: (args, exec) => guard(exec, String(args.id), session => {
+      const metrics = Array.isArray(args.metrics) ? args.metrics.map(String) : []
+      app.store.confirmContract(String(args.id), session, String(args.taskId), metrics, String(args.verificationPlan))
+      return { confirmed: args.taskId }
+    }),
   }))
   ctx.tools.register(defineTool({
     name: 'longterm_cancel_task',
@@ -213,4 +254,17 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   registerContextTools(ctx, defineTool)
   registerMemoryTools(ctx, defineTool)
   registerSecretaryTools(ctx, defineTool)
+}
+
+function resolveTask(store: LongTermStore, goalId: string, token: string): string {
+  const tasks = store.tasks(goalId)
+  const local = tasks.find(task => task.id === token || task.identifier === token || task.title === token)
+  if (local) return local.id
+  try {
+    const meta = store.meta(token)
+    if (String(meta['long_term_id']) !== goalId) throw new LoopError('AUTH', '不能把别的目标的任务接进这条路线')
+  } catch (error) {
+    if (error instanceof LoopError && error.code === 'AUTH') throw error
+  }
+  throw new LoopError('DEP', `找不到路线节点 ${token}`)
 }

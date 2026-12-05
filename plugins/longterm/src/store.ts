@@ -211,6 +211,7 @@ export class LongTermStore {
   readonly trace: { at: number, type: string, detail: unknown }[] = []
   onEvent: ((goalId: string) => void) | undefined
   onTasksCanceled: ((chatIds: string[]) => void) | undefined
+  onBudgetShort: ((goalId: string, detail: { taskId: string, callsLeft: number, needed: number }) => void) | undefined
   activeGoalIds: () => readonly string[] = () => []
   private readonly reserved = new Map<string, number>()
   deliverNotice: ((goalId: string, milestoneId: string, body: string) => Promise<{ ok: boolean, channel: string }>) | undefined
@@ -349,15 +350,17 @@ export class LongTermStore {
     return merged
   }
 
-  enqueue(id: string, type: string, payload: unknown, dedupe?: string): void {
+  enqueue(id: string, type: string, payload: unknown, dedupe?: string): boolean {
     try {
       this.db.prepare('INSERT INTO lt_events(long_term_id, type, payload_json, dedupe_key, created_at) VALUES (?, ?, ?, ?, ?)').run(
         id, type, JSON.stringify(payload ?? {}), dedupe ?? null, this.now(),
       )
       this.onEvent?.(id)
+      return true
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       if (!message.includes('UNIQUE')) throw error
+      return false
     }
   }
 
@@ -647,24 +650,73 @@ export class LongTermStore {
       .map(row => String(row['cursor_chat_id']))
   }
 
-  linkRoute(id: string, sessionId: string, fromId: string, toId: string, reason: string, blocks: boolean): void {
+  linkRoute(id: string, sessionId: string, fromId: string, toId: string, reason: string, blocks: boolean, remove = false): void {
     this.requireOwner(id, sessionId)
-    if (!reason.trim()) throw new LoopError('CONTRACT', '路线关系要写明为什么可以走')
+    for (const taskId of [fromId, toId]) {
+      const meta = this.meta(taskId)
+      if (String(meta['long_term_id']) !== id) throw new LoopError('AUTH', '不能把别的目标的任务接进这条路线')
+    }
+    if (fromId === toId) throw new LoopError('CONTRACT', '路线不能指向自己')
     const current = this.mapOf(id)
     const links = [...(current.links ?? [])]
     const index = links.findIndex(item => item.fromId === fromId && item.toId === toId)
+    if (remove) {
+      if (index >= 0) links.splice(index, 1)
+      this.updateMap(id, { links }, sessionId)
+      this.removeHardDep(id, toId, fromId)
+      return
+    }
+    if (!reason.trim()) throw new LoopError('CONTRACT', '路线关系要写明为什么可以走')
     const next = { fromId, toId, reason, blocks }
     if (index >= 0) links[index] = next
     else links.push(next)
     this.updateMap(id, { links }, sessionId)
-    if (!blocks) return
-    const existing = this.db.prepare('SELECT 1 FROM lt_deps WHERE task_id = ? AND depends_on = ?').get(toId, fromId)
+    if (blocks) this.ensureHardDep(id, toId, fromId)
+    else this.removeHardDep(id, toId, fromId)
+  }
+
+  confirmContract(id: string, sessionId: string, taskId: string, metrics: string[], verificationPlan: string): void {
+    this.requireOwner(id, sessionId)
+    const meta = this.meta(taskId)
+    if (String(meta['long_term_id']) !== id) throw new LoopError('AUTH', '不能改别的目标的合同')
+    if (!metrics.length || metrics.some(item => !item.trim())) throw new LoopError('CONTRACT', '确认合同时至少要有一条验收指标')
+    this.db.prepare('UPDATE lt_task_meta SET metrics_json = ?, verification_plan = ?, metrics_conflict = 0, contract_version = contract_version + 1 WHERE task_id = ?').run(
+      JSON.stringify(metrics), verificationPlan, taskId,
+    )
+    this.note('contract.confirmed', { taskId, metrics })
+  }
+
+  private ensureHardDep(goalId: string, taskId: string, fromId: string): void {
+    const existing = this.db.prepare('SELECT 1 FROM lt_deps WHERE task_id = ? AND depends_on = ?').get(taskId, fromId)
     if (existing) return
-    const owner = this.owner(id)
+    const owner = this.owner(goalId)
     const source = this.provider.getTask(fromId)
-    this.provider.addRelation(source.id, source.version, toId, 'blocks', owner)
-    this.db.prepare('INSERT INTO lt_deps(task_id, depends_on, resolution_version) VALUES (?, ?, ?)').run(toId, fromId, this.resolutionOf(fromId))
-    this.note('route.blocked', { fromId, toId, reason })
+    this.provider.addRelation(source.id, source.version, taskId, 'blocks', owner)
+    this.db.prepare('INSERT INTO lt_deps(task_id, depends_on, resolution_version) VALUES (?, ?, ?)').run(taskId, fromId, this.resolutionOf(fromId))
+  }
+
+  private removeHardDep(goalId: string, taskId: string, fromId: string): void {
+    const owner = this.owner(goalId)
+    const detail = this.provider.getTaskDetail(taskId as never, { activityLimit: 0 })
+    const relation = detail.relations.find(item => item.kind === 'blocks' && item.targetTaskId === taskId && item.sourceTaskId === fromId)
+    if (relation) {
+      const source = this.provider.getTask(fromId)
+      this.provider.removeRelation(relation.id, source.version, owner)
+    }
+    this.db.prepare('DELETE FROM lt_deps WHERE task_id = ? AND depends_on = ?').run(taskId, fromId)
+  }
+
+  contractView(taskId: string): { objective: string, metrics: string[] | null, conflict: boolean, plan: string | null } {
+    const meta = this.meta(taskId)
+    const objective = String(meta['objective'])
+    const plan = meta['verification_plan'] == null ? null : String(meta['verification_plan'])
+    if (meta['metrics_json']) return { objective, metrics: JSON.parse(String(meta['metrics_json'])) as string[], conflict: false, plan }
+    const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
+    const reviewer = JSON.parse(String(meta['reviewer_json'])) as RoleSpec
+    const left = executor.acceptanceCriteria ?? []
+    const right = reviewer.acceptanceCriteria ?? []
+    const conflict = JSON.stringify(left) !== JSON.stringify(right) && (left.length > 0 || right.length > 0)
+    return { objective, metrics: conflict ? null : left, conflict, plan }
   }
 
   replaceDependency(id: string, sessionId: string, taskId: string, remove: string[], add: string[], reason: string): void {
@@ -748,17 +800,29 @@ export class LongTermStore {
     const attemptId = randomUUID()
     const sessionId = `executor:${attemptId}`
     const actor = { kind: 'agent' as const, actorId: sessionId, sessionId, agentId: sessionId }
-    this.provider.claim(task.id, { expectedVersion: task.version, sessionId, agentId: sessionId }, actor)
-    const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec & { resolvedSkills?: ResolvedSkill[] }
-    this.db.prepare(`INSERT INTO lt_attempts(id, task_id, n, role, session_id, skills_json, model_route, status, started_at)
-      VALUES (?, ?, ?, 'executor', ?, ?, ?, 'running', ?)`).run(
-      attemptId, taskId, used + 1, sessionId, JSON.stringify(executor.resolvedSkills ?? []), executor.modelRoute, this.now(),
-    )
-    this.db.prepare('UPDATE lt_commands SET status = \'done\' WHERE id = ?').run(commandId)
-    const dir = join(String(goal['workspace']), '.longterm', 'attempts', attemptId)
-    mkdirSync(dir, { recursive: true })
-    this.note('task.claimed', { taskId, attemptId, sessionId })
-    return { attemptId, sessionId, dir }
+    let holding = false
+    try {
+      this.provider.claim(task.id, { expectedVersion: task.version, sessionId, agentId: sessionId }, actor)
+      holding = true
+      const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec & { resolvedSkills?: ResolvedSkill[] }
+      this.db.prepare(`INSERT INTO lt_attempts(id, task_id, n, role, session_id, skills_json, model_route, status, started_at)
+        VALUES (?, ?, ?, 'executor', ?, ?, ?, 'running', ?)`).run(
+        attemptId, taskId, used + 1, sessionId, JSON.stringify(executor.resolvedSkills ?? []), executor.modelRoute, this.now(),
+      )
+      const dir = join(String(goal['workspace']), '.longterm', 'attempts', attemptId)
+      mkdirSync(dir, { recursive: true })
+      this.db.prepare('UPDATE lt_commands SET status = \'done\' WHERE id = ?').run(commandId)
+      this.note('task.claimed', { taskId, attemptId, sessionId })
+      return { attemptId, sessionId, dir }
+    } catch (error) {
+      if (holding) {
+        const current = this.provider.getTask(taskId)
+        try { this.provider.releaseClaim(current.id, current.version, '认领未能完成', actor) } catch { /* claim may already be gone */ }
+        this.db.prepare('DELETE FROM lt_attempts WHERE id = ?').run(attemptId)
+      }
+      this.db.prepare(`UPDATE lt_commands SET status = 'failed' WHERE id = ?`).run(commandId)
+      throw error
+    }
   }
 
   recordRun(input: { longTermId: string, role: string, taskId?: string, attemptId?: string, sessionId: string, modelRoute: string, state: string, error?: string }): string {
@@ -948,7 +1012,12 @@ export class LongTermStore {
       submissionId: String(review['submission_id']),
     }
     const verdict = String(review['verdict'])
-    if (verdict === 'PASS') this.provider.accept(task.id, task.version, actor)
+    if (verdict === 'PASS') {
+      const deps = this.db.prepare('SELECT depends_on, resolution_version FROM lt_deps WHERE task_id = ?').all(taskId)
+      this.db.prepare('UPDATE lt_task_meta SET accepted_resolution = ?, accepted_deps_json = ? WHERE task_id = ?').run(this.resolutionOf(taskId), JSON.stringify(deps), taskId)
+      this.provider.accept(task.id, task.version, actor)
+      this.enqueue(String(meta['long_term_id']), 'task.accepted', { taskId, submissionId: review['submission_id'] }, `accepted:${String(review['submission_id'])}`)
+    }
     else if (verdict === 'REVISE') {
       const used = this.attemptCount(taskId, 'executor')
       if (used >= Number(meta['attempt_budget'])) this.provider.cancel(task.id, task.version, this.owner(String(meta['long_term_id'])))
@@ -962,8 +1031,21 @@ export class LongTermStore {
     for (const name of contract.requiredArtifacts ?? []) {
       if (name === 'submission.json') continue
       const located = this.locateArtifact(workspace, attemptDir, name, record)
+      if (located.ok && located.path && statSync(located.path).isDirectory()) {
+        checks.push({ op: 'read', ok: false, detail: `产物 ${name} 是目录，不能当作完整证据，请写明具体文件` })
+        continue
+      }
+      if (located.ok && located.path && !readableFile(located.path)) {
+        checks.push({ op: 'read', ok: false, detail: `产物 ${name} 无法读取，不能当作证据` })
+        continue
+      }
+      let stamp = ''
+      try { if (located.ok && located.path) stamp = evidenceStamp(located.path) } catch (error) {
+        checks.push({ op: 'read', ok: false, detail: `产物 ${name} 无法读取：${error instanceof Error ? error.message : String(error)}` })
+        continue
+      }
       checks.push(located.ok && located.path
-        ? { op: 'read', ok: true, detail: `${name}:${evidenceStamp(located.path)}` }
+        ? { op: 'read', ok: true, detail: `${name}:${stamp}` }
         : { op: 'read', ok: false, detail: located.detail })
     }
     return checks
@@ -1012,6 +1094,10 @@ export class LongTermStore {
     const verification = [...hostChecks, ...(input.verification ?? [])]
     const failedCheck = verification.some(item => item != null && typeof item === 'object' && (item as { ok?: boolean }).ok === false)
     if (drifted.length) defects.push(...drifted)
+    if (verdict === 'PASS' && this.contractView(input.taskId).conflict) {
+      verdict = 'REVISE'
+      defects.push('执行和验收的指标不一致，Owner 还没有确认同一份指标，不能 PASS')
+    }
     if (verdict === 'PASS' && (Number(submission['contract_ok']) !== 1 || failedCheck || drifted.length > 0)) {
       verdict = 'REVISE'
       defects.push('合同或确定性核对失败，宿主拒绝 PASS')
@@ -1339,7 +1425,7 @@ export class LongTermStore {
       })),
       blocking: blocking.map(item => item.targetTaskId),
       metrics: meta['metrics_json'] ? JSON.parse(String(meta['metrics_json'])) as string[] : null,
-      metricsConflict: Number(meta['metrics_conflict'] ?? 0) === 1,
+      metricsConflict: this.contractView(task.id).conflict,
       verificationPlan: meta['verification_plan'] ? String(meta['verification_plan']) : null,
       runs: (this.db.prepare('SELECT id, role, attempt_id, state, error, model_route, session_id FROM lt_runs WHERE task_id = ? ORDER BY started_at').all(task.id) as Row[]).map(row => ({
         id: row['id'], role: row['role'], attemptId: row['attempt_id'], state: row['state'], error: row['error'], model: row['model_route'], sessionId: row['session_id'],
@@ -1398,6 +1484,8 @@ export class LongTermStore {
       if (name === 'submission.json') continue
       const located = this.locateArtifact(workspace, attemptDir, name, record)
       if (!located.ok) violations.push(located.detail)
+      else if (located.path && statSync(located.path).isDirectory()) violations.push(`产物 ${name} 是目录，不能当作完整证据，请写明具体文件`)
+      else if (located.path && !readableFile(located.path)) violations.push(`产物 ${name} 无法读取，不能当作证据`)
     }
     return violations
   }
@@ -1408,7 +1496,9 @@ export class LongTermStore {
     for (const name of contract.requiredArtifacts ?? []) {
       if (name === 'submission.json') continue
       const located = this.locateArtifact(workspace, attemptDir, name, record)
-      if (located.ok && located.path) evidence[name] = evidenceStamp(located.path)
+      if (located.ok && located.path && statSync(located.path).isFile() && readableFile(located.path)) {
+        try { evidence[name] = evidenceStamp(located.path) } catch { evidence[name] = 'unreadable' }
+      }
     }
     return evidence
   }
@@ -1515,6 +1605,16 @@ function artifactChecks(workspace: string, contract: RoleSpec['outputContract'])
     checks.push({ op: 'read', ok: true, detail: `${name}:${readFileSync(resolved, 'utf8').slice(0, 500)}` })
   }
   return checks
+}
+
+function readableFile(path: string): boolean {
+  try {
+    const fd = openSync(path, 'r')
+    closeSync(fd)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function evidenceStamp(path: string): string {

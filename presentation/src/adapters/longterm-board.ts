@@ -107,9 +107,9 @@ function taskNodeType(kind?: string): RoadmapNodeType {
 }
 
 function taskResolution(task: BoardTask): RoadmapNodeResolution {
-  const outcome = task.evaluation?.outcome;
-  if (outcome === "rejected" || outcome === "invalid") return "discarded";
-  if (outcome === "accepted" || outcome === "confirmed") return "resolved";
+  const outcome = (task.evaluation?.outcome ?? "").trim().toLowerCase();
+  if (["rejected", "invalid", "fail", "failed"].includes(outcome)) return "discarded";
+  if (["accepted", "confirmed", "pass"].includes(outcome)) return "resolved";
   if (task.status === "canceled" || task.status === "cancelled") return "discarded";
   return "unresolved";
 }
