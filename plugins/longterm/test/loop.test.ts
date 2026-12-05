@@ -51,8 +51,8 @@ test('场景 A：脚本化模型自主改路线并完成', async () => {
   assert.ok(view.map.fog.length > 0)
   const titles = Object.fromEntries(view.tasks.map(task => [task.title, task]))
   assert.equal(titles['方案 A 探针'].phase, 'accepted')
-  assert.equal(titles['方案 B 探针'].attemptCount, 2)
-  assert.deepEqual(titles['方案 B 探针'].reviews.map(review => review.verdict), ['REVISE', 'PASS'])
+  assert.equal(titles['方案 B 探针'].attemptCount, 1)
+  assert.deepEqual(titles['方案 B 探针'].reviews.map(review => review.verdict), ['PASS'])
   assert.equal(titles['实现方案 A'].phase, 'cancelled')
   assert.equal(titles['实现方案 B'].phase, 'accepted')
   assert.equal(titles['汇总'].phase, 'accepted')
@@ -122,6 +122,10 @@ test('场景 C：权限、幂等、预算、重启和停止', async () => {
   assert.throws(() => store.provider.moveStatus(task.taskId as never, store.provider.getTask(task.taskId).version, 'done', {
     kind: 'agent', actorId: first.sessionId, sessionId: first.sessionId, agentId: first.sessionId,
   }), (error: TaskboardError) => error.code === 'TASK_HUMAN_AUTHORITY_REQUIRED')
+  store.markExitWithoutSubmission(task.taskId, first.attemptId, first.sessionId)
+  assert.equal(store.provider.getTask(task.taskId).status, 'in_progress')
+  assert.equal((store.db.prepare('SELECT status FROM lt_attempts WHERE id = ?').get(first.attemptId) as { status: string }).status, 'needs_recovery')
+  store.markExitWithoutSubmission(task.taskId, first.attemptId, first.sessionId)
   store.markExitWithoutSubmission(task.taskId, first.attemptId, first.sessionId)
   assert.notEqual(store.provider.getTask(task.taskId).status, 'done')
   assert.equal(store.provider.getTask(task.taskId).status, 'blocked')
@@ -308,7 +312,7 @@ function scenarioB(): { complete(turn: { role: string, prompt: string }): Promis
 function executor(prompt: string): { text: string, sessionId: string, files: Record<string, string> } {
   let result: string | undefined
   if (prompt.includes('方案 A 探针')) result = 'scheme A throws: missing binding'
-  else if (prompt.includes('方案 B 探针') && prompt.includes('第 1 次')) result = undefined
+  else if (prompt.includes('方案 B 探针') && prompt.includes('第 1 次') && !prompt.includes('缺少字段')) result = undefined
   else if (prompt.includes('方案 B 探针')) result = 'scheme B returns n*n+1'
   else if (prompt.includes('选择方案')) result = 'use B because A throws'
   else if (prompt.includes('实现方案 B')) result = 'f(4)=17'

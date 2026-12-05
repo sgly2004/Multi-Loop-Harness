@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { SqliteTaskboardProvider } from '../../taskboard/vendor/lib/sqlite/index.js'
@@ -237,6 +237,8 @@ export class LongTermStore {
       'ALTER TABLE lt_milestones ADD COLUMN trace_json TEXT',
       'ALTER TABLE lt_task_meta ADD COLUMN accepted_resolution INTEGER',
       'ALTER TABLE lt_task_meta ADD COLUMN accepted_deps_json TEXT',
+      'ALTER TABLE lt_attempts ADD COLUMN recovery_count INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE lt_submissions ADD COLUMN evidence_json TEXT',
     ]) {
       try { this.db.exec(sql) } catch { /* column already exists */ }
     }
@@ -481,7 +483,7 @@ export class LongTermStore {
     this.note('goal.finished', { id, status: allowed, report })
   }
 
-  submitFromCaller(chatId: string, body: unknown): { submissionId: string } {
+  submitFromCaller(chatId: string, body: unknown): { submissionId: string, recovered: boolean, accepted: boolean, violations: string[] } {
     const ids = [chatId, chatId.replace(/^session-/, ''), chatId.startsWith('session-') ? chatId : `session-${chatId}`]
     const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id IN (${ids.map(() => '?').join(',')}) AND role = 'executor' AND status = 'running'`).get(...ids) as Row | undefined
     if (!attempt) throw new LoopError('AUTH', '当前会话不是正在执行的任务')
@@ -593,6 +595,7 @@ export class LongTermStore {
     const task = this.provider.getTask(taskId)
     if (task.status === 'canceled') return
     this.provider.cancel(task.id, task.version, this.owner(id))
+    this.db.prepare(`UPDATE lt_attempts SET status = 'canceled', ended_at = ? WHERE task_id = ? AND ended_at IS NULL`).run(this.now(), taskId)
     this.provider.comment(this.provider.getTask(taskId).id, this.provider.getTask(taskId).version, reason, this.owner(id))
     this.note('task.canceled', { taskId, reason })
   }
@@ -760,13 +763,16 @@ export class LongTermStore {
     this.db.prepare('UPDATE lt_attempts SET cursor_chat_id = ? WHERE id = ?').run(chatId, attemptId)
   }
 
-  submit(input: { taskId: string, attemptId: string, sessionId: string, body: unknown }): { submissionId: string, recovered: boolean, rejected?: boolean } {
-    const existing = this.db.prepare('SELECT * FROM lt_submissions WHERE attempt_id = ?').get(input.attemptId) as Row | undefined
+  submit(input: { taskId: string, attemptId: string, sessionId: string, body: unknown }): { submissionId: string, recovered: boolean, rejected?: boolean, accepted: boolean, violations: string[] } {
     const task = this.provider.getTask(input.taskId)
+    if (task.status === 'canceled' || task.status === 'done') throw new LoopError('STATE', '已结束的任务不能再提交')
+    const existing = this.db.prepare('SELECT * FROM lt_submissions WHERE attempt_id = ?').get(input.attemptId) as Row | undefined
     if (existing) {
-      return { submissionId: String(existing['id']), recovered: true }
+      if (String(existing['body_json']) !== JSON.stringify(input.body)) throw new LoopError('STATE', '这一轮已经有正式提交，不能换成另一份')
+      return { submissionId: String(existing['id']), recovered: true, accepted: true, violations: [] }
     }
     const attempt = this.attempt(input.attemptId)
+    if (String(attempt['status']) !== 'running') throw new LoopError('STATE', '这一轮执行已经结束，不能再提交')
     if (String(attempt['session_id']) !== input.sessionId || String(attempt['role']) !== 'executor') {
       throw new LoopError('AUTH', '只有本轮执行会话可以提交')
     }
@@ -775,44 +781,87 @@ export class LongTermStore {
     if (Number(goal['execution_epoch']) !== Number(meta['execution_epoch'])) throw new LoopError('EPOCH', '停止后的提交无效')
     if (String(goal['status']) === 'cancelled') throw new LoopError('STOPPED', '目标已停止')
     const contract = (JSON.parse(String(meta['executor_json'])) as RoleSpec).outputContract
-    const checked = this.contractViolations(String(goal['workspace']), this.attemptDir(String(goal['workspace']), input.attemptId), contract, input.body)
-    const hard = checked.filter(item => item.startsWith('产物') || item.startsWith('提交'))
-    const submissionId = randomUUID()
-    this.db.prepare(`INSERT INTO lt_submissions(id, task_id, attempt_id, contract_version, execution_epoch, body_json, created_at, contract_ok)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
-      submissionId, input.taskId, input.attemptId, Number(meta['contract_version']), Number(goal['execution_epoch']), JSON.stringify(input.body), this.now(), checked.length ? 0 : 1,
-    )
-    this.db.prepare('UPDATE lt_attempts SET submission_id = ?, status = ?, ended_at = ? WHERE id = ?').run(submissionId, hard.length ? 'contract_invalid' : 'submitted', this.now(), input.attemptId)
-    if (hard.length) {
-      if (task.status === 'in_progress') {
-        const actor = { kind: 'agent' as const, actorId: input.sessionId, sessionId: input.sessionId, agentId: input.sessionId }
-        this.provider.block(task.id, task.version, `输出合同未满足：${hard.join('；')}`, actor)
-      }
-      this.enqueue(String(meta['long_term_id']), 'task.contract_invalid', { taskId: input.taskId, submissionId, violations: hard }, `contract:${input.attemptId}`)
-      this.note('task.contract_invalid', { taskId: input.taskId, submissionId, violations: hard })
-      return { submissionId, recovered: false, rejected: true }
+    const workspace = String(goal['workspace'])
+    const attemptDir = this.attemptDir(workspace, input.attemptId)
+    const checked = this.contractViolations(workspace, attemptDir, contract, input.body)
+    if (checked.length) {
+      this.note('task.submit_rejected', { taskId: input.taskId, attemptId: input.attemptId, violations: checked })
+      return { submissionId: '', recovered: false, rejected: true, accepted: false, violations: checked }
     }
+    const submissionId = randomUUID()
+    const evidence = this.evidenceMap(workspace, attemptDir, contract, input.body)
+    this.db.prepare(`INSERT INTO lt_submissions(id, task_id, attempt_id, contract_version, execution_epoch, body_json, created_at, contract_ok, evidence_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`).run(
+      submissionId, input.taskId, input.attemptId, Number(meta['contract_version']), Number(goal['execution_epoch']), JSON.stringify(input.body), this.now(), JSON.stringify(evidence),
+    )
+    this.db.prepare('UPDATE lt_attempts SET submission_id = ?, status = ?, ended_at = ? WHERE id = ?').run(submissionId, 'submitted', this.now(), input.attemptId)
     if (task.status === 'in_progress') {
       const actor = { kind: 'agent' as const, actorId: input.sessionId, sessionId: input.sessionId, agentId: input.sessionId }
       const summary = typeof input.body === 'object' && input.body && 'summary' in input.body ? String((input.body as { summary: unknown }).summary) : 'submission'
       this.provider.submitReview(task.id, task.version, 'artifacts', summary || 'submission', actor)
     }
     this.note('task.submitted', { taskId: input.taskId, submissionId, attemptId: input.attemptId })
-    return { submissionId, recovered: false }
+    return { submissionId, recovered: false, accepted: true, violations: [] }
   }
 
-  markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string): void {
+  markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交'): 'recover' | 'blocked' {
     const attempt = this.attempt(attemptId)
     if (String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '会话不匹配')
-    this.db.prepare('UPDATE lt_attempts SET status = \'exit_without_submission\', ended_at = ? WHERE id = ?').run(this.now(), attemptId)
+    if (this.db.prepare('SELECT id FROM lt_submissions WHERE attempt_id = ?').get(attemptId)) return 'blocked'
+    const used = Number(attempt['recovery_count'] ?? 0)
+    if (used < 2 && this.provider.getTask(taskId).status === 'in_progress') {
+      this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', recovery_count = ?, ended_at = NULL WHERE id = ?`).run(used + 1, attemptId)
+      this.note('task.recover', { taskId, attemptId, reason, recovery: used + 1 })
+      return 'recover'
+    }
+    this.db.prepare(`UPDATE lt_attempts SET status = 'exit_without_submission', ended_at = ? WHERE id = ?`).run(this.now(), attemptId)
     const task = this.provider.getTask(taskId)
     if (task.status === 'in_progress') {
       const actor = { kind: 'agent' as const, actorId: sessionId, sessionId, agentId: sessionId }
-      this.provider.block(task.id, task.version, '进程结束但没有正式提交', actor)
+      this.provider.block(task.id, task.version, reason, actor)
     }
     const meta = this.meta(taskId)
-    this.enqueue(String(meta['long_term_id']), 'task.failed', { taskId, reason: 'exit_without_submission' }, `fail:${attemptId}`)
-    this.note('task.exit_without_submission', { taskId, attemptId })
+    this.enqueue(String(meta['long_term_id']), 'task.failed', { taskId, reason }, `fail:${attemptId}`)
+    this.note('task.exit_without_submission', { taskId, attemptId, reason })
+    return 'blocked'
+  }
+
+  reopenAttempt(taskId: string): { attemptId: string, sessionId: string, dir: string, chatId?: string } {
+    const row = this.db.prepare(`SELECT * FROM lt_attempts WHERE task_id = ? AND role = 'executor' AND status = 'needs_recovery' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
+    if (!row) throw new LoopError('STATE', '没有可以恢复的执行')
+    this.db.prepare(`UPDATE lt_attempts SET status = 'running' WHERE id = ?`).run(String(row['id']))
+    const chat = row['cursor_chat_id'] ? String(row['cursor_chat_id']) : undefined
+    return { attemptId: String(row['id']), sessionId: String(row['session_id']), dir: this.attemptDir(String(this.goal(String(this.meta(taskId)['long_term_id']))['workspace']), String(row['id'])), chatId: chat }
+  }
+
+  canRetryReview(taskId: string): boolean {
+    if (this.provider.getTask(taskId).status !== 'in_review') return false
+    const pending = this.db.prepare(`SELECT s.id FROM lt_submissions s
+      LEFT JOIN lt_reviews r ON r.submission_id = s.id
+      WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(taskId) as Row | undefined
+    if (!pending) return false
+    return this.reviewerFailures(taskId, String(pending['id'])) < 2
+  }
+
+  needsRecovery(taskId: string): boolean {
+    const row = this.db.prepare(`SELECT status FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
+    return row?.['status'] === 'needs_recovery'
+  }
+
+  reviewerFailures(taskId: string, submissionId: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM lt_attempts WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? AND status = 'failed'`).get(taskId, submissionId) as Row
+    return Number(row['n'])
+  }
+
+  blockUnreviewed(taskId: string, reason: string): void {
+    const task = this.provider.getTask(taskId)
+    if (task.status !== 'in_review') return
+    const meta = this.meta(taskId)
+    const goalId = String(meta['long_term_id'])
+    this.provider.cancel(task.id, task.version, this.owner(goalId))
+    this.db.prepare(`UPDATE lt_attempts SET status = 'canceled', ended_at = ? WHERE task_id = ? AND ended_at IS NULL`).run(this.now(), taskId)
+    this.enqueue(goalId, 'reviewer.failed', { taskId, reason }, `review-give-up:${taskId}`)
+    this.note('reviewer.gave_up', { taskId, reason })
   }
 
   beginReview(taskId: string, submissionId: string): { attemptId: string, sessionId: string } {
@@ -854,9 +903,11 @@ export class LongTermStore {
     const defects = [...input.defects]
     const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
     const hostChecks = artifactChecks(String(goal['workspace']), executor.outputContract)
+    const drifted = this.evidenceDrift(submission, String(goal['workspace']))
     const verification = [...hostChecks, ...(input.verification ?? [])]
     const failedCheck = verification.some(item => item != null && typeof item === 'object' && (item as { ok?: boolean }).ok === false)
-    if (verdict === 'PASS' && (Number(submission['contract_ok']) !== 1 || failedCheck)) {
+    if (drifted.length) defects.push(...drifted)
+    if (verdict === 'PASS' && (Number(submission['contract_ok']) !== 1 || failedCheck || drifted.length > 0)) {
       verdict = 'REVISE'
       defects.push('合同或确定性核对失败，宿主拒绝 PASS')
     }
@@ -887,7 +938,7 @@ export class LongTermStore {
         status = this.provider.cancel(fresh.id, fresh.version, this.owner(String(meta['long_term_id']))).status
         this.enqueue(String(meta['long_term_id']), 'task.failed', { taskId: input.taskId, reason: 'attempt budget exhausted after REVISE' }, `budget:${input.taskId}`)
       } else {
-        status = this.provider.returnForRework(fresh.id, fresh.version, 'todo', input.defects.join('\n') || '需要修订', actor).status
+        status = this.provider.returnForRework(fresh.id, fresh.version, 'todo', defects.join('\n') || '需要修订', actor).status
       }
     } else {
       status = this.provider.cancel(fresh.id, fresh.version, actor).status
@@ -1231,13 +1282,49 @@ export class LongTermStore {
     }
     for (const name of contract.requiredArtifacts ?? []) {
       if (name === 'submission.json') continue
-      const claimed = typeof record[name] === 'string' ? String(record[name]) : ''
-      const candidate = claimed
-        ? (claimed.startsWith('/') ? claimed : join(workspace, claimed))
-        : (existsSync(join(attemptDir, name)) ? join(attemptDir, name) : join(workspace, name))
-      if (!candidate.startsWith(workspace) || candidate.includes('..') || !existsSync(candidate)) violations.push(`产物不存在或不在工作区 ${name}`)
+      const located = this.locateArtifact(workspace, attemptDir, name, record)
+      if (!located.ok) violations.push(located.detail)
     }
     return violations
+  }
+
+  private evidenceMap(workspace: string, attemptDir: string, contract: RoleSpec['outputContract'], body: unknown): Record<string, string> {
+    const record = body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {}
+    const evidence: Record<string, string> = {}
+    for (const name of contract.requiredArtifacts ?? []) {
+      if (name === 'submission.json') continue
+      const located = this.locateArtifact(workspace, attemptDir, name, record)
+      if (located.ok && located.path) evidence[name] = evidenceStamp(located.path)
+    }
+    return evidence
+  }
+
+  private evidenceDrift(submission: Row, workspace: string): string[] {
+    if (!submission['evidence_json']) return []
+    const stored = JSON.parse(String(submission['evidence_json'])) as Record<string, string>
+    const attemptDir = this.attemptDir(workspace, String(submission['attempt_id']))
+    const body = JSON.parse(String(submission['body_json'])) as Record<string, unknown>
+    const drifted: string[] = []
+    for (const [name, stamp] of Object.entries(stored)) {
+      const located = this.locateArtifact(workspace, attemptDir, name, body)
+      if (!located.ok || !located.path || evidenceStamp(located.path) !== stamp) drifted.push(`产物已变化 ${name}`)
+    }
+    return drifted
+  }
+
+  private locateArtifact(workspace: string, attemptDir: string, name: string, record: Record<string, unknown>): { ok: boolean, detail: string, path?: string } {
+    if (name.includes('\0') || name.split('/').includes('..') || name.startsWith('/')) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
+    const claimed = typeof record[name] === 'string' ? String(record[name]) : ''
+    if (claimed.includes('\0') || claimed.split('/').includes('..')) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
+    const root = existsSync(workspace) ? realpathSync(workspace) : workspace
+    const candidate = claimed
+      ? (claimed.startsWith('/') ? claimed : join(root, claimed))
+      : (existsSync(join(attemptDir, name)) ? join(attemptDir, name) : join(root, name))
+    if (!existsSync(candidate)) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
+    let resolved = candidate
+    try { resolved = realpathSync(candidate) } catch { return { ok: false, detail: `产物不存在或不在工作区 ${name}` } }
+    if (resolved !== root && !resolved.startsWith(`${root}/`)) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
+    return { ok: true, detail: name, path: resolved }
   }
 
   private requireOwner(id: string, sessionId: string): void {
@@ -1306,7 +1393,19 @@ function artifactChecks(workspace: string, contract: RoleSpec['outputContract'])
       checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
       continue
     }
+    const info = statSync(resolved)
+    if (info.isDirectory()) {
+      checks.push({ op: 'read', ok: true, detail: `${name}:目录` })
+      continue
+    }
     checks.push({ op: 'read', ok: true, detail: `${name}:${readFileSync(resolved, 'utf8').slice(0, 500)}` })
   }
   return checks
+}
+
+function evidenceStamp(path: string): string {
+  const info = statSync(path)
+  if (info.isDirectory()) return `dir:${info.mtimeMs}`
+  const bytes = readFileSync(path).subarray(0, 1024 * 1024)
+  return createHash('sha256').update(bytes).update(String(info.size)).digest('hex')
 }

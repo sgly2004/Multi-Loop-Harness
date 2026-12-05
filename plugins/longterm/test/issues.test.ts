@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -284,13 +284,13 @@ test('缺少字段时验收入口不能 PASS', () => {
   })
   const claimed = store.claimExecutor(created.id, task.taskId)
   const submitted = store.submit({ taskId: task.taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body: { summary: '空', fields: {} } })
-  const reviewer = store.beginReview(task.taskId, submitted.submissionId)
-  const result = store.review({
-    taskId: task.taskId, submissionId: submitted.submissionId,
-    reviewerSessionId: reviewer.sessionId, verdict: 'PASS', defects: [], evidence: ['submission'],
-  })
-  assert.equal(result.status, 'todo')
-  assert.match(JSON.stringify(store.db.prepare('SELECT defects_json FROM lt_reviews WHERE task_id = ?').get(task.taskId)), /宿主拒绝 PASS/)
+  assert.equal(submitted.rejected, true)
+  assert.deepEqual(submitted.violations, ['缺少字段 result'])
+  assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM lt_submissions WHERE task_id = ?').get(task.taskId) as { n: number }).n, 0)
+  assert.equal((store.db.prepare('SELECT status FROM lt_attempts WHERE id = ?').get(claimed.attemptId) as { status: string }).status, 'running')
+  const fixed = store.submit({ taskId: task.taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body: { summary: '补上', fields: { result: '补上' } } })
+  assert.equal(fixed.accepted, true)
+  assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM lt_submissions WHERE task_id = ?').get(task.taskId) as { n: number }).n, 1)
   store.close()
 })
 
@@ -378,11 +378,12 @@ test('模型启动前抛错不会留下 running 尝试', async () => {
   })
   engine.launch(created.id, { async complete() { throw new Error('boom') } })
   await engine.whenIdle(created.id)
-  const attempt = store.db.prepare('SELECT status FROM lt_attempts WHERE task_id = ?').get(task.taskId) as { status: string }
-  assert.equal(attempt.status, 'exit_without_submission')
+  const attempts = store.db.prepare('SELECT status FROM lt_attempts WHERE task_id = ?').all(task.taskId) as { status: string }[]
+  assert.equal(attempts.length, 1)
+  assert.equal(attempts[0]?.status, 'exit_without_submission')
   assert.equal(store.provider.getTask(task.taskId).status, 'blocked')
   assert.equal((store.view(created.id) as { reserved: number }).reserved, 0)
-  assert.equal((store.view(created.id) as { modelCalls: number }).modelCalls, 1)
+  assert.equal((store.view(created.id) as { modelCalls: number }).modelCalls, 3)
   store.close()
 })
 
@@ -409,15 +410,10 @@ test('验收者异常退出后，同一份提交可以再次验收', async () =>
   }
   engine.launch(created.id, model)
   await engine.whenIdle(created.id)
-  assert.equal(store.provider.getTask(task.taskId).status, 'in_review')
-  const running = store.db.prepare(`SELECT COUNT(*) AS n FROM lt_attempts WHERE task_id = ? AND role = 'reviewer' AND status = 'running'`).get(task.taskId) as { n: number }
-  assert.equal(running.n, 0)
-  const submissions = store.db.prepare('SELECT COUNT(*) AS n FROM lt_submissions WHERE task_id = ?').get(task.taskId) as { n: number }
-  assert.equal(submissions.n, 1)
-  engine.launch(created.id, model)
-  await engine.whenIdle(created.id)
+  assert.equal(reviews, 2)
   assert.equal(store.provider.getTask(task.taskId).status, 'done')
   assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM lt_submissions WHERE task_id = ?').get(task.taskId) as { n: number }).n, 1)
+  assert.equal((store.db.prepare(`SELECT COUNT(*) AS n FROM lt_attempts WHERE task_id = ? AND role = 'executor'`).get(task.taskId) as { n: number }).n, 1)
   store.close()
 })
 
@@ -440,6 +436,142 @@ test('未到期的等待不会被向后推迟，相同地图不产生新修订',
   const before = events()
   store.updateMap(created.id, { decisions: [{ taskId: 'task-1', title: '决定', answer: '保持' }] }, 'session-owner')
   assert.equal(events(), before)
+  store.close()
+})
+
+test('取消后的迟到提交不能写入', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-cancel-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const created = store.createGoal({ actorId: 'user:ada', title: '取消', goal: '取消', workspace: join(root, 'ws'), mandate: mandate() })
+  const owner = store.owner(created.id)
+  const task = store.createTask(created.id, owner.sessionId, {
+    title: '取消', kind: 'execution', objective: '取消', rationale: '取消',
+    executor: role('取消'), reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  const claimed = store.claimExecutor(created.id, task.taskId)
+  store.cancelTask(created.id, owner.sessionId, task.taskId, '停')
+  assert.throws(() => store.submit({
+    taskId: task.taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId,
+    body: { summary: '迟到', fields: { result: '迟到' } },
+  }), (error: LoopError) => error.code === 'STATE')
+  assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM lt_submissions WHERE task_id = ?').get(task.taskId) as { n: number }).n, 0)
+  store.close()
+})
+
+test('验收恢复不会占用另一个任务的预算预留', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-hold-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const created = store.createGoal({ actorId: 'user:ada', title: '预算', goal: '预算', workspace: join(root, 'ws'), mandate: mandate({ maxModelCalls: 2 }) })
+  assert.equal(store.reserve(created.id, 2), true)
+  assert.equal(store.reserve(created.id, 1), false)
+  store.release(created.id, 2)
+  assert.equal(store.reserve(created.id, 1), true)
+  store.close()
+})
+
+test('提交后产物被改写就不能 PASS', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-drift-'))
+  const workspace = join(root, 'ws')
+  mkdirSync(workspace)
+  writeFileSync(join(workspace, 'note.txt'), '原件')
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const created = store.createGoal({ actorId: 'user:ada', title: '改写', goal: '改写', workspace, mandate: mandate() })
+  const owner = store.owner(created.id)
+  const executor = role('交')
+  executor.outputContract = { requiredFields: ['result'], requiredArtifacts: ['submission.json', 'note.txt'] }
+  const task = store.createTask(created.id, owner.sessionId, {
+    title: '改写', kind: 'execution', objective: '交', rationale: '交',
+    executor, reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  const claimed = store.claimExecutor(created.id, task.taskId)
+  const submitted = store.submit({
+    taskId: task.taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId,
+    body: { summary: '交', fields: { result: '交' } },
+  })
+  writeFileSync(join(workspace, 'note.txt'), '被换掉')
+  const reviewer = store.beginReview(task.taskId, submitted.submissionId)
+  const result = store.review({
+    taskId: task.taskId, submissionId: submitted.submissionId,
+    reviewerSessionId: reviewer.sessionId, verdict: 'PASS', defects: [], evidence: ['note'],
+  })
+  assert.equal(result.status, 'todo')
+  assert.match(String((store.db.prepare('SELECT defects_json FROM lt_reviews WHERE task_id = ?').get(task.taskId) as { defects_json: string }).defects_json), /产物已变化/)
+  store.close()
+})
+
+test('符号链接不能把工作区外的路径送进合同', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-link-'))
+  const workspace = join(root, 'ws')
+  mkdirSync(workspace)
+  symlinkSync('/tmp', join(workspace, 'outside'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const created = store.createGoal({ actorId: 'user:ada', title: '链接', goal: '链接', workspace, mandate: mandate() })
+  const owner = store.owner(created.id)
+  const executor = role('交')
+  executor.outputContract = { requiredFields: ['result'], requiredArtifacts: ['submission.json', 'outside'] }
+  const task = store.createTask(created.id, owner.sessionId, {
+    title: '链接', kind: 'execution', objective: '交', rationale: '交',
+    executor, reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  const claimed = store.claimExecutor(created.id, task.taskId)
+  const submitted = store.submit({
+    taskId: task.taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId,
+    body: { summary: '交', fields: { result: '交' } },
+  })
+  assert.equal(submitted.rejected, true)
+  assert.match(submitted.violations.join(' '), /不在工作区/)
+  store.close()
+})
+
+test('语义修订次数用完后停在原任务', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-revise-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const created = store.createGoal({ actorId: 'user:ada', title: '修订', goal: '修订', workspace: join(root, 'ws'), mandate: mandate() })
+  const owner = store.owner(created.id)
+  const task = store.createTask(created.id, owner.sessionId, {
+    title: '修订', kind: 'execution', objective: '修订', rationale: '修订', attemptBudget: 1,
+    executor: role('修订'), reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  const claimed = store.claimExecutor(created.id, task.taskId)
+  const submitted = store.submit({
+    taskId: task.taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId,
+    body: { summary: '修订', fields: { result: '修订' } },
+  })
+  const reviewer = store.beginReview(task.taskId, submitted.submissionId)
+  const result = store.review({
+    taskId: task.taskId, submissionId: submitted.submissionId,
+    reviewerSessionId: reviewer.sessionId, verdict: 'REVISE', defects: ['补证据'], evidence: ['submission'],
+  })
+  assert.equal(result.status, 'canceled')
+  assert.throws(() => store.claimExecutor(created.id, task.taskId), (error: LoopError) => error.code === 'STATE' || error.code === 'BUDGET')
+  store.close()
+})
+
+test('正常返工恢复原来的执行者', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-rework-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: '返工', goal: '返工', workspace: join(root, 'ws'), mandate: mandate() })
+  const owner = store.owner(created.id)
+  const task = store.createTask(created.id, owner.sessionId, {
+    title: '返工', kind: 'execution', objective: '返工', rationale: '返工',
+    executor: role('返工'), reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  let reviews = 0
+  engine.launch(created.id, {
+    async complete(turn: { role: string }) {
+      if (turn.role === 'reviewer') {
+        reviews += 1
+        const verdict = reviews === 1 ? 'REVISE' : 'PASS'
+        return { text: JSON.stringify({ verdict, defects: reviews === 1 ? ['补'] : [], evidence: ['ok'] }), sessionId: `reviewer-${reviews}` }
+      }
+      return { text: '返工', sessionId: 'executor-same', files: { 'submission.json': JSON.stringify({ summary: '返工', fields: { result: '返工' } }) } }
+    },
+  })
+  await engine.whenIdle(created.id)
+  assert.equal(store.provider.getTask(task.taskId).status, 'done')
+  assert.equal((store.db.prepare(`SELECT COUNT(*) AS n FROM lt_attempts WHERE task_id = ? AND role = 'executor'`).get(task.taskId) as { n: number }).n, 2)
+  assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM tasks').get() as { n: number }).n, 1)
   store.close()
 })
 

@@ -186,7 +186,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     fetch: async request => {
       try {
         const body = await request.json() as { title?: string, goal?: string, workspace?: string, actorId?: string }
-        const model = app.config.model || 'composer-2.5'
+        const model = app.config.model || 'step-5'
         const mandate: Mandate = {
           scope: '用户启动时授权的工作区',
           allowedTools: ['read', 'shell'],
@@ -239,7 +239,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
         priority?: string,
       }
       try {
-        const model = app.config.model || 'composer-2.5'
+        const model = app.config.model || 'step-5'
         let goalId = body.longTermId || ''
         if (!goalId) {
           const created = app.store.createGoal({
@@ -336,7 +336,7 @@ export function schedulePrompt(id: string, reason: string): string {
 }
 
 export function ownerBrief(id: string): string {
-  return `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。longterm_dispatch 派出任务后立即返回，不要等任务结束。任务进入终态后，宿主会另起一条消息把结果送回这个会话。收到结果后先调用 longterm_state，再决定是否改路线或继续派发。不要取消仍有子会话、正在健康执行的任务。没有子会话且尝试已失败、或任务是 blocked 时，取消它并按当前认识新建。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。inputRefs 可以是文件或目录。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。longterm_wait 只登记一次未来的原生日程，然后结束本回合；不要调用 wait_agent，也不要重复改同一条等待。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。`
+  return `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。longterm_dispatch 派出任务后立即返回，不要等任务结束。任务进入终态后，宿主会另起一条消息把结果送回这个会话。收到结果后先调用 longterm_state，再决定是否改路线或继续派发。不要取消仍有子会话、正在健康执行的任务。提交失败、验收中断和执行退出由任务循环在同一个任务里恢复；blocked 只表示这个任务自己已经无法继续，吸收原因后再决定路线，不要为了重试去取消并新建。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。inputRefs 可以是文件或目录。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。longterm_wait 只登记一次未来的原生日程，然后结束本回合；不要调用 wait_agent，也不要重复改同一条等待。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。`
 }
 
 export function resultPrompt(id: string, taskId: string, status: string): string {
@@ -556,7 +556,7 @@ class DshRoleModel implements RoleModel {
       cwd: turn.cwd,
       signal,
       delivery: 'caller',
-      agentOptions: { model: turn.modelRoute },
+      agentOptions: turn.modelRoute === 'step-5' ? { provider: 'step', model: turn.modelRoute } : { model: turn.modelRoute },
     })
     if (turn.attemptId) app.store.rememberChat(turn.attemptId, activation.childId)
     trackChild(goalId, activation.childId)
@@ -586,14 +586,14 @@ function trackChild(goalId: string, sessionId: string): void {
 
 function restrictRole(agent: DshAgent, role: string): void {
   const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { deny: string[] }) => void } } }).ctx?.tools
-  if (!tools?.restrict) return
+  if (!tools?.restrict) throw new Error(`角色 ${role} 不能收紧工具权限，已停止`)
   const ownerOnly = ['longterm_create_task', 'longterm_dispatch', 'longterm_finish', 'longterm_map', 'longterm_wait', 'longterm_cancel_task', 'longterm_replace_dependency', 'longterm_evaluate', 'longterm_milestone', 'longterm_run', 'longterm_stop']
   const deny = role === 'reviewer'
     ? ['bash', 'shell', 'write', 'edit', 'delete', 'longterm_submit', ...ownerOnly]
     : ['longterm_review', ...ownerOnly]
   try { tools.restrict({ deny }) } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    console.error(`longterm tool restrict failed: ${message}`)
+    throw new Error(`角色 ${role} 不能收紧工具权限，已停止：${message}`)
   }
 }
 
@@ -632,7 +632,7 @@ function roleCommitted(turn: RoleTurn): boolean {
     return Boolean(row && row.status !== 'in_review')
   }
   const row = app.store.db.prepare(`SELECT t.status AS status FROM lt_submissions s JOIN tasks t ON t.id = s.task_id WHERE s.attempt_id = ?`).get(turn.attemptId) as { status?: string } | undefined
-  return row?.status === 'in_review' || row?.status === 'blocked'
+  return row?.status === 'in_review'
 }
 
 function releaseAfterCommit(turn: RoleTurn, sessionId: string): () => void {

@@ -66,7 +66,7 @@ export class LongTermEngine {
     const started: string[] = []
     for (const task of this.store.tasks(goalId)) {
       if (live?.has(task.id)) continue
-      if (task.status === 'in_review' || this.store.ready(goalId).some(item => item.id === task.id)) {
+      if (task.status === 'in_review' || this.store.needsRecovery(task.id) || this.store.ready(goalId).some(item => item.id === task.id)) {
         wave.add(task.id)
         started.push(task.id)
       }
@@ -269,8 +269,16 @@ export class LongTermEngine {
   private async drain(goalId: string, model: RoleModel): Promise<void> {
     for (const task of this.store.tasks(goalId)) {
       if (task.status !== 'in_review') continue
-      const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
-      if (pending?.id) await this.reviewOnce(goalId, task.id, pending.id, model, true)
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
+        if (!pending?.id) break
+        if (this.store.reviewerFailures(task.id, pending.id) >= 2) {
+          this.store.blockUnreviewed(task.id, '验收连续失败，任务循环停止恢复')
+          break
+        }
+        if (!this.store.reserve(goalId, 1)) break
+        await this.reviewOnce(goalId, task.id, pending.id, model, true)
+      }
     }
     const started = new Set<string>()
     const wave = new Set(this.store.ready(goalId).map(task => task.id))
@@ -279,14 +287,24 @@ export class LongTermEngine {
       const mandate = this.store.mandate(goalId)
       const room = mandate.concurrency - inflight.size
       if (room <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
-      const ready = this.store.ready(goalId).filter(task => wave.has(task.id) && !started.has(task.id)).slice(0, room)
+      for (const task of this.store.tasks(goalId)) {
+        if ((task.status === 'in_progress' && this.store.needsRecovery(task.id)) || this.store.canRetryReview(task.id)) wave.add(task.id)
+      }
+      const ready = this.store.tasks(goalId).filter(task => wave.has(task.id) && !started.has(task.id) && (this.store.ready(goalId).some(item => item.id === task.id) || this.store.needsRecovery(task.id) || this.store.canRetryReview(task.id))).slice(0, room)
       for (const task of ready) {
-        if (!this.store.reserve(goalId, 2)) {
+        const reviewing = this.store.canRetryReview(task.id)
+        if (!this.store.reserve(goalId, reviewing ? 1 : 2)) {
           this.store.note('budget.held', { goalId, taskId: task.id })
           return
         }
         started.add(task.id)
-        const job = this.executeOnce(goalId, task.id, model).finally(() => { inflight.delete(job) })
+        const taskId = task.id
+        const job = (reviewing
+          ? this.reviewPending(goalId, taskId, model)
+          : this.executeOnce(goalId, taskId, model)).finally(() => {
+          inflight.delete(job)
+          if (this.store.needsRecovery(taskId) || this.store.canRetryReview(taskId)) started.delete(taskId)
+        })
         inflight.add(job)
       }
     }
@@ -298,24 +316,37 @@ export class LongTermEngine {
     }
   }
 
+  private async reviewPending(goalId: string, taskId: string, model: RoleModel): Promise<void> {
+    const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(taskId) as { id?: string } | undefined
+    if (!pending?.id) return
+    if (this.store.reviewerFailures(taskId, pending.id) >= 2) {
+      this.store.blockUnreviewed(taskId, '验收连续失败，任务循环停止恢复')
+      return
+    }
+    await this.reviewOnce(goalId, taskId, pending.id, model, true)
+  }
+
   private async executeOnce(goalId: string, taskId: string, model: RoleModel): Promise<void> {
     const meta = this.store.meta(taskId)
     const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
     const workspace = String(this.store.goal(goalId)['workspace'])
-    try {
-      skillBlock(executor.skills)
-      assertInputRefs(executor.inputRefs ?? [])
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      this.store.failBeforeClaim(goalId, taskId, message)
-      this.store.release(goalId, 2)
-      return
+    const recovering = this.store.needsRecovery(taskId)
+    if (!recovering) {
+      try {
+        skillBlock(executor.skills)
+        assertInputRefs(executor.inputRefs ?? [])
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        this.store.failBeforeClaim(goalId, taskId, message)
+        this.store.release(goalId, 2)
+        return
+      }
     }
-    const claimed = this.store.claimExecutor(goalId, taskId)
+    const claimed = recovering ? this.store.reopenAttempt(taskId) : { ...this.store.claimExecutor(goalId, taskId), chatId: undefined as string | undefined }
     const mandate = this.store.mandate(goalId)
     const attemptNo = Number((this.store.db.prepare('SELECT n FROM lt_attempts WHERE id = ?').get(claimed.attemptId) as { n: number }).n)
     const prior = this.store.db.prepare(`SELECT defects_json FROM lt_reviews WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`).get(taskId) as { defects_json?: string } | undefined
-    const resume = attemptNo > 1 ? this.store.previousExecutorChat(taskId) ?? undefined : undefined
+    const resume = recovering ? claimed.chatId : (attemptNo > 1 ? this.store.previousExecutorChat(taskId) ?? undefined : undefined)
     let unused = 2
     let runId: string | undefined
     let prompt = ''
@@ -334,6 +365,10 @@ export class LongTermEngine {
     try {
       take()
       prompt = executorPrompt(this.store, goalId, executor, claimed.dir, workspace, attemptNo, prior?.defects_json, resume)
+      if (recovering) {
+        const last = this.store.db.prepare('SELECT error FROM lt_runs WHERE attempt_id = ? AND error IS NOT NULL ORDER BY rowid DESC LIMIT 1').get(claimed.attemptId) as { error?: string } | undefined
+        if (last?.error) prompt += `\n上一次提交没有被接受：${last.error}。按这些缺陷补齐后再次提交。`
+      }
       runId = this.store.recordRun({
         longTermId: goalId, role: 'executor', taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, modelRoute: executor.modelRoute, state: 'running',
       })
@@ -356,10 +391,7 @@ export class LongTermEngine {
           return
         }
         const message = error instanceof Error ? error.message : String(error)
-        this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
-        this.store.enqueue(goalId, error instanceof LoopError && error.code === 'SKILL' ? 'skill.blocked' : 'task.failed', { taskId, error: message }, `exec:${claimed.attemptId}`)
-        this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
-        closed = true
+        closeAttempt(message)
         return
       }
       if (reply.sessionId) this.store.rememberChat(claimed.attemptId, reply.sessionId)
@@ -383,8 +415,12 @@ export class LongTermEngine {
         return
       }
       const submitted = this.store.submit({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
-      this.store.finishRun(runId, 'finished', undefined, runTrace(reply, prompt))
-      if (submitted.rejected) return
+      this.store.finishRun(runId, 'finished', submitted.rejected ? submitted.violations.join('；') : undefined, runTrace(reply, prompt))
+      if (submitted.rejected) {
+        this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, submitted.violations.join('；'))
+        closed = true
+        return
+      }
       if (this.store.callsLeft(goalId) <= 0) {
         this.finish(goalId, 'exhausted', '预算在验收前用完。提交已保留，任务未自动通过。')
         return
@@ -447,6 +483,16 @@ export class LongTermEngine {
         wave.delete(task.id)
         continue
       }
+      if (this.store.reviewerFailures(task.id, pending.id) >= 2) {
+        this.store.blockUnreviewed(task.id, '验收连续失败，任务循环停止恢复')
+        wave.delete(task.id)
+        this.finishTask(goalId, task.id)
+        continue
+      }
+      if (!this.store.reserve(goalId, 1)) {
+        this.store.note('budget.held', { goalId, taskId: task.id, role: 'reviewer' })
+        return
+      }
       const taskId = task.id
       const submissionId = pending.id
       const job = this.reviewOnce(goalId, taskId, submissionId, model, true).then(() => undefined, error => {
@@ -454,7 +500,27 @@ export class LongTermEngine {
       }).finally(() => {
         live.delete(taskId)
         const next = this.store.provider.getTask(taskId).status
-        if (next === 'in_review') wave.delete(taskId)
+        if (next === 'in_review' && !this.store.canRetryReview(taskId)) wave.delete(taskId)
+        if (next !== 'in_review') wave.delete(taskId)
+        this.finishTask(goalId, taskId)
+        this.pump(goalId, model)
+      })
+      live.set(taskId, job)
+    }
+    for (const task of this.store.tasks(goalId)) {
+      if (room() <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
+      if (!wave.has(task.id) || live.has(task.id) || task.status !== 'in_progress' || !this.store.needsRecovery(task.id)) continue
+      if (!this.store.reserve(goalId, 2)) {
+        this.store.note('budget.held', { goalId, taskId: task.id, role: 'executor' })
+        return
+      }
+      const taskId = task.id
+      const job = this.executeOnce(goalId, taskId, model).then(() => undefined, error => {
+        console.error(`longterm recover failed: ${error instanceof Error ? error.message : String(error)}`)
+      }).finally(() => {
+        live.delete(taskId)
+        const next = this.store.provider.getTask(taskId).status
+        if (next !== 'todo' && next !== 'backlog' && !this.store.needsRecovery(taskId) && !this.store.canRetryReview(taskId)) wave.delete(taskId)
         this.finishTask(goalId, taskId)
         this.pump(goalId, model)
       })
@@ -473,7 +539,7 @@ export class LongTermEngine {
       }).finally(() => {
         live.delete(taskId)
         const next = this.store.provider.getTask(taskId).status
-        if (next !== 'todo' && next !== 'backlog') wave.delete(taskId)
+        if (next !== 'todo' && next !== 'backlog' && !this.store.needsRecovery(taskId) && !this.store.canRetryReview(taskId)) wave.delete(taskId)
         this.finishTask(goalId, taskId)
         this.pump(goalId, model)
       })
@@ -488,6 +554,14 @@ export class LongTermEngine {
   }
 
   private async reviewOnce(goalId: string, taskId: string, submissionId: string, model: RoleModel, charge: boolean): Promise<void> {
+    try {
+      await this.reviewBound(goalId, taskId, submissionId, model, charge)
+    } finally {
+      if (charge) this.store.release(goalId, 1)
+    }
+  }
+
+  private async reviewBound(goalId: string, taskId: string, submissionId: string, model: RoleModel, charge: boolean): Promise<void> {
     const bound = this.store.beginReview(taskId, submissionId)
     const meta = this.store.meta(taskId)
     const reviewer = JSON.parse(String(meta['reviewer_json'])) as RoleSpec
@@ -527,14 +601,12 @@ export class LongTermEngine {
       const message = error instanceof Error ? error.message : String(error)
       this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
       this.store.endAttempt(bound.attemptId, 'failed')
-      this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: message }, `review-fail:${bound.attemptId}`)
       return
     }
     if (await this.continueStoredReview(goalId, taskId, submissionId, model, runId, prompt, reply)) return
     if (reply.source === 'tool') {
       this.store.finishRun(runId, 'failed', '验收没有调用 longterm_review', runTrace(reply, prompt))
       this.store.endAttempt(bound.attemptId, 'failed')
-      this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: '验收没有调用 longterm_review' }, `review-tool:${submissionId}`)
       return
     }
     this.store.finishRun(runId, 'finished', undefined, runTrace(reply, prompt))
@@ -543,12 +615,10 @@ export class LongTermEngine {
       verdict = extractJson(reply.text) as { verdict?: string, score?: number, defects?: string[], evidence?: string[] }
     } catch {
       this.store.endAttempt(bound.attemptId, 'failed')
-      this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: '验收输出不是 JSON' }, `review-parse:${submissionId}`)
       return
     }
     if (verdict.verdict !== 'PASS' && verdict.verdict !== 'REVISE' && verdict.verdict !== 'REJECT') {
       this.store.endAttempt(bound.attemptId, 'failed')
-      this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: '验收结论不是 PASS、REVISE 或 REJECT' }, `review-parse:${submissionId}`)
       return
     }
     let name = verdict.verdict
@@ -710,8 +780,8 @@ function executorPrompt(store: LongTermStore, goalId: string, spec: RoleSpec, di
     resume ? `恢复原执行会话 ${resume}。保留该会话里已经写过的文件，只按缺陷修订，不要整包重跑已完成的实验。` : '这是这个任务的第一次执行。',
     `第 ${attempt} 次提交`,
     defectsJson ? `上一轮验收缺陷：${defectsJson}` : '没有上一轮缺陷',
-    `必须把正式提交写到 ${join(dir, 'submission.json')}，并调用 longterm_submit 提交同一份 JSON。`,
-    'longterm_submit 成功后立即结束这个回合。不要查找验收记录、数据库或仓库源码。验收在这个回合结束之后才开始。',
+    '只调用 longterm_submit 提交正式结果。工具返回 violations 时，按缺陷补齐后在这个会话里再次提交，不要结束这一轮。宿主会写入 files 里的正文。',
+    'longterm_submit 返回 accepted 后立即结束这个回合。不要查找验收记录、数据库或仓库源码。验收在这个回合结束之后才开始。',
     '写工作区文件时使用会话里已有的写文件工具，由 DSH 执行。',
     `JSON 需要 summary 和 fields，字段合同为 ${JSON.stringify(spec.outputContract)}。`,
     '不要写 PASS，不要把自己标成完成。',
@@ -761,6 +831,10 @@ function verifySubmission(workspace: string, contract: unknown): { op: string, o
     }
     if (resolved !== root && !resolved.startsWith(`${root}/`)) {
       checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
+      continue
+    }
+    if (statSync(resolved).isDirectory()) {
+      checks.push({ op: 'read', ok: true, detail: `${name}:目录` })
       continue
     }
     checks.push({ op: 'read', ok: true, detail: `${name}:${readFileSync(resolved, 'utf8').slice(0, 500)}` })
