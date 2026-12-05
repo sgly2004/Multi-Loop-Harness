@@ -21,7 +21,14 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
     description: '读取一个 Long term 目标的地图、frontier、任务合同、尝试和验收。',
     parameters: { id: { type: 'string', required: true } },
     output,
-    execute(args) {
+    execute(args, exec) {
+      const session = (exec as { agent?: { id?: string } }).agent?.id
+      if (!session) return Promise.resolve({ code: 'AUTH', error: '没有会话' })
+      try {
+        app.store.assertOwner(String(args.id), session)
+      } catch (error) {
+        return Promise.resolve({ code: error instanceof LoopError ? error.code : 'ERROR', error: error instanceof Error ? error.message : String(error) })
+      }
       return Promise.resolve(app.store.view(String(args.id)))
     },
   }))

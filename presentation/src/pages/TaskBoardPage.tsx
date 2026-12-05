@@ -8,7 +8,7 @@ import { ContextItem } from "@/shell/ContextNav";
 import type { Issue } from "@collwe/shared";
 import { Clock3, FolderKanban, ListTodo } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 const RECENT_KEY = "mlh-recent-tasks";
 const RECENT_LIMIT = 5;
@@ -56,10 +56,12 @@ function useTasks() {
 
 export function TaskBoardPage() {
   const params = useParams<{ "*"?: string }>();
-  const taskId = params["*"]?.split("/").filter(Boolean)[0] || "";
+  const taskKey = decodeTaskKey(params["*"]);
+  const navigate = useNavigate();
   const { tasks, error } = useTasks();
   const issues = useMemo(() => (tasks ?? []).map(taskToKanbanIssue), [tasks]);
-  const task = tasks?.find(item => item.id === taskId) ?? null;
+  const task = tasks?.find(item => item.id === taskKey || item.identifier === taskKey || item.title === taskKey) ?? null;
+  const taskId = task?.id || taskKey;
   const openIssue = issues.find(item => item.id === taskId) ?? null;
   const [recent, setRecent] = useState<RecentTask[]>(readRecent);
   useEffect(() => {
@@ -71,11 +73,15 @@ export function TaskBoardPage() {
     localStorage.setItem(RECENT_KEY, JSON.stringify(next));
     setRecent(next);
   }, [openIssue]);
+  useEffect(() => {
+    if (!task || task.id === taskKey) return;
+    navigate(`/tasks/${task.id}`, { replace: true });
+  }, [navigate, task, taskKey]);
 
   return (
     <DialogProvider>
       <AppShell sidebar={<TaskSidebar issues={issues} taskId={taskId} recent={recent} />}>
-        {taskId ? <TaskDetail task={task} issue={openIssue} error={error} /> : (
+        {taskId ? <TaskDetail task={task} issue={openIssue} error={error} loaded={tasks !== null} /> : (
           <TaskList issues={issues} tasks={tasks} error={error} />
         )}
       </AppShell>
@@ -132,6 +138,15 @@ function TaskSidebar({ issues, taskId, recent }: { issues: Issue[]; taskId: stri
   );
 }
 
+function decodeTaskKey(value: string | undefined): string {
+  if (!value) return "";
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function TaskList({ issues, tasks, error }: { issues: Issue[]; tasks: LongTermTaskRecord[] | null; error: string }) {
   const navigate = useNavigate();
   useState(() => {
@@ -172,9 +187,9 @@ function TaskList({ issues, tasks, error }: { issues: Issue[]; tasks: LongTermTa
   );
 }
 
-function TaskDetail({ task, issue, error }: { task: LongTermTaskRecord | null; issue: Issue | null; error: string }) {
+function TaskDetail({ task, issue, error, loaded }: { task: LongTermTaskRecord | null; issue: Issue | null; error: string; loaded: boolean }) {
   if (error && !task) return <p className="text-sm text-destructive">{error}</p>;
-  if (!task || !issue) return <p className="text-sm text-muted-foreground">正在读取这条任务。</p>;
+  if (!task || !issue) return <p className="text-sm text-muted-foreground">{loaded ? "找不到这条任务。" : "正在读取这条任务。"}</p>;
   const activity = Array.isArray(task.activity) ? task.activity : [];
   return (
     <div className="issue-detail-container h-full min-h-0 overflow-y-auto" data-testid="issue-detail-main-scroll">
@@ -199,28 +214,63 @@ function TaskDetail({ task, issue, error }: { task: LongTermTaskRecord | null; i
           </div>
         </aside>
         <div className="issue-detail-body min-w-0 space-y-6" data-testid="issue-detail-primary-content">
-          <TextSection title="目标" text={task.objective} empty="这条任务没有目标正文。" />
-          <TextSection title="执行说明" text={roleText(task.executor)} empty="没有执行说明。" />
-          <TextSection title="评审说明" text={roleText(task.reviewer)} empty="没有评审说明。" />
-          <RecordSection title="提交" records={task.submissions} render={submissionText} empty="还没有提交。" />
-          <RecordSection title="评审" records={task.reviews} render={reviewText} empty="还没有评审。" />
-          <TextSection title="评估" text={evaluationText(task.evaluation)} empty="还没有评估。" />
-          <RecordSection title="尝试" records={task.attempts} render={attemptText} empty="还没有尝试。" />
-          <section className="space-y-2">
-            <h3 className="text-sm font-medium text-muted-foreground">活动</h3>
-            {activity.length === 0 ? <p className="text-sm text-muted-foreground">还没有活动记录。</p> : (
-              <ul className="space-y-2">
+          <TextSection title="要解决的问题" text={task.objective} empty="这条任务没有目标正文。" />
+          <TextSection title="为什么做" text={task.rationale ?? ""} empty="还没有写下理由。" />
+          <TextSection title="验收指标" text={(task.metrics ?? []).join("\n")} empty={task.metricsConflict ? "旧任务的两套指标不一致，没有合并。" : "还没有单独的验收指标。"} />
+          <TextSection title="验收方案" text={task.verificationPlan ?? ""} empty="没有单独的验收方案。执行者的上下文不包含这一段。" />
+          <AttemptChain task={task} />
+          <TextSection title="Owner 结论" text={evaluationText(task.evaluation)} empty="执行通过还不等于问题成立。Owner 还没有写下贡献。" />
+          <details className="space-y-2">
+            <summary className="cursor-pointer text-sm text-muted-foreground">活动记录</summary>
+            {activity.length === 0 ? <p className="mt-2 text-sm text-muted-foreground">还没有活动记录。</p> : (
+              <ul className="mt-2 space-y-2">
                 {activity.slice(-12).map((item, index) => (
-                  <li key={index} className="rounded-md border border-border px-3 py-2 text-sm">
+                  <li key={index} className="rounded-md border border-border px-3 py-2 text-sm text-muted-foreground">
                     {activityLine(item)}
                   </li>
                 ))}
               </ul>
             )}
-          </section>
+          </details>
         </div>
       </div>
     </div>
+  );
+}
+
+function AttemptChain({ task }: { task: LongTermTaskRecord }) {
+  const attempts = Array.isArray(task.attempts) ? task.attempts.filter(item => item && typeof item === "object") as Record<string, unknown>[] : [];
+  const submissions = Array.isArray(task.submissions) ? task.submissions.filter(item => item && typeof item === "object") as Record<string, unknown>[] : [];
+  const reviews = Array.isArray(task.reviews) ? task.reviews.filter(item => item && typeof item === "object") as Record<string, unknown>[] : [];
+  const runs = Array.isArray(task.runs) ? task.runs.filter(item => item && typeof item === "object") as Record<string, unknown>[] : [];
+  const rounds = attempts.filter(item => item.role === "executor");
+  return (
+    <section className="space-y-3">
+      <h3 className="text-sm font-medium">尝试</h3>
+      {rounds.length === 0 ? <p className="text-sm text-muted-foreground">还没有执行尝试。</p> : rounds.map(round => {
+        const submission = submissions.find(item => item.attemptId === round.id);
+        const reviewAttempts = attempts.filter(item => item.role === "reviewer" && item.submissionId && submission && item.submissionId === submission.id);
+        const review = reviews.find(item => submission && item.submissionId === submission.id);
+        const recoveries = runs.filter(item => item.attemptId === round.id && item.error);
+        return (
+          <article key={String(round.id)} className="space-y-2 rounded-md border border-border px-3 py-3 text-sm">
+            <p>{attemptText(round)}</p>
+            {Number(round.recoveryCount ?? 0) > 0 ? <p className="text-muted-foreground">技术恢复 {String(round.recoveryCount)} 次，仍是这一轮执行，不是新的语义返工。</p> : null}
+            {recoveries.map(item => (
+              <p key={String(item.id)} className="text-muted-foreground">异常：{String(item.error)} · {String(item.state ?? "")}</p>
+            ))}
+            <p>{submission ? submissionText(submission) : "还没有正式提交。"}</p>
+            {reviewAttempts.map(item => (
+              <p key={String(item.id)} className="text-muted-foreground">
+                {attemptText(item)}
+                {item.status === "failed" ? " · 没有形成验收结论" : ""}
+              </p>
+            ))}
+            <p>{review ? "验收结论 " + reviewText(review) : reviewAttempts.length > 0 ? "验收还没有结论。" : "还没有验收。"}</p>
+          </article>
+        );
+      })}
+    </section>
   );
 }
 
@@ -248,7 +298,7 @@ function TextSection({ title, text, empty }: { title: string; text: string; empt
   );
 }
 
-function RecordSection({ title, records, render, empty }: { title: string; records: unknown; render: (item: Record<string, unknown>) => string; empty: string }) {
+function RecordSection({ title, records, render, empty }: { title: string; records: unknown; render: (item: Record<string, unknown>) => React.ReactNode; empty: string }) {
   const items = Array.isArray(records) ? records.filter(item => item && typeof item === "object") as Record<string, unknown>[] : [];
   return (
     <section className="space-y-2">
@@ -294,8 +344,18 @@ function evaluationText(value: LongTermTaskRecord["evaluation"]): string {
   return [value.outcome, value.contribution, value.issues].filter(Boolean).join("\n\n");
 }
 
-function attemptText(item: Record<string, unknown>): string {
-  return ["第 " + String(item.n ?? "?") + " 次", item.role, item.status, item.modelRoute, item.sessionId].filter(Boolean).join(" · ");
+function attemptText(item: Record<string, unknown>): React.ReactNode {
+  const label = ["第 " + String(item.n ?? "?") + " 次", item.role, item.status, item.modelRoute].filter(Boolean).join(" · ");
+  const chat = typeof item.cursorChatId === "string" ? item.cursorChatId : "";
+  if (!chat) return label + " · 会话还没建立";
+  const role = item.role === "reviewer" ? "评审" : "执行";
+  return (
+    <span>
+      {label}
+      {" · "}
+      <Link className="underline" to={`/cowork/direct/${chat}`}>打开{role}会话</Link>
+    </span>
+  );
 }
 
 function activityLine(item: unknown): string {

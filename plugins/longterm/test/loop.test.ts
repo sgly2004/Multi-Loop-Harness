@@ -170,7 +170,8 @@ test('场景 C：权限、幂等、预算、重启和停止', async () => {
 
   const restarted = new LongTermStore(path, () => clock.t)
   const recoveredState = restarted.recover()
-  assert.ok(recoveredState.orphaned.length >= 1)
+  assert.equal(recoveredState.orphaned.length, 0)
+  assert.equal((restarted.db.prepare(`SELECT COUNT(*) AS n FROM lt_attempts WHERE status = 'running'`).get() as { n: number }).n, 0)
   restarted.close()
 
   const waitPath = temp()

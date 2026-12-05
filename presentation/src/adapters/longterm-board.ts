@@ -34,6 +34,9 @@ export type BoardTask = {
   rationale?: string;
   routeValid?: boolean | null;
   upstream?: { id: string; identifier?: string; title?: string; status?: string }[];
+  sources?: { id: string; reason?: string; blocks?: boolean }[];
+  evaluation?: { outcome?: string; contribution?: string } | null;
+  metrics?: string[] | null;
 };
 
 export type BoardGoalView = {
@@ -104,7 +107,9 @@ function taskNodeType(kind?: string): RoadmapNodeType {
 }
 
 function taskResolution(task: BoardTask): RoadmapNodeResolution {
-  if (task.status === "done") return "resolved";
+  const outcome = task.evaluation?.outcome;
+  if (outcome === "rejected" || outcome === "invalid") return "discarded";
+  if (outcome === "accepted" || outcome === "confirmed") return "resolved";
   if (task.status === "canceled" || task.status === "cancelled") return "discarded";
   return "unresolved";
 }
@@ -213,10 +218,10 @@ export function boardToRoadmap(goal: BoardGoalView): RoadmapSnapshot {
     nodeType: taskNodeType(task.kind),
     resolution: taskResolution(task),
   }));
-  const dependencies: RoadmapDependency[] = [];
+  const hard: RoadmapDependency[] = [];
   for (const task of tasks) {
     for (const upstream of task.upstream ?? []) {
-      dependencies.push({
+      hard.push({
         id: `${upstream.id}->${task.id}`,
         orgId: LOCAL_LONGTERM_ORG_ID,
         longTermId: goal.id,
@@ -226,7 +231,22 @@ export function boardToRoadmap(goal: BoardGoalView): RoadmapSnapshot {
       });
     }
   }
-  const derived = computeDerivedRoadmapNodeStates(graphNodes, dependencies);
+  const derived = computeDerivedRoadmapNodeStates(graphNodes, hard);
+  const dependencies = [...hard];
+  for (const task of tasks) {
+    for (const source of task.sources ?? []) {
+      if (source.blocks) continue;
+      if (hard.some((item) => item.fromNodeId === source.id && item.toNodeId === task.id)) continue;
+      dependencies.push({
+        id: `source:${source.id}->${task.id}`,
+        orgId: LOCAL_LONGTERM_ORG_ID,
+        longTermId: goal.id,
+        fromNodeId: source.id,
+        toNodeId: task.id,
+        createdAt: nowDate(),
+      });
+    }
+  }
   const stages: RoadmapStage[] = [];
   const nodes: RoadmapNode[] = tasks.map((task, index) => {
     const state = derived.get(task.id);
@@ -240,14 +260,14 @@ export function boardToRoadmap(goal: BoardGoalView): RoadmapSnapshot {
       title: task.title ?? task.id,
       nodeType: taskNodeType(task.kind),
       goal: task.objective ?? null,
-      constraints: null,
-      expectedOutput: null,
+      constraints: (task.sources ?? []).filter((item) => !item.blocks).map((item) => item.reason).filter(Boolean).join("\n") || null,
+      expectedOutput: task.metrics?.join("\n") || null,
       priority: null,
       importance: null,
       expectedCompletionAt: null,
       stageId: null,
       resolution: taskResolution(task),
-      resolutionNote: task.rationale ?? null,
+      resolutionNote: task.evaluation?.contribution || task.rationale || (task.status === "done" ? "执行已通过，节点结论还没有 Owner 记录" : null),
       resolvedAt: task.status === "done" ? stamp : null,
       discardReason: null,
       discardedAt: task.status === "canceled" || task.status === "cancelled" ? stamp : null,

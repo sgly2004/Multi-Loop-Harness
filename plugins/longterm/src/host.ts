@@ -114,6 +114,7 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
   mkdirSync(dirname(dataDir), { recursive: true })
   const store = new LongTermStore(dataDir)
   store.activeGoalIds = () => [...jobs.keys()]
+  store.onTasksCanceled = cancelRoleSessions
   store.onEvent = goalId => { for (const listener of loopWatchers) listener({ goalId, kind: 'note' }) }
   store.recover()
   const engine = new LongTermEngine(store, join(dirname(dataDir), 'loop.jsonl'))
@@ -497,6 +498,10 @@ export function startRun(id: string): void {
 }
 
 class DshRoleModel implements RoleModel {
+  abandon(sessionId: string): void {
+    cancelRoleSessions([sessionId])
+  }
+
   async complete(turn: RoleTurn): Promise<RoleReply> {
     const app = current
     if (!app?.services?.sessionController || !app.services.agents) throw new Error('Long term 需要 DSH Session，不能再启动独立 CLI')
@@ -536,7 +541,12 @@ class DshRoleModel implements RoleModel {
       trackChild(goalId, turn.resumeSessionId)
       const beforeAgent = app.services.agents?.get(turn.resumeSessionId)
       const before = beforeAgent ? lastSeq(beforeAgent) : 0
-      await app.services.subagents.sendMessage(parent, turn.resumeSessionId, [{ type: 'text', text: turn.prompt }], { signal })
+      try {
+        await app.services.subagents.sendMessage(parent, turn.resumeSessionId, [{ type: 'text', text: turn.prompt }], { signal })
+      } catch (error) {
+        cancelRoleSessions([turn.resumeSessionId])
+        throw new Error(`原执行会话不可用：${error instanceof Error ? error.message : String(error)}`)
+      }
       const child = await residentChild(turn.resumeSessionId)
       if (!child?.whenIdle) throw new Error('原执行会话不能继续')
       restrictRole(child, turn.role)
@@ -578,6 +588,14 @@ class DshRoleModel implements RoleModel {
   }
 }
 
+export function cancelRoleSessions(chatIds: string[]): void {
+  const app = current
+  for (const sessionId of chatIds) {
+    app?.services?.agents?.get(sessionId)?.cancel?.({ kind: 'parent', reason: 'longterm task canceled' })
+    for (const set of liveChildren.values()) set.delete(sessionId)
+  }
+}
+
 function trackChild(goalId: string, sessionId: string): void {
   const set = liveChildren.get(goalId) ?? new Set<string>()
   set.add(sessionId)
@@ -587,7 +605,7 @@ function trackChild(goalId: string, sessionId: string): void {
 function restrictRole(agent: DshAgent, role: string): void {
   const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { deny: string[] }) => void } } }).ctx?.tools
   if (!tools?.restrict) throw new Error(`角色 ${role} 不能收紧工具权限，已停止`)
-  const ownerOnly = ['longterm_create_task', 'longterm_dispatch', 'longterm_finish', 'longterm_map', 'longterm_wait', 'longterm_cancel_task', 'longterm_replace_dependency', 'longterm_evaluate', 'longterm_milestone', 'longterm_run', 'longterm_stop']
+  const ownerOnly = ['longterm_create_task', 'longterm_dispatch', 'longterm_finish', 'longterm_map', 'longterm_wait', 'longterm_cancel_task', 'longterm_replace_dependency', 'longterm_evaluate', 'longterm_milestone', 'longterm_run', 'longterm_stop', 'longterm_state', 'longterm_get']
   const deny = role === 'reviewer'
     ? ['bash', 'shell', 'write', 'edit', 'delete', 'longterm_submit', ...ownerOnly]
     : ['longterm_review', ...ownerOnly]

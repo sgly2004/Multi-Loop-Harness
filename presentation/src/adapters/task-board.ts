@@ -16,7 +16,13 @@ export type LongTermTaskRecord = {
   attempts?: unknown[];
   submissions?: unknown[];
   reviews?: unknown[];
+  runs?: unknown[];
   activity?: unknown[];
+  metrics?: string[] | null;
+  metricsConflict?: boolean;
+  verificationPlan?: string | null;
+  rationale?: string;
+  sources?: { id: string; reason?: string; blocks?: boolean }[];
   evaluation?: { outcome?: string; contribution?: string; issues?: string } | null;
   executor?: string | TaskRole | null;
   reviewer?: string | TaskRole | null;

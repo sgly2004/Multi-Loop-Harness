@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { SqliteTaskboardProvider } from '../../taskboard/vendor/lib/sqlite/index.js'
@@ -33,6 +33,7 @@ export interface GoalMap {
   fog: string[]
   outOfScope: string[]
   decisions: { taskId: string, title: string, answer: string }[]
+  links?: { fromId: string, toId: string, reason: string, blocks: boolean }[]
 }
 
 type Row = Record<string, unknown>
@@ -209,6 +210,7 @@ export class LongTermStore {
   readonly now: () => number
   readonly trace: { at: number, type: string, detail: unknown }[] = []
   onEvent: ((goalId: string) => void) | undefined
+  onTasksCanceled: ((chatIds: string[]) => void) | undefined
   activeGoalIds: () => readonly string[] = () => []
   private readonly reserved = new Map<string, number>()
   deliverNotice: ((goalId: string, milestoneId: string, body: string) => Promise<{ ok: boolean, channel: string }>) | undefined
@@ -239,6 +241,9 @@ export class LongTermStore {
       'ALTER TABLE lt_task_meta ADD COLUMN accepted_deps_json TEXT',
       'ALTER TABLE lt_attempts ADD COLUMN recovery_count INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE lt_submissions ADD COLUMN evidence_json TEXT',
+      'ALTER TABLE lt_task_meta ADD COLUMN metrics_json TEXT',
+      'ALTER TABLE lt_task_meta ADD COLUMN verification_plan TEXT',
+      'ALTER TABLE lt_task_meta ADD COLUMN metrics_conflict INTEGER NOT NULL DEFAULT 0',
     ]) {
       try { this.db.exec(sql) } catch { /* column already exists */ }
     }
@@ -260,7 +265,7 @@ export class LongTermStore {
       { key, name: input.title },
       { kind: 'human', actorId: input.actorId },
     )
-    const map: GoalMap = { destination: input.goal, notes: '', constraints: [], fog: [], outOfScope: [], decisions: [] }
+    const map: GoalMap = { destination: input.goal, notes: '', constraints: [], fog: [], outOfScope: [], decisions: [], links: [] }
     const owner = `owner:${id}`
     this.db.prepare(`INSERT INTO lt_goals(id, project_id, project_key, title, goal, workspace, created_by, mandate_json, status, owner_session_id, execution_epoch, map_revision, map_json, model_calls, empty_streak, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 1, 1, ?, 0, 0, ?, ?)`).run(
@@ -305,10 +310,11 @@ export class LongTermStore {
       return prev === undefined || prev.title !== item.title || prev.answer !== item.answer
     })
     const sameList = (key: 'constraints' | 'fog' | 'outOfScope') => patch[key] === undefined || JSON.stringify(patch[key]) === JSON.stringify(current[key])
+    const linksSame = patch.links === undefined || JSON.stringify(patch.links) === JSON.stringify(current.links ?? [])
     if (!decisionsChanged
       && (patch.destination === undefined || patch.destination === current.destination)
       && (patch.notes === undefined || patch.notes === current.notes)
-      && sameList('constraints') && sameList('fog') && sameList('outOfScope')) return false
+      && sameList('constraints') && sameList('fog') && sameList('outOfScope') && linksSame) return false
     const decisions = decisionsChanged && patch.decisions ? this.mergeDecisions(id, current.decisions, patch.decisions) : current.decisions
     const next = { ...current, ...patch, decisions }
     const revision = Number(this.goal(id)['map_revision']) + 1
@@ -405,6 +411,10 @@ export class LongTermStore {
     this.reserved.set(id, Math.max(0, held - count))
   }
 
+  held(id: string): number {
+    return this.reserved.get(id) ?? 0
+  }
+
   callsLeft(id: string): number {
     return this.mandate(id).maxModelCalls - Number(this.goal(id)['model_calls'])
   }
@@ -464,10 +474,14 @@ export class LongTermStore {
     const epoch = Number(this.goal(id)['execution_epoch']) + 1
     this.db.prepare('UPDATE lt_goals SET execution_epoch = ?, status = \'cancelled\', wait_json = NULL, updated_at = ? WHERE id = ?').run(epoch, this.now(), id)
     this.releaseLease(id, String(this.goal(id)['owner_session_id']))
+    const chats: string[] = []
     for (const task of this.tasks(id)) {
+      chats.push(...this.taskChats(task.id))
       if (['done', 'canceled'].includes(task.status)) continue
       this.provider.cancel(task.id, task.version, this.owner(id))
+      this.db.prepare(`UPDATE lt_attempts SET status = 'canceled', ended_at = ? WHERE task_id = ? AND ended_at IS NULL`).run(this.now(), task.id)
     }
+    this.onTasksCanceled?.(chats)
     this.note('goal.stopped', { id, epoch })
   }
 
@@ -475,10 +489,14 @@ export class LongTermStore {
     this.assertOwner(id, sessionId)
     const allowed = status === 'completed' || status === 'failed' || status === 'exhausted' ? status : 'exhausted'
     this.setStatus(id, allowed, report)
+    const chats: string[] = []
     for (const task of this.tasks(id)) {
+      chats.push(...this.taskChats(task.id))
       if (task.status === 'done' || task.status === 'canceled') continue
       try { this.provider.cancel(task.id, task.version, this.owner(id)) } catch { /* already terminal */ }
+      this.db.prepare(`UPDATE lt_attempts SET status = 'canceled', ended_at = ? WHERE task_id = ? AND ended_at IS NULL`).run(this.now(), task.id)
     }
+    this.onTasksCanceled?.(chats)
     this.releaseLease(id, sessionId)
     this.note('goal.finished', { id, status: allowed, report })
   }
@@ -488,7 +506,14 @@ export class LongTermStore {
     const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id IN (${ids.map(() => '?').join(',')}) AND role = 'executor' AND status = 'running'`).get(...ids) as Row | undefined
     if (!attempt) throw new LoopError('AUTH', '当前会话不是正在执行的任务')
     const taskId = String(attempt['task_id'])
-    const workspace = String(this.goal(String(this.meta(taskId)['long_term_id']))['workspace'])
+    const meta = this.meta(taskId)
+    const goal = this.goal(String(meta['long_term_id']))
+    const task = this.provider.getTask(taskId)
+    if (task.status === 'canceled' || task.status === 'done') throw new LoopError('STATE', '已结束的任务不能再提交')
+    if (String(attempt['status']) !== 'running') throw new LoopError('STATE', '这一轮执行已经结束，不能再提交')
+    if (Number(goal['execution_epoch']) !== Number(meta['execution_epoch'])) throw new LoopError('EPOCH', '停止后的提交无效')
+    if (String(goal['status']) === 'cancelled') throw new LoopError('STOPPED', '目标已停止')
+    const workspace = String(goal['workspace'])
     if (body && typeof body === 'object' && !Array.isArray(body)) {
       const files = (body as { files?: unknown }).files
       if (files && typeof files === 'object' && !Array.isArray(files)) this.writeSubmittedFiles(workspace, files as Record<string, unknown>)
@@ -506,6 +531,10 @@ export class LongTermStore {
       mkdirSync(dirname(path), { recursive: true })
       const parent = realpathSync(dirname(path))
       if (parent !== root && !parent.startsWith(`${root}/`)) throw new LoopError('CONTRACT', `文件 ${name} 超出工作区`)
+      if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
+        const resolved = realpathSync(path)
+        if (resolved !== root && !resolved.startsWith(`${root}/`)) throw new LoopError('CONTRACT', `文件 ${name} 超出工作区`)
+      }
       writeFileSync(path, content)
     }
   }
@@ -533,6 +562,8 @@ export class LongTermStore {
     rationale: string
     dependsOn?: string[]
     attemptBudget?: number
+    metrics?: string[]
+    verificationPlan?: string
     executor: RoleSpec
     reviewer: RoleSpec
     idempotencyKey?: string
@@ -561,11 +592,16 @@ export class LongTermStore {
       source: { longTermId: id, kind: input.kind },
     }, owner)
     const executorJson = { ...input.executor, resolvedSkills: resolved.filter(item => item.skill).map(item => item.skill as ResolvedSkill) }
-    this.db.prepare(`INSERT INTO lt_task_meta(task_id, long_term_id, kind, method, objective, rationale, executor_json, reviewer_json, attempt_budget, contract_version, execution_epoch, skill_block, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`).run(
+    const executorMetrics = input.executor.acceptanceCriteria ?? []
+    const reviewerMetrics = input.reviewer.acceptanceCriteria ?? []
+    const metrics = input.metrics ?? (JSON.stringify(executorMetrics) === JSON.stringify(reviewerMetrics) ? executorMetrics : undefined)
+    const conflict = input.metrics ? 0 : (executorMetrics.length || reviewerMetrics.length) && JSON.stringify(executorMetrics) !== JSON.stringify(reviewerMetrics) ? 1 : 0
+    this.db.prepare(`INSERT INTO lt_task_meta(task_id, long_term_id, kind, method, objective, rationale, executor_json, reviewer_json, attempt_budget, contract_version, execution_epoch, skill_block, created_at, metrics_json, verification_plan, metrics_conflict)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`).run(
       task.id, id, input.kind, input.method ?? null, input.objective, input.rationale,
       JSON.stringify(executorJson), JSON.stringify(input.reviewer),
       input.attemptBudget ?? 3, Number(goal['execution_epoch']), missing.length ? missing.join(',') : null, this.now(),
+      metrics ? JSON.stringify(metrics) : null, input.verificationPlan ?? null, conflict,
     )
     for (const dep of input.dependsOn ?? []) {
       const dependency = this.provider.getTask(dep)
@@ -594,10 +630,41 @@ export class LongTermStore {
     this.requireOwner(id, sessionId)
     const task = this.provider.getTask(taskId)
     if (task.status === 'canceled') return
+    const chats = this.taskChats(taskId)
     this.provider.cancel(task.id, task.version, this.owner(id))
     this.db.prepare(`UPDATE lt_attempts SET status = 'canceled', ended_at = ? WHERE task_id = ? AND ended_at IS NULL`).run(this.now(), taskId)
     this.provider.comment(this.provider.getTask(taskId).id, this.provider.getTask(taskId).version, reason, this.owner(id))
     this.note('task.canceled', { taskId, reason })
+    this.onTasksCanceled?.(chats)
+  }
+
+  clearChat(attemptId: string): void {
+    this.db.prepare('UPDATE lt_attempts SET cursor_chat_id = NULL WHERE id = ?').run(attemptId)
+  }
+
+  taskChats(taskId: string): string[] {
+    return (this.db.prepare('SELECT cursor_chat_id FROM lt_attempts WHERE task_id = ? AND cursor_chat_id IS NOT NULL').all(taskId) as Row[])
+      .map(row => String(row['cursor_chat_id']))
+  }
+
+  linkRoute(id: string, sessionId: string, fromId: string, toId: string, reason: string, blocks: boolean): void {
+    this.requireOwner(id, sessionId)
+    if (!reason.trim()) throw new LoopError('CONTRACT', '路线关系要写明为什么可以走')
+    const current = this.mapOf(id)
+    const links = [...(current.links ?? [])]
+    const index = links.findIndex(item => item.fromId === fromId && item.toId === toId)
+    const next = { fromId, toId, reason, blocks }
+    if (index >= 0) links[index] = next
+    else links.push(next)
+    this.updateMap(id, { links }, sessionId)
+    if (!blocks) return
+    const existing = this.db.prepare('SELECT 1 FROM lt_deps WHERE task_id = ? AND depends_on = ?').get(toId, fromId)
+    if (existing) return
+    const owner = this.owner(id)
+    const source = this.provider.getTask(fromId)
+    this.provider.addRelation(source.id, source.version, toId, 'blocks', owner)
+    this.db.prepare('INSERT INTO lt_deps(task_id, depends_on, resolution_version) VALUES (?, ?, ?)').run(toId, fromId, this.resolutionOf(fromId))
+    this.note('route.blocked', { fromId, toId, reason })
   }
 
   replaceDependency(id: string, sessionId: string, taskId: string, remove: string[], add: string[], reason: string): void {
@@ -862,6 +929,44 @@ export class LongTermStore {
     this.db.prepare(`UPDATE lt_attempts SET status = 'canceled', ended_at = ? WHERE task_id = ? AND ended_at IS NULL`).run(this.now(), taskId)
     this.enqueue(goalId, 'reviewer.failed', { taskId, reason }, `review-give-up:${taskId}`)
     this.note('reviewer.gave_up', { taskId, reason })
+    this.onTasksCanceled?.(this.taskChats(taskId))
+  }
+
+  repairReviewed(taskId: string): void {
+    const task = this.provider.getTask(taskId)
+    if (task.status !== 'in_review') return
+    const review = this.db.prepare(`SELECT * FROM lt_reviews WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`).get(taskId) as Row | undefined
+    if (!review) return
+    const latest = this.db.prepare('SELECT id FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1').get(taskId) as Row | undefined
+    if (!latest || String(latest['id']) !== String(review['submission_id'])) return
+    const meta = this.meta(taskId)
+    const actor = {
+      kind: 'reviewer' as const,
+      actorId: String(review['reviewer_session_id']),
+      sessionId: String(review['reviewer_session_id']),
+      agentId: String(review['reviewer_session_id']),
+      submissionId: String(review['submission_id']),
+    }
+    const verdict = String(review['verdict'])
+    if (verdict === 'PASS') this.provider.accept(task.id, task.version, actor)
+    else if (verdict === 'REVISE') {
+      const used = this.attemptCount(taskId, 'executor')
+      if (used >= Number(meta['attempt_budget'])) this.provider.cancel(task.id, task.version, this.owner(String(meta['long_term_id'])))
+      else this.provider.returnForRework(task.id, task.version, 'todo', String(review['defects_json']), actor)
+    } else this.provider.cancel(task.id, task.version, actor)
+  }
+
+  checkArtifacts(workspace: string, attemptDir: string, contract: RoleSpec['outputContract'], body: unknown): { op: string, ok: boolean, detail: string }[] {
+    const record = body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {}
+    const checks: { op: string, ok: boolean, detail: string }[] = []
+    for (const name of contract.requiredArtifacts ?? []) {
+      if (name === 'submission.json') continue
+      const located = this.locateArtifact(workspace, attemptDir, name, record)
+      checks.push(located.ok && located.path
+        ? { op: 'read', ok: true, detail: `${name}:${evidenceStamp(located.path)}` }
+        : { op: 'read', ok: false, detail: located.detail })
+    }
+    return checks
   }
 
   beginReview(taskId: string, submissionId: string): { attemptId: string, sessionId: string } {
@@ -902,7 +1007,7 @@ export class LongTermStore {
     let verdict = input.verdict
     const defects = [...input.defects]
     const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
-    const hostChecks = artifactChecks(String(goal['workspace']), executor.outputContract)
+    const hostChecks = this.checkArtifacts(String(goal['workspace']), this.attemptDir(String(goal['workspace']), String(submission['attempt_id'])), executor.outputContract, JSON.parse(String(submission['body_json'])))
     const drifted = this.evidenceDrift(submission, String(goal['workspace']))
     const verification = [...hostChecks, ...(input.verification ?? [])]
     const failedCheck = verification.some(item => item != null && typeof item === 'object' && (item as { ok?: boolean }).ok === false)
@@ -1229,11 +1334,20 @@ export class LongTermStore {
       reviewer: JSON.parse(String(meta['reviewer_json'])),
       blockers,
       upstream,
+      sources: (this.mapOf(String(meta['long_term_id'])).links ?? []).filter(link => link.toId === task.id).map(link => ({
+        id: link.fromId, reason: link.reason, blocks: link.blocks,
+      })),
       blocking: blocking.map(item => item.targetTaskId),
+      metrics: meta['metrics_json'] ? JSON.parse(String(meta['metrics_json'])) as string[] : null,
+      metricsConflict: Number(meta['metrics_conflict'] ?? 0) === 1,
+      verificationPlan: meta['verification_plan'] ? String(meta['verification_plan']) : null,
+      runs: (this.db.prepare('SELECT id, role, attempt_id, state, error, model_route, session_id FROM lt_runs WHERE task_id = ? ORDER BY started_at').all(task.id) as Row[]).map(row => ({
+        id: row['id'], role: row['role'], attemptId: row['attempt_id'], state: row['state'], error: row['error'], model: row['model_route'], sessionId: row['session_id'],
+      })),
       attempts: attempts.map(row => ({
         id: row['id'], n: row['n'], role: row['role'], sessionId: row['session_id'], status: row['status'],
         modelRoute: row['model_route'], skills: JSON.parse(String(row['skills_json'])), submissionId: row['submission_id'],
-        cursorChatId: row['cursor_chat_id'] ?? null,
+        cursorChatId: row['cursor_chat_id'] ?? null, recoveryCount: Number(row['recovery_count'] ?? 0),
       })),
       submissions: submissions.map(row => ({ id: row['id'], attemptId: row['attempt_id'], body: JSON.parse(String(row['body_json'])), epoch: row['execution_epoch'], contractOk: Number(row['contract_ok'] ?? 1) === 1 })),
       reviews: reviews.map(row => ({
@@ -1405,7 +1519,33 @@ function artifactChecks(workspace: string, contract: RoleSpec['outputContract'])
 
 function evidenceStamp(path: string): string {
   const info = statSync(path)
-  if (info.isDirectory()) return `dir:${info.mtimeMs}`
-  const bytes = readFileSync(path).subarray(0, 1024 * 1024)
-  return createHash('sha256').update(bytes).update(String(info.size)).digest('hex')
+  if (info.isDirectory()) return directoryStamp(path)
+  return `file:${fileHash(path)}:${info.size}`
+}
+
+function fileHash(path: string): string {
+  const hash = createHash('sha256')
+  const fd = openSync(path, 'r')
+  try {
+    const buf = Buffer.alloc(1024 * 1024)
+    let read = 0
+    while ((read = readSync(fd, buf, 0, buf.length, null)) > 0) hash.update(buf.subarray(0, read))
+  } finally {
+    closeSync(fd)
+  }
+  return hash.digest('hex')
+}
+
+function directoryStamp(path: string): string {
+  const names = readdirSync(path).sort().slice(0, 200)
+  const hash = createHash('sha256')
+  hash.update(String(names.length))
+  for (const name of names) {
+    const child = join(path, name)
+    const info = lstatSync(child)
+    if (info.isSymbolicLink()) hash.update(`${name}:link`)
+    else if (info.isDirectory()) hash.update(`${name}:dir`)
+    else hash.update(`${name}:${fileHash(child)}:${info.size}`)
+  }
+  return `dir:${hash.digest('hex')}:files=${names.length}`
 }
