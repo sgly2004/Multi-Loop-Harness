@@ -8,6 +8,7 @@ import { HarnessApp } from "@/shell/HarnessApp";
 import { HashRouter } from "react-router-dom";
 import "@/index.css";
 import "@/motion.css";
+import "@/host/native-theme.css";
 
 const queryClient = new QueryClient();
 

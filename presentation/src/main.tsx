@@ -10,6 +10,7 @@ import { SidebarProvider } from "@/context/SidebarContext";
 import { HarnessApp } from "@/shell/HarnessApp";
 import "@/index.css";
 import "@/motion.css";
+import "@/host/native-theme.css";
 
 const queryClient = new QueryClient();
 

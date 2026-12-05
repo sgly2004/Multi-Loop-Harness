@@ -1,0 +1,128 @@
+/* Map DSH alias tokens onto the CollWe theme. ThemePresenter writes the same
+   variables as inline styles, so these declarations use !important. Portals
+   attach to body, which is why the mapping is not limited to the conversation node. */
+html[data-mlh-product] body {
+  --dsw-alias-bg-base: var(--background) !important;
+  --dsw-alias-bg-layer-1: var(--card) !important;
+  --dsw-alias-bg-layer-2: var(--surface-elevated, var(--card)) !important;
+  --dsw-alias-bg-layer-3: var(--popover) !important;
+  --dsw-alias-bg-overlay: var(--popover) !important;
+  --dsw-alias-bg-module-platform: var(--muted) !important;
+  --dsw-alias-bg-skeleton: color-mix(in oklab, var(--foreground) 6%, transparent) !important;
+  --dsw-alias-label-primary: var(--foreground) !important;
+  --dsw-alias-label-primary-dimmed: var(--foreground) !important;
+  --dsw-alias-label-secondary: var(--muted-foreground) !important;
+  --dsw-alias-label-tertiary: var(--muted-foreground) !important;
+  --dsw-alias-label-caption: var(--muted-foreground) !important;
+  --dsw-alias-label-primary-foreground: var(--primary-foreground) !important;
+  --dsw-alias-label-on-color: var(--primary-foreground) !important;
+  --dsw-alias-border-l1: var(--border) !important;
+  --dsw-alias-border-l2: var(--border) !important;
+  --dsw-alias-border-l3: var(--border) !important;
+  --dsw-alias-border-l4: var(--border) !important;
+  --dsw-alias-card-fill: var(--card) !important;
+  --dsw-alias-card-fill-hover: var(--accent) !important;
+  --dsw-alias-interactive-bg-hover: var(--accent) !important;
+  --dsw-alias-interactive-bg-hover-solid: var(--accent) !important;
+  --dsw-alias-interactive-bg-active: var(--accent) !important;
+  --dsw-alias-button-elevated-fill: var(--card) !important;
+  --dsw-alias-button-floating-fill: var(--card) !important;
+  --dsw-alias-button-floating-hover: var(--accent) !important;
+  --dsw-alias-button-primary-fill: var(--primary) !important;
+  --dsw-alias-button-primary-hover: var(--primary) !important;
+  --dsw-alias-button-ghost-active-fill: var(--accent) !important;
+  --dsw-alias-brand-primary: var(--foreground) !important;
+  --dsw-alias-brand-text: var(--foreground) !important;
+  --dsw-alias-state-business-primary: var(--primary) !important;
+  --dsw-alias-link: var(--primary) !important;
+  --dsw-alias-markdown-code-block: var(--muted) !important;
+  --dsw-alias-markdown-code-block-banner: var(--muted) !important;
+  --dsw-alias-markdown-inline-code: var(--muted) !important;
+  --dsw-alias-markdown-citation: var(--muted) !important;
+  --dsw-specific-input-major: var(--card) !important;
+  --dsw-specific-bubble: color-mix(in oklab, var(--primary) 12%, var(--card)) !important;
+  --dsw-specific-bubble-highlight: color-mix(in oklab, var(--primary) 20%, var(--card)) !important;
+  --dsw-specific-menu: var(--popover) !important;
+  --dsw-menu-surface-fill: var(--popover) !important;
+  --dsw-specific-selector: var(--muted) !important;
+  --dsw-specific-sidebar-fill: var(--background) !important;
+  --dsw-alias-scrollbar-bg-l1: var(--border) !important;
+  --dsw-alias-scrollbar-bg-l2: var(--border) !important;
+  --dsh-font-family-text: Inter, "Segoe UI", sans-serif !important;
+  --dsw-radius-md: var(--radius) !important;
+  --dsw-radius-lg: var(--radius) !important;
+  background-color: var(--background);
+  color: var(--foreground);
+  font-family: Inter, "Segoe UI", sans-serif;
+}
+
+[data-mlh-native-conversation],
+[data-mlh-native-rightbar] {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: Inter, "Segoe UI", sans-serif;
+}
+
+[data-mlh-native-conversation] button,
+[data-mlh-native-rightbar] button,
+[data-mlh-native-conversation] textarea,
+[data-mlh-native-rightbar] textarea,
+[data-mlh-native-conversation] input {
+  font-family: inherit;
+}
+
+[data-shell-overlay] > * {
+  pointer-events: auto;
+}
+
+.mlh-timeline-item {
+  position: relative;
+  display: grid;
+  grid-template-columns: 4.75rem minmax(0, 1fr);
+  column-gap: 0.75rem;
+}
+
+.mlh-timeline-item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4.15rem;
+  width: 1px;
+  background: var(--border);
+}
+
+.mlh-timeline-rail {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 0.45rem;
+  padding-top: 0.85rem;
+}
+
+.mlh-timeline-node {
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-top: 0.2rem;
+  border-radius: 999px;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--background);
+}
+
+.mlh-rightbar-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  z-index: 5;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.mlh-rightbar-handle:hover,
+.mlh-rightbar-handle[data-dragging="true"] {
+  background: color-mix(in oklab, var(--primary) 35%, transparent);
+}

@@ -14,9 +14,23 @@ export type LongTermTaskRecord = {
   longTermTitle?: string;
   attemptCount?: number;
   attempts?: unknown[];
+  submissions?: unknown[];
+  reviews?: unknown[];
   activity?: unknown[];
-  executor?: string | { id?: string; name?: string; model?: string; modelRoute?: string; role?: string } | null;
-  reviewer?: string | { id?: string; name?: string; model?: string; modelRoute?: string; role?: string } | null;
+  evaluation?: { outcome?: string; contribution?: string; issues?: string } | null;
+  executor?: string | TaskRole | null;
+  reviewer?: string | TaskRole | null;
+};
+
+type TaskRole = {
+  id?: string;
+  name?: string;
+  model?: string;
+  modelRoute?: string;
+  role?: string;
+  instruction?: string;
+  acceptanceCriteria?: string[];
+  outputContract?: { requiredFields?: string[] };
 };
 
 const LANE: Record<string, IssueStatus> = {

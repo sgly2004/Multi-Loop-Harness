@@ -96,8 +96,20 @@ function QuickCaptureOverlayWeb() {
 
   useEffect(() => () => clearLeaveTimer(), [clearLeaveTimer]);
 
-  const summon = useCallback(() => {
-    setQuickCaptureOverlayOpen(true);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() === "j" && event.metaKey && event.shiftKey) {
+        event.preventDefault();
+        setQuickCaptureOverlayOpen(true);
+      }
+    };
+    const onOpen = () => setQuickCaptureOverlayOpen(true);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mlh:open-quick-capture", onOpen);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mlh:open-quick-capture", onOpen);
+    };
   }, []);
 
   const stack = (
@@ -108,12 +120,6 @@ function QuickCaptureOverlayWeb() {
       onPointerEnter={onStackPointerEnter}
       onPointerLeave={onStackPointerLeave}
     >
-      <div
-        className="qc-corner-hotzone desktop-window-no-drag"
-        data-testid="quick-capture-corner-hotzone"
-        aria-hidden
-        onPointerEnter={summon}
-      />
       {open ? (
         <>
           <button

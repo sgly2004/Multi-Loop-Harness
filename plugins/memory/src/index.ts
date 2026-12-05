@@ -154,6 +154,26 @@ export function registerMemoryTools(ctx: { tools: { register: (tool: unknown) =>
 export function registerMemoryHttp(ctx: { connection: { fetch: { register: (route: unknown) => unknown } } }): void {
   const store = memoryStore()
   ctx.connection.fetch.register({
+    path: '/api/memory/scopes',
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: () => json({ scopes: store.scopes(), budget }),
+  })
+  ctx.connection.fetch.register({
+    path: '/api/memory/config',
+    methods: ['GET', 'POST'],
+    requestBody: 'buffered',
+    fetch: async (request: Request) => {
+      if (request.method === 'POST') {
+        const body = await request.json() as { budget?: number }
+        const next = Number(body.budget)
+        if (!Number.isFinite(next) || next < 200 || next > 200000) return json({ error: '注入预算需要在 200 到 200000 字节之间' }, 400)
+        budget = Math.round(next)
+      }
+      return json({ budget })
+    },
+  })
+  ctx.connection.fetch.register({
     path: '/api/memory/notes',
     methods: ['GET', 'POST'],
     requestBody: 'buffered',

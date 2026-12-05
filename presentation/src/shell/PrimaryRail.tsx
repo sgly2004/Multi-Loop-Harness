@@ -154,6 +154,10 @@ export function PrimaryRail({ onOpenSettings }: { onOpenSettings: () => void }) 
               <Route className="h-4 w-4" />
               {locale === "zh-CN" ? "新建长期" : "Create long-term"}
             </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => window.dispatchEvent(new Event("mlh:open-quick-capture"))}>
+              <Plus className="h-4 w-4" />
+              {locale === "zh-CN" ? "随手记" : "Quick capture"}
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>

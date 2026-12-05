@@ -40,16 +40,21 @@ export function IssueRow({
   className,
 }: IssueRowProps) {
   const { t } = useI18n();
-  const issuePathId = issue.identifier ?? issue.id;
+  const issuePathId = onOpen ? issue.id : (issue.identifier ?? issue.id);
+  const issuePath = onOpen ? `/tasks/${issue.id}` : `/issues/${issuePathId}`;
   const identifier = issue.identifier ?? issue.id.slice(0, 8);
   const showUnreadSlot = unreadState !== null;
   const showUnreadDot = unreadState === "visible" || unreadState === "fading";
 
   return (
     <Link
-      to={`/issues/${issuePathId}`}
+      to={issuePath}
       state={issueLinkState}
-      onClick={onOpen}
+      onClick={(event) => {
+        if (!onOpen) return;
+        event.preventDefault();
+        onOpen();
+      }}
       className={cn(
         "group relative flex items-start gap-2 border-b panel-divider py-3 pl-3 pr-3 text-sm no-underline text-inherit transition-[background-color,border-color] hover:bg-[color:color-mix(in_oklab,var(--surface-active)_56%,transparent)] last:border-b-0 sm:items-center sm:py-2.5 sm:pl-2",
         className,

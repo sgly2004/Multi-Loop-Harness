@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { existsSync, statSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -165,6 +166,21 @@ export function registerSurface(ctx: SurfaceHost): void {
       } catch (error) {
         return json({ error: error instanceof Error ? error.message : String(error) }, 400)
       }
+    },
+  })
+
+  ctx.connection.fetch.register({
+    path: '/api/dsh/reveal',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async request => {
+      const body = await request.json() as { path?: string }
+      const target = String(body.path || '')
+      if (!target || !existsSync(target) || !statSync(target).isDirectory()) return json({ error: '文件夹不存在' }, 400)
+      const command = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open'
+      const child = spawn(command, [target], { stdio: 'ignore', detached: true })
+      child.unref()
+      return json({ ok: true, path: target })
     },
   })
 

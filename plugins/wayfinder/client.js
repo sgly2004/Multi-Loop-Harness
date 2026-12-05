@@ -108,6 +108,22 @@ window.__ModuleLoader__.load({
         current ? detail(h, current, tasks, setTaskId, goal.dshSessionId) : tab === 'overview' ? overview(h, goal, task => { setTab('issues'); setTaskId(task.id) }) : tab === 'issues' ? issues(h, visible, tasks.length, { query, setQuery, kind, setKind, quick, setQuick, layout, setLayout }, setTaskId) : tab === 'milestones' ? milestones(h, goal) : runs(h, goal),
       ])
     }
+    function sessionRow(id, row, workspace, archived, pinned) {
+      const title = String(row.title || '').trim()
+      const display = String(row.displayTitle || '').trim()
+      const blank = Boolean(row.blank)
+      return {
+        id: String(id),
+        title: title || (!blank && display && display !== String(id) ? display : ''),
+        cwd: row.cwd || workspace.path || '',
+        updatedAt: row.updatedAt || 0,
+        pinned: pinned.has(id),
+        running: Boolean(row.running),
+        blank,
+        origin: row.origin || '',
+        archived: archived.has(id),
+      }
+    }
     function sessionBrowser(ctx) {
       const workspaces = ctx.workspaces.list.getSnapshot()
       const sessions = ctx.sessions.list.getSnapshot()
@@ -115,29 +131,42 @@ window.__ModuleLoader__.load({
       const pinned = new Set(workspaces.pinnedSessionIds || [])
       const items = (workspaces.items || []).map(workspace => {
         const rows = []
+        let newestBlank = null
         for (const id of workspace.sessionIds || []) {
           const row = sessions.byId[id]
-          if (!row || row.blank || archived.has(id) || row.origin === 'subagent') continue
-          const title = String(row.title || '').trim()
-          const display = String(row.displayTitle || '').trim()
-          rows.push({
-            id: String(id),
-            title: title || (display && display !== String(id) ? display : ''),
-            cwd: row.cwd || workspace.path || '',
-            updatedAt: row.updatedAt || 0,
-            pinned: pinned.has(id),
-            running: Boolean(row.running),
-          })
+          if (!row) continue
+          const item = sessionRow(id, row, workspace, archived, pinned)
+          if (item.blank) {
+            if (!newestBlank || item.updatedAt >= newestBlank.updatedAt) newestBlank = item
+            continue
+          }
+          rows.push(item)
         }
-        rows.sort((a, b) => Number(b.pinned) - Number(a.pinned))
+        if (newestBlank) rows.unshift(newestBlank)
+        const pinnedRows = rows.filter(row => row.pinned && !row.archived)
+        const rest = rows.filter(row => !row.pinned || row.archived)
         return {
           id: String(workspace.workspaceId),
           title: workspace.title || '',
           path: workspace.path || '',
-          sessions: rows,
+          sessions: pinnedRows.concat(rest),
         }
       })
       return { items }
+    }
+    function releaseRetain(retain) {
+      if (typeof retain === 'function') retain()
+    }
+    async function renameSession(ctx, id, title) {
+      const retain = ctx.sessions.retain(id, { source: 'mainView', facets: { conversation: true } })
+      try {
+        const binding = ctx.sessions.binding(id)
+        if (!binding || !binding.session || !binding.session.rename) throw new Error('这个会话还不能重命名')
+        const result = await binding.session.rename(title)
+        if (result && result.ok === false) throw new Error(result.error && result.error.message || '重命名失败')
+      } finally {
+        releaseRetain(retain)
+      }
     }
     function PresentationMount() {
       const [mod, setMod] = React.useState(null)
@@ -159,6 +188,7 @@ window.__ModuleLoader__.load({
       return h('div', { style: { display: 'flex', flex: '1 1 auto', width: '100%', height: '100%', minWidth: 0, minHeight: 0 } }, h(mod.HarnessClient))
     }
     function installShell(ctx) {
+      document.documentElement.dataset.mlhProduct = 'true'
       if (!document.querySelector('link[data-mlh-client]')) {
         const link = document.createElement('link')
         link.rel = 'stylesheet'
@@ -196,11 +226,46 @@ window.__ModuleLoader__.load({
             const stopWorkspaces = ctx.workspaces.list.subscribe(listener)
             return () => { stopSessions(); stopWorkspaces() }
           },
+          pinSession(id) { return ctx.uiWorkspace.pinSession(id) },
+          unpinSession(id) { return ctx.uiWorkspace.unpinSession(id) },
+          archiveSession(id) { return ctx.uiWorkspace.archiveSession(id) },
+          unarchiveSession(id) { return ctx.uiWorkspace.unarchiveSession(id) },
+          renameSession(id, title) { return renameSession(ctx, id, title) },
+          revealPath(path) {
+            return fetch('/api/dsh/reveal', {
+              method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ path }),
+            }).then(async response => {
+              const body = await response.json().catch(() => ({}))
+              if (!response.ok) throw new Error(body.error || '无法打开文件夹')
+              return body
+            })
+          },
+          layoutSnapshot() {
+            return ctx.layout && ctx.layout.geometry ? ctx.layout.geometry.getSnapshot() : null
+          },
+          subscribeLayout(listener) {
+            if (!ctx.layout || !ctx.layout.geometry) return () => {}
+            return ctx.layout.geometry.subscribe(listener)
+          },
+          setRightbarWidth(px) {
+            if (ctx.layout && ctx.layout.setRightbarWidth) ctx.layout.setRightbarWidth(px)
+          },
           renderMain(name, props, options) { return renderSlot(name, props, options) },
+          renderRightbar(props) { return renderSlot('rightbar', props) },
+          renderOverlay() { return renderSlot('shell.overlay', {}) },
+          renderBottom() { return renderSlot('shell.bottom', {}) },
+          renderLeading() { return renderSlot('shell.leading', {}) },
         }
         return h('div', {
+          'data-mlh-product-shell': 'true',
           style: { position: 'fixed', inset: 0, zIndex: 2, display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', minWidth: 0, minHeight: 0, background: 'Canvas' },
-        }, h(PresentationMount))
+        }, [
+          h(PresentationMount),
+          h('div', { 'data-shell-overlay': 'true', style: { position: 'absolute', inset: 0, zIndex: 40, pointerEvents: 'none' } }, renderSlot('shell.overlay', {})),
+          h('div', { 'data-shell-bottom': 'true', style: { position: 'relative', zIndex: 25, flex: '0 0 auto' } }, renderSlot('shell.bottom', {})),
+          h('div', { 'data-shell-leading': 'true', style: { position: 'absolute', top: 8, left: 8, zIndex: 26 } }, renderSlot('shell.leading', {})),
+        ])
       })
     }
     return {

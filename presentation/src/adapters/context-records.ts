@@ -22,8 +22,21 @@ function excerpt(text: string, max = 280): string {
   return `${trimmed.slice(0, max - 1)}…`;
 }
 
+export function localDateKey(ms: number): string {
+  if (!Number.isFinite(ms)) return "";
+  const date = new Date(ms);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+export function localTimeLabel(ms: number): string {
+  if (!Number.isFinite(ms)) return "未知时间";
+  return new Date(ms).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
 function cardDateFromMs(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
+  return localDateKey(ms);
 }
 
 function resolveKind(record: ContextRecord): ContextCardKind {

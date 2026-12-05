@@ -187,10 +187,13 @@ function TaskDetail({ task, issue, error }: { task: LongTermTaskRecord | null; i
           </div>
         </aside>
         <div className="issue-detail-body min-w-0 space-y-6" data-testid="issue-detail-primary-content">
-          <section className="space-y-2">
-            <h3 className="text-sm font-medium text-muted-foreground">目标</h3>
-            {task.objective ? <p className="whitespace-pre-wrap text-sm leading-6">{task.objective}</p> : <p className="text-sm text-muted-foreground">这条任务没有目标正文。</p>}
-          </section>
+          <TextSection title="目标" text={task.objective} empty="这条任务没有目标正文。" />
+          <TextSection title="执行说明" text={roleText(task.executor)} empty="没有执行说明。" />
+          <TextSection title="评审说明" text={roleText(task.reviewer)} empty="没有评审说明。" />
+          <RecordSection title="提交" records={task.submissions} render={submissionText} empty="还没有提交。" />
+          <RecordSection title="评审" records={task.reviews} render={reviewText} empty="还没有评审。" />
+          <TextSection title="评估" text={evaluationText(task.evaluation)} empty="还没有评估。" />
+          <RecordSection title="尝试" records={task.attempts} render={attemptText} empty="还没有尝试。" />
           <section className="space-y-2">
             <h3 className="text-sm font-medium text-muted-foreground">活动</h3>
             {activity.length === 0 ? <p className="text-sm text-muted-foreground">还没有活动记录。</p> : (
@@ -224,8 +227,68 @@ function person(value: LongTermTaskRecord["executor"]): string {
   return value.modelRoute || value.model || value.role || value.name || value.id || "未指定";
 }
 
+function TextSection({ title, text, empty }: { title: string; text: string; empty: string }) {
+  return (
+    <section className="space-y-2">
+      <h3 className="text-sm font-medium text-muted-foreground">{title}</h3>
+      {text ? <p className="whitespace-pre-wrap text-sm leading-6">{text}</p> : <p className="text-sm text-muted-foreground">{empty}</p>}
+    </section>
+  );
+}
+
+function RecordSection({ title, records, render, empty }: { title: string; records: unknown; render: (item: Record<string, unknown>) => string; empty: string }) {
+  const items = Array.isArray(records) ? records.filter(item => item && typeof item === "object") as Record<string, unknown>[] : [];
+  return (
+    <section className="space-y-2">
+      <h3 className="text-sm font-medium text-muted-foreground">{title}</h3>
+      {items.length === 0 ? <p className="text-sm text-muted-foreground">{empty}</p> : (
+        <ul className="space-y-2">
+          {items.map((item, index) => (
+            <li key={String(item.id ?? index)} className="rounded-md border border-border px-3 py-2 text-sm whitespace-pre-wrap leading-6">
+              {render(item)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function roleText(value: LongTermTaskRecord["executor"]): string {
+  if (!value || typeof value === "string") return typeof value === "string" ? value : "";
+  const criteria = Array.isArray(value.acceptanceCriteria) ? value.acceptanceCriteria.filter(item => typeof item === "string") : [];
+  const fields = value.outputContract?.requiredFields ?? [];
+  return [
+    value.role,
+    value.instruction,
+    criteria.length ? "验收：\n" + criteria.map(item => "- " + item).join("\n") : "",
+    fields.length ? "必填：" + fields.join("、") : "",
+  ].filter(Boolean).join("\n\n");
+}
+
+function submissionText(item: Record<string, unknown>): string {
+  const body = item.body && typeof item.body === "object" ? item.body as { summary?: string, fields?: Record<string, unknown> } : null;
+  const fields = body?.fields ? Object.entries(body.fields).map(([key, value]) => key + ": " + String(value)).join("\n") : "";
+  return [body?.summary, fields].filter(Boolean).join("\n\n") || JSON.stringify(item);
+}
+
+function reviewText(item: Record<string, unknown>): string {
+  const defects = Array.isArray(item.defects) ? item.defects.map(String).join("；") : "";
+  return [String(item.verdict ?? ""), defects].filter(Boolean).join(" · ") || JSON.stringify(item);
+}
+
+function evaluationText(value: LongTermTaskRecord["evaluation"]): string {
+  if (!value || typeof value !== "object") return "";
+  return [value.outcome, value.contribution, value.issues].filter(Boolean).join("\n\n");
+}
+
+function attemptText(item: Record<string, unknown>): string {
+  return ["第 " + String(item.n ?? "?") + " 次", item.role, item.status, item.modelRoute, item.sessionId].filter(Boolean).join(" · ");
+}
+
 function activityLine(item: unknown): string {
   if (!item || typeof item !== "object") return String(item ?? "");
-  const record = item as { kind?: string, type?: string, summary?: string, text?: string, status?: string, at?: number };
-  return [record.kind || record.type, record.summary || record.text || record.status].filter(Boolean).join(" · ") || JSON.stringify(record);
+  const record = item as { kind?: string, type?: string, summary?: string, text?: string, status?: string, at?: number, actor?: string };
+  const when = typeof record.at === "number" ? new Date(record.at).toLocaleString() : "";
+  return [when, record.actor, record.kind || record.type, record.summary || record.text || record.status].filter(Boolean).join(" · ") || JSON.stringify(record);
 }

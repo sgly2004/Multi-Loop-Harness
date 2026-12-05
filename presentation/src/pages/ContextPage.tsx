@@ -1,91 +1,49 @@
-import { recordToContextCardSummary, type ContextRecord } from "@/adapters/context-records";
+import { localDateKey, localTimeLabel, recordToContextCardSummary, type ContextRecord } from "@/adapters/context-records";
 import { invalidateContextRecordsCache } from "@/api/context";
 import { ContextCardRow, type CardUiState } from "@/features/context/cards/ContextCardRow";
-import type { ContextCardSummary } from "@/features/context/types/context-card";
 import { DialogProvider } from "@/context/DialogContext";
 import { ImagePreviewProvider } from "@/context/ImagePreviewContext";
 import { AppShell, ColumnTitle } from "@/shell/AppShell";
-import { ContextItem, SlidingContextNav } from "@/shell/ContextNav";
-import { Inbox, MessagesSquare, Radio, ScrollText, Sparkles } from "lucide-react";
+import { ContextItem } from "@/shell/ContextNav";
+import { BookOpen, Brain, ChevronDown, ChevronRight, Library, ScrollText, Settings, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
+import { ContextSettings, contextReturnHref } from "./ContextSettings";
+import { MemoryBrowser } from "./MemoryBrowser";
 import "@/features/context/context-workspace.css";
+import "@/host/native-theme.css";
 
 const LOCAL_ORG_ID = "local";
-
-const SOURCES: { id: string; label: string; kind: string; icon: typeof Inbox }[] = [
-  { id: "all", label: "全部", kind: "", icon: Inbox },
-  { id: "capture", label: "随手记", kind: "capture", icon: Sparkles },
-  { id: "machine", label: "本机时间线", kind: "machine", icon: ScrollText },
-  { id: "subscription", label: "订阅", kind: "subscription", icon: Radio },
-  { id: "feedback", label: "反馈", kind: "feedback", icon: MessagesSquare },
+const FILTER_KEY = "mlh-context-filters";
+const SOURCES = [
+  { id: "", label: "全部" },
+  { id: "capture", label: "随手记" },
+  { id: "machine", label: "本机时间线" },
+  { id: "subscription", label: "订阅" },
+  { id: "feedback", label: "反馈" },
 ];
 
-const KNOWN_KINDS = new Set(SOURCES.map(source => source.kind).filter(Boolean));
+function pageOf(splat: string | undefined): { kind: "records" } | { kind: "memory"; layer: "notes" | "wiki" | "core" | "dreams" } | { kind: "settings" } {
+  const [first, second] = splat?.split("/").filter(Boolean) ?? [];
+  if (first === "settings") return { kind: "settings" };
+  if (first === "memory") {
+    if (second === "wiki" || second === "core" || second === "dreams") return { kind: "memory", layer: second };
+    return { kind: "memory", layer: "notes" };
+  }
+  return { kind: "records" };
+}
 
 export function ContextPage() {
   const params = useParams<{ "*"?: string }>();
-  const sourceId = params["*"]?.split("/").filter(Boolean)[0] || "all";
+  const page = pageOf(params["*"]);
+  const [memoryOpen, setMemoryOpen] = useState(page.kind === "memory");
   const [searchParams, setSearchParams] = useSearchParams();
-  const timeline = searchParams.get("view") === "timeline";
-  const [records, setRecords] = useState<ContextRecord[] | null>(null);
-  const [error, setError] = useState("");
-  const [cardStates, setCardStates] = useState<Record<string, CardUiState>>({});
-
-  const refresh = useCallback(() => {
-    invalidateContextRecordsCache();
-    return fetch("/api/context/records", { credentials: "same-origin" })
-      .then((response) => {
-        if (!response.ok) throw new Error(`原始记录读取失败 ${response.status}`);
-        return response.json();
-      })
-      .then((body) => {
-        const next = Array.isArray(body) ? (body as ContextRecord[]) : [];
-        setRecords(next);
-        setError("");
-        return next;
-      })
-      .catch((reason) => {
-        setError(reason instanceof Error ? reason.message : String(reason));
-        throw reason;
-      });
-  }, []);
 
   useEffect(() => {
-    let stop = false;
-    const load = () => {
-      void refresh().catch(() => undefined);
-    };
-    load();
-    const timer = window.setInterval(() => {
-      if (stop) return;
-      load();
-    }, 4000);
-    return () => {
-      stop = true;
-      window.clearInterval(timer);
-    };
-  }, [refresh]);
+    if (page.kind === "records") sessionStorage.setItem(FILTER_KEY, searchParams.toString());
+  }, [page.kind, searchParams]);
 
-  const extraSources = useMemo(() => {
-    const kinds = new Set((records ?? []).map(record => record.sourceKind).filter(kind => kind && !KNOWN_KINDS.has(kind)));
-    return [...kinds].sort().map(kind => ({ id: kind, label: kind, kind, icon: Inbox }));
-  }, [records]);
-  const sources = [...SOURCES, ...extraSources];
-  const selected = sources.find(source => source.id === sourceId) ?? sources[0];
-  const visibleRecords = useMemo(
-    () => (records ?? []).filter(record => !selected.kind || record.sourceKind === selected.kind),
-    [records, selected.kind],
-  );
-  const cards = useMemo<ContextCardSummary[]>(
-    () => visibleRecords.map(recordToContextCardSummary),
-    [visibleRecords],
-  );
-  const counts = useMemo(() => {
-    const tally = new Map<string, number>();
-    for (const record of records ?? []) tally.set(record.sourceKind, (tally.get(record.sourceKind) ?? 0) + 1);
-    return tally;
-  }, [records]);
+  const recordsHref = page.kind === "records" ? `/context${searchParams.toString() ? `?${searchParams.toString()}` : ""}` : contextReturnHref();
 
   return (
     <DialogProvider>
@@ -93,110 +51,210 @@ export function ContextPage() {
         <AppShell
           sidebar={
             <>
-              <ColumnTitle title="上下文" description="四类原始来源" />
-              <SlidingContextNav activeIndex={Math.max(0, sources.findIndex(source => source.id === selected.id))} ariaLabel="上下文" className="min-h-0 flex-1 overflow-y-auto py-1">
-                {sources.map(source => (
-                  <ContextItem
-                    key={source.id}
-                    to={source.id === "all" ? "/context" : `/context/${source.id}${timeline ? "?view=timeline" : ""}`}
-                    icon={source.icon}
-                    label={records === null ? source.label : `${source.label} · ${source.kind ? counts.get(source.kind) ?? 0 : records.length}`}
-                    active={source.id === selected.id}
-                    slidingActiveIndicator
-                  />
-                ))}
-              </SlidingContextNav>
+              <ColumnTitle title="上下文" description="原始记录、记忆和设置" />
+              <div className="min-h-0 flex-1 overflow-y-auto py-1">
+                <ContextItem to={recordsHref} icon={ScrollText} label="原始记录" active={page.kind === "records"} />
+                <button type="button" className="mx-1.5 flex w-[calc(100%-0.75rem)] items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground/80" onClick={() => setMemoryOpen(value => !value)}>
+                  {memoryOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                  <Brain className="h-4 w-4" />
+                  记忆
+                </button>
+                {memoryOpen ? (
+                  <div className="pl-4">
+                    <ContextItem to="/context/memory/notes" icon={BookOpen} label="记忆笔记" active={page.kind === "memory" && page.layer === "notes"} />
+                    <ContextItem to="/context/memory/wiki" icon={Library} label="知识库" active={page.kind === "memory" && page.layer === "wiki"} />
+                    <ContextItem to="/context/memory/core" icon={Sparkles} label="核心记忆" active={page.kind === "memory" && page.layer === "core"} />
+                    <ContextItem to="/context/memory/dreams" icon={ScrollText} label="整理记录" active={page.kind === "memory" && page.layer === "dreams"} />
+                  </div>
+                ) : null}
+              </div>
+              <div className="border-t border-border py-1">
+                <ContextItem to="/context/settings" icon={Settings} label="上下文设置" active={page.kind === "settings"} />
+              </div>
             </>
           }
         >
-          <div className="context-workspace-root min-h-0 flex-1">
-            <header className="cx-context-top flex items-center justify-between gap-3">
-              <h1 className="cx-context-title">{selected.label}</h1>
-              <div className="flex gap-2">
-                <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" aria-pressed={!timeline} onClick={() => setSearchParams(timeline ? {} : {})}>卡片</button>
-                <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" aria-pressed={timeline} onClick={() => setSearchParams({ view: "timeline" })}>时间线</button>
-              </div>
-            </header>
-            <div className="context-split-stream flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3">
-              {error ? <p className="mb-3 text-sm text-destructive">{error}</p> : null}
-              {records === null && !error ? (
-                <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">正在读取原始记录…</div>
-              ) : null}
-              {records !== null && cards.length === 0 && !error ? (
-                <div
-                  data-testid="context-empty-state"
-                  className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground"
-                >
-                  <p>还没有原始记录</p>
-                </div>
-              ) : null}
-              {cards.length > 0 && timeline ? (
-                <div className="flex flex-col gap-5">
-                  {Array.from(cards.reduce((groups, card) => {
-                    const day = card.cardDate || "未知日期";
-                    const rows = groups.get(day) ?? [];
-                    rows.push(card);
-                    groups.set(day, rows);
-                    return groups;
-                  }, new Map<string, ContextCardSummary[]>())).map(([day, rows]) => (
-                    <section key={day}>
-                      <h2 className="mb-2 text-xs text-muted-foreground">{day}</h2>
-                      <div className="flex flex-col gap-3">
-                        {rows.map(card => (
-                          <ContextCardRow
-                            key={card.id}
-                            orgId={LOCAL_ORG_ID}
-                            card={card}
-                            uiState={cardStates[card.id] ?? "collapsed"}
-                            editingActive={false}
-                            selectionMode={false}
-                            selected={false}
-                            readOnly
-                            trashView={false}
-                            onSelectToggle={() => undefined}
-                            onStateChange={(state) => {
-                              setCardStates((prev) => ({ ...prev, [card.id]: state }));
-                            }}
-                            onAskAgent={() => undefined}
-                            onRefresh={() => {
-                              void refresh();
-                            }}
-                          />
-                        ))}
-                      </div>
-                    </section>
-                  ))}
-                </div>
-              ) : null}
-              {cards.length > 0 && !timeline ? (
-                <div className="context-stream-masonry">
-                  {cards.map((card) => (
-                    <ContextCardRow
-                      key={card.id}
-                      orgId={LOCAL_ORG_ID}
-                      card={card}
-                      uiState={cardStates[card.id] ?? "collapsed"}
-                      editingActive={false}
-                      selectionMode={false}
-                      selected={false}
-                      readOnly
-                      trashView={false}
-                      onSelectToggle={() => undefined}
-                      onStateChange={(state) => {
-                        setCardStates((prev) => ({ ...prev, [card.id]: state }));
-                      }}
-                      onAskAgent={() => undefined}
-                      onRefresh={() => {
-                        void refresh();
-                      }}
-                    />
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          </div>
+          {page.kind === "settings" ? <ContextSettings /> : null}
+          {page.kind === "memory" ? <MemoryBrowser layer={page.layer} /> : null}
+          {page.kind === "records" ? <RecordsView searchParams={searchParams} setSearchParams={setSearchParams} /> : null}
         </AppShell>
       </ImagePreviewProvider>
     </DialogProvider>
+  );
+}
+
+function RecordsView({ searchParams, setSearchParams }: {
+  searchParams: URLSearchParams;
+  setSearchParams: (next: URLSearchParams, options?: { replace?: boolean }) => void;
+}) {
+  const source = searchParams.get("source") || "";
+  const view = searchParams.get("view") === "cards" ? "cards" : "timeline";
+  const day = searchParams.get("date") || "";
+  const tag = searchParams.get("tag") || "";
+  const query = searchParams.get("q") || "";
+  const selectedId = searchParams.get("record") || "";
+  const [records, setRecords] = useState<ContextRecord[] | null>(null);
+  const [error, setError] = useState("");
+  const [cardStates, setCardStates] = useState<Record<string, CardUiState>>({});
+
+  const refresh = useCallback(() => {
+    invalidateContextRecordsCache();
+    return fetch("/api/context/records", { credentials: "same-origin" })
+      .then(response => {
+        if (!response.ok) throw new Error(`原始记录读取失败 ${response.status}`);
+        return response.json();
+      })
+      .then(body => {
+        const next = Array.isArray(body) ? body as ContextRecord[] : [];
+        setRecords(next);
+        setError("");
+        return next;
+      })
+      .catch(reason => {
+        setError(reason instanceof Error ? reason.message : String(reason));
+        throw reason;
+      });
+  }, []);
+
+  useEffect(() => {
+    let stop = false;
+    const load = () => { if (!stop) void refresh().catch(() => undefined); };
+    load();
+    const timer = window.setInterval(load, 4000);
+    return () => {
+      stop = true;
+      window.clearInterval(timer);
+    };
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!selectedId) return;
+    setCardStates(current => current[selectedId] === "read" ? current : { ...current, [selectedId]: "read" });
+  }, [selectedId]);
+
+  function write(patch: Record<string, string>) {
+    const next = new URLSearchParams(searchParams);
+    for (const [key, value] of Object.entries(patch)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    setSearchParams(next, { replace: true });
+  }
+
+  const filtered = useMemo(() => {
+    return (records ?? []).filter(record => {
+      if (day && localDateKey(record.occurredAt) !== day) return false;
+      if (tag && !(record.tags ?? []).includes(tag)) return false;
+      if (query) {
+        const haystack = `${record.originalText} ${record.derivedText} ${record.sourceRef}`.toLowerCase();
+        if (!haystack.includes(query.trim().toLowerCase())) return false;
+      }
+      return true;
+    });
+  }, [records, day, tag, query]);
+
+  const counts = useMemo(() => {
+    const tally = new Map<string, number>();
+    for (const record of filtered) tally.set(record.sourceKind, (tally.get(record.sourceKind) ?? 0) + 1);
+    return tally;
+  }, [filtered]);
+
+  const extraKinds = [...counts.keys()].filter(kind => !SOURCES.some(source => source.id === kind)).sort();
+  const sourceChips = [
+    ...SOURCES.map(item => ({ ...item, count: item.id ? counts.get(item.id) ?? 0 : filtered.length })),
+    ...extraKinds.map(kind => ({ id: kind, label: kind, count: counts.get(kind) ?? 0 })),
+  ];
+  const visible = filtered.filter(record => !source || record.sourceKind === source);
+  const tags = [...new Set(filtered.flatMap(record => record.tags ?? []))].sort();
+  const groups = useMemo(() => {
+    const ordered = [...visible].sort((a, b) => b.occurredAt - a.occurredAt || a.id.localeCompare(b.id));
+    const map = new Map<string, ContextRecord[]>();
+    for (const record of ordered) {
+      const key = localDateKey(record.occurredAt) || "未知日期";
+      const rows = map.get(key) ?? [];
+      rows.push(record);
+      map.set(key, rows);
+    }
+    return [...map.entries()];
+  }, [visible]);
+
+  return (
+    <div className="context-workspace-root min-h-0 flex-1">
+      <header className="cx-context-top flex flex-wrap items-center gap-2">
+        <h1 className="cx-context-title mr-auto">原始记录</h1>
+        <input className="w-36 rounded-md border border-border bg-card px-2 py-1 text-xs" placeholder="搜索" aria-label="搜索原始记录" value={query} onChange={event => write({ q: event.target.value })} />
+        <input className="rounded-md border border-border bg-card px-2 py-1 text-xs" type="date" aria-label="日期" value={day} onChange={event => write({ date: event.target.value })} />
+        <select className="rounded-md border border-border bg-card px-2 py-1 text-xs" aria-label="标签" value={tag} onChange={event => write({ tag: event.target.value })}>
+          <option value="">全部标签</option>
+          {tags.map(item => <option key={item} value={item}>{item}</option>)}
+        </select>
+        <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" aria-pressed={view === "timeline"} onClick={() => write({ view: "" })}>时间线</button>
+        <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" aria-pressed={view === "cards"} onClick={() => write({ view: "cards" })}>卡片</button>
+      </header>
+      <div className="flex flex-wrap gap-2 px-4 pb-2">
+        {sourceChips.map(item => (
+          <button key={item.id || "all"} type="button" className={`rounded-full border px-2 py-1 text-xs ${source === item.id ? "border-primary bg-accent" : "border-border"}`} aria-pressed={source === item.id} onClick={() => write({ source: item.id })}>
+            {item.label} · {records === null ? "…" : item.count}
+          </button>
+        ))}
+      </div>
+      <div className="context-split-stream flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3">
+        {error ? <p className="mb-3 text-sm text-destructive">{error}</p> : null}
+        {records === null && !error ? <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">正在读取原始记录…</div> : null}
+        {records !== null && visible.length === 0 && !error ? (
+          <div data-testid="context-empty-state" className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">还没有符合筛选的原始记录</div>
+        ) : null}
+        {view === "timeline" ? groups.map(([date, rows]) => (
+          <section key={date} className="mb-6">
+            <h2 className="mb-2 text-xs text-muted-foreground">{date}</h2>
+            <ol>
+              {rows.map(record => (
+                <li key={record.id} className="mlh-timeline-item pb-3">
+                  <div className="mlh-timeline-rail">
+                    <time className="text-xs text-muted-foreground" dateTime={new Date(record.occurredAt).toISOString()}>{localTimeLabel(record.occurredAt)}</time>
+                    <span className="mlh-timeline-node" />
+                  </div>
+                  <div className="min-w-0">
+                    <RecordCard record={record} uiState={cardStates[record.id] ?? (record.id === selectedId ? "read" : "collapsed")} onStateChange={state => setCardStates(current => ({ ...current, [record.id]: state }))} onRefresh={() => { void refresh(); }} />
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )) : null}
+        {view === "cards" && visible.length > 0 ? (
+          <div className="context-stream-masonry">
+            {[...visible].sort((a, b) => b.occurredAt - a.occurredAt).map(record => (
+              <RecordCard key={record.id} record={record} uiState={cardStates[record.id] ?? "collapsed"} onStateChange={state => setCardStates(current => ({ ...current, [record.id]: state }))} onRefresh={() => { void refresh(); }} />
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function RecordCard({ record, uiState, onStateChange, onRefresh }: {
+  record: ContextRecord;
+  uiState: CardUiState;
+  onStateChange: (state: CardUiState) => void;
+  onRefresh: () => void;
+}) {
+  const card = recordToContextCardSummary(record);
+  return (
+    <ContextCardRow
+      orgId={LOCAL_ORG_ID}
+      card={card}
+      uiState={uiState}
+      editingActive={false}
+      selectionMode={false}
+      selected={false}
+      readOnly
+      trashView={false}
+      onSelectToggle={() => undefined}
+      onStateChange={onStateChange}
+      onAskAgent={() => undefined}
+      onRefresh={onRefresh}
+    />
   );
 }

@@ -60,6 +60,16 @@ export class MemoryStore {
 
   currentRevision(): number { return this.revision }
 
+  scopes(): string[] {
+    const found = ['global']
+    const dir = join(this.root, 'workspaces')
+    if (!existsSync(dir)) return found
+    for (const name of readdirSync(dir)) {
+      if (statSync(join(dir, name)).isDirectory()) found.push(name)
+    }
+    return found
+  }
+
   scopeDir(scope: string): string {
     const dir = scope === 'global' ? join(this.root, 'global') : join(this.root, 'workspaces', scope)
     mkdirSync(join(dir, 'notes'), { recursive: true })

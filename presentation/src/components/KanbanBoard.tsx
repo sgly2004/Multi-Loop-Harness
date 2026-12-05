@@ -671,7 +671,7 @@ function KanbanCard({
         </button>
       ) : null}
       <Link
-        to={`/issues/${issue.identifier ?? issue.id}`}
+        to={onOpenIssue ? `/tasks/${issue.id}` : `/issues/${issue.identifier ?? issue.id}`}
         state={issueLinkState}
         className="block min-w-0 no-underline text-inherit"
         onClick={(e) => {
@@ -679,7 +679,10 @@ function KanbanCard({
             e.preventDefault();
             return;
           }
-          onOpenIssue?.(issue);
+          if (onOpenIssue) {
+            e.preventDefault();
+            onOpenIssue(issue);
+          }
         }}
       >
         <div data-slot="kanban-card-primary" className="space-y-2">
