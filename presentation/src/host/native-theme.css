@@ -135,3 +135,10 @@ html[data-collwe-electron] * {
   backdrop-filter: none !important;
   will-change: auto !important;
 }
+
+/* A rounded overflow clip on the workspace card makes Chromium drop the
+   scrolled layer after a fast wheel. The card stays square in Electron;
+   the browser build keeps the radius. */
+html[data-collwe-electron] .workspace-main-card {
+  border-radius: 0;
+}
