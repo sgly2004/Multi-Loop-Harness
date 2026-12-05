@@ -1,0 +1,1253 @@
+:root {
+  --motion-duration-instant: 100ms;
+  --motion-duration-fast: 150ms;
+  --motion-duration-standard: 220ms;
+  --motion-duration-emphasis: 340ms;
+  --motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --motion-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-ease-exit: cubic-bezier(0.4, 0, 0.2, 1);
+  --motion-distance-small: 4px;
+  --motion-distance-medium: 8px;
+  --motion-blur-soft: 2px;
+  --page-slide-dur: 250ms;
+  --page-fade-dur: 250ms;
+  --page-slide-distance: 8px;
+  --page-blur: 3px;
+  --page-stagger: 0ms;
+  --page-exit-enabled: 1;
+  --page-slide-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --page-fade-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --stagger-dur: 500ms;
+  --stagger-distance: 12px;
+  --stagger-stagger: 40ms;
+  --stagger-blur: 3px;
+  --stagger-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.motion-surface-pop {
+  transform-origin: var(--radix-popover-content-transform-origin, var(--radix-dropdown-menu-content-transform-origin, center));
+  will-change: opacity, transform, filter;
+}
+
+.motion-surface-pop:is([data-state="open"], [data-state="delayed-open"], [data-state="instant-open"]) {
+  animation: rudder-surface-pop-in var(--motion-duration-standard) var(--motion-ease-enter) both;
+}
+
+.motion-surface-pop[data-state="closed"] {
+  animation: rudder-surface-pop-out var(--motion-duration-fast) var(--motion-ease-exit) both;
+}
+
+.motion-surface-pop[data-side="top"]:is([data-state="open"], [data-state="delayed-open"], [data-state="instant-open"]),
+.motion-surface-pop[data-placement="top"]:is([data-state="open"], [data-state="delayed-open"], [data-state="instant-open"]) {
+  animation-name: rudder-surface-pop-in-top;
+}
+
+.motion-surface-pop[data-side="top"][data-state="closed"],
+.motion-surface-pop[data-placement="top"][data-state="closed"] {
+  animation-name: rudder-surface-pop-out-top;
+}
+
+.motion-modal {
+  will-change: opacity, scale, filter;
+}
+
+.motion-modal[data-state="open"] {
+  animation: rudder-modal-in var(--motion-duration-standard) var(--motion-ease-enter) both;
+}
+
+.motion-modal[data-state="closed"] {
+  animation: rudder-modal-out var(--motion-duration-fast) var(--motion-ease-exit) both;
+}
+
+/* Fixed-format dialogs must not scale while their first measured layout is settling. */
+.motion-modal-no-scale {
+  will-change: opacity, filter;
+}
+
+.motion-modal-no-scale.motion-modal[data-state="open"] {
+  animation: rudder-modal-fade-in var(--motion-duration-standard) var(--motion-ease-enter) both;
+}
+
+.motion-modal-no-scale.motion-modal[data-state="closed"] {
+  animation: rudder-modal-fade-out var(--motion-duration-fast) var(--motion-ease-exit) both;
+}
+
+.motion-panel-reveal {
+  animation: rudder-panel-reveal var(--motion-duration-emphasis) var(--motion-ease-enter) both;
+  will-change: opacity, transform, filter;
+}
+
+.motion-resize {
+  transition:
+    width var(--motion-duration-standard) var(--motion-ease-enter),
+    min-width var(--motion-duration-standard) var(--motion-ease-enter),
+    max-width var(--motion-duration-standard) var(--motion-ease-enter),
+    opacity var(--motion-duration-fast) var(--motion-ease-standard);
+  will-change: width, opacity;
+}
+
+.motion-comment-composer-height {
+  transition: height var(--motion-duration-standard) var(--motion-ease-enter);
+  will-change: height;
+}
+
+.motion-markdown-block-hover {
+  transition: transform var(--motion-duration-instant) var(--motion-ease-enter);
+  will-change: transform;
+}
+
+.motion-markdown-block-hover[data-open="true"] {
+  transition: none;
+}
+
+.motion-tooltip {
+  transform-origin: var(--radix-tooltip-content-transform-origin, center);
+  will-change: opacity, transform;
+}
+
+.motion-tooltip:is([data-state="open"], [data-state="delayed-open"], [data-state="instant-open"], [data-visible="true"]) {
+  animation: rudder-tooltip-in var(--motion-duration-fast) var(--motion-ease-enter) both;
+}
+
+.motion-tooltip:is([data-state="closed"], [data-visible="false"]) {
+  animation: rudder-tooltip-out var(--motion-duration-instant) var(--motion-ease-exit) both;
+}
+
+.motion-accordion-content {
+  overflow: hidden;
+  will-change: height, opacity;
+}
+
+.motion-accordion-content[data-state="open"] {
+  animation: rudder-accordion-open var(--motion-duration-standard) var(--motion-ease-enter);
+}
+
+.motion-accordion-content[data-state="closed"] {
+  animation: rudder-accordion-close var(--motion-duration-fast) var(--motion-ease-exit);
+}
+
+.motion-grid-collapse {
+  transition:
+    grid-template-rows var(--motion-duration-standard) var(--motion-ease-enter),
+    margin-top var(--motion-duration-standard) var(--motion-ease-standard),
+    opacity var(--motion-duration-fast) var(--motion-ease-standard);
+}
+
+.motion-skeleton {
+  animation: rudder-skeleton-pulse 1600ms var(--motion-ease-standard) infinite;
+}
+
+.motion-content-reveal {
+  animation: rudder-content-reveal var(--motion-duration-emphasis) var(--motion-ease-enter) both;
+  will-change: opacity, transform, filter;
+}
+
+.chat-proposal-compact {
+  animation: rudder-proposal-compact-in var(--motion-duration-emphasis) var(--motion-ease-enter) both;
+  transform-origin: center top;
+  will-change: opacity, transform, filter;
+}
+
+.chat-review-block--inline {
+  animation: rudder-proposal-card-in var(--motion-duration-emphasis) var(--motion-ease-enter) both;
+  transform-origin: center top;
+  will-change: opacity, transform, filter;
+}
+
+.chat-review-block--side-panel {
+  animation: rudder-proposal-panel-content-in var(--motion-duration-standard) var(--motion-ease-enter) both;
+  will-change: opacity, transform;
+}
+
+@keyframes rudder-surface-pop-in {
+  from { opacity: 0; filter: blur(var(--motion-blur-soft)); transform: translateY(calc(-1 * var(--motion-distance-small))) scale(0.97); }
+  to { opacity: 1; filter: blur(0); transform: translateY(0) scale(1); }
+}
+
+@keyframes rudder-surface-pop-out {
+  to { opacity: 0; filter: blur(1px); transform: translateY(calc(-1 * var(--motion-distance-small))) scale(0.99); }
+}
+
+@keyframes rudder-surface-pop-in-top {
+  from { opacity: 0; filter: blur(var(--motion-blur-soft)); transform: translateY(var(--motion-distance-small)) scale(0.97); }
+  to { opacity: 1; filter: blur(0); transform: translateY(0) scale(1); }
+}
+
+@keyframes rudder-surface-pop-out-top {
+  to { opacity: 0; filter: blur(1px); transform: translateY(var(--motion-distance-small)) scale(0.99); }
+}
+
+@keyframes rudder-modal-in {
+  from { opacity: 0; filter: blur(var(--motion-blur-soft)); scale: 0.96; }
+  to { opacity: 1; filter: blur(0); scale: 1; }
+}
+
+@keyframes rudder-modal-out {
+  to { opacity: 0; filter: blur(1px); scale: 0.98; }
+}
+
+@keyframes rudder-modal-fade-in {
+  from { opacity: 0; filter: blur(var(--motion-blur-soft)); }
+  to { opacity: 1; filter: blur(0); }
+}
+
+@keyframes rudder-modal-fade-out {
+  to { opacity: 0; filter: blur(1px); }
+}
+
+@keyframes rudder-panel-reveal {
+  from { opacity: 0; filter: blur(var(--motion-blur-soft)); transform: translateX(var(--motion-distance-medium)); }
+  to { opacity: 1; filter: blur(0); transform: translateX(0); }
+}
+
+@keyframes rudder-tooltip-in {
+  from { opacity: 0; transform: translateY(var(--motion-distance-small)) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes rudder-tooltip-out {
+  to { opacity: 0; transform: scale(0.98); }
+}
+
+@keyframes rudder-accordion-open {
+  from { height: 0; opacity: 0; }
+  to { height: var(--radix-collapsible-content-height); opacity: 1; }
+}
+
+@keyframes rudder-accordion-close {
+  from { height: var(--radix-collapsible-content-height); opacity: 1; }
+  to { height: 0; opacity: 0; }
+}
+
+@keyframes rudder-skeleton-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+@keyframes rudder-content-reveal {
+  from { opacity: 0; filter: blur(var(--motion-blur-soft)); transform: translateY(var(--motion-distance-small)); }
+  to { opacity: 1; filter: blur(0); transform: translateY(0); }
+}
+
+@keyframes rudder-proposal-compact-in {
+  from {
+    opacity: 0;
+    filter: blur(var(--motion-blur-soft));
+    transform: translateY(var(--motion-distance-small)) scaleY(0.9);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scaleY(1);
+  }
+}
+
+@keyframes rudder-proposal-card-in {
+  from {
+    opacity: 0;
+    filter: blur(var(--motion-blur-soft));
+    transform: translateY(calc(-1 * var(--motion-distance-small))) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rudder-proposal-panel-content-in {
+  from { opacity: 0; transform: translateX(var(--motion-distance-small)); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@property --motion-live-surface-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@property --motion-toast-countdown-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.motion-new-issue-dialog {
+  view-transition-name: new-issue-dialog;
+  transition:
+    opacity var(--motion-duration-standard) var(--motion-ease-standard),
+    scale var(--motion-duration-standard) var(--motion-ease-enter),
+    box-shadow var(--motion-duration-standard) var(--motion-ease-standard);
+  will-change: opacity, scale, box-shadow;
+}
+
+.motion-new-issue-dialog--created {
+  opacity: 0.92;
+  scale: 0.985;
+  box-shadow:
+    0 22px 64px -46px color-mix(in oklab, var(--accent-base) 64%, transparent),
+    inset 0 0 0 1px color-mix(in oklab, var(--accent-base) 34%, transparent);
+}
+
+.motion-new-issue-created-banner {
+  animation: rudder-new-issue-created-banner var(--motion-duration-emphasis) var(--motion-ease-enter) both;
+  will-change: opacity, transform;
+}
+
+::view-transition-old(new-issue-dialog),
+::view-transition-new(new-issue-dialog) {
+  animation-duration: var(--motion-duration-standard);
+  animation-timing-function: var(--motion-ease-enter);
+}
+
+.motion-focus-ring {
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-standard),
+    background-color var(--motion-duration-fast) var(--motion-ease-standard),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-standard);
+}
+
+.motion-list-enter {
+  animation: rudder-list-enter var(--motion-duration-standard) var(--motion-ease-enter) both;
+}
+
+.motion-draft-issue-card {
+  overflow: hidden;
+  max-height: 18rem;
+  transform-origin: center top;
+  transition:
+    max-height var(--motion-duration-standard) var(--motion-ease-exit),
+    opacity var(--motion-duration-standard) var(--motion-ease-exit),
+    transform var(--motion-duration-standard) var(--motion-ease-exit),
+    border-color var(--motion-duration-fast) var(--motion-ease-standard),
+    background-color var(--motion-duration-fast) var(--motion-ease-standard);
+  will-change: max-height, opacity, transform;
+}
+
+.motion-draft-issue-card[data-deleting="true"] {
+  min-height: 0;
+  max-height: 0;
+  pointer-events: none;
+  opacity: 0;
+  border-color: color-mix(in oklab, var(--destructive) 44%, var(--border-soft));
+  background-color: color-mix(in oklab, var(--destructive) 8%, transparent);
+  transform: translateY(8px) scale(0.985);
+}
+
+.motion-state-flash {
+  animation: rudder-state-flash 820ms var(--motion-ease-enter) both;
+}
+
+.motion-live-surface {
+  position: relative;
+}
+
+.motion-live-surface::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  border-radius: inherit;
+  padding: 2px;
+  background:
+    conic-gradient(
+      from var(--motion-live-surface-angle),
+      transparent 0deg 52deg,
+      color-mix(in oklab, var(--accent-base) 22%, transparent) 86deg,
+      color-mix(in oklab, var(--accent-base) 68%, white) 118deg,
+      color-mix(in oklab, var(--accent-base) 24%, transparent) 156deg,
+      transparent 212deg 360deg
+    );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.72;
+  --motion-live-surface-angle: 0deg;
+  animation: rudder-live-surface 2200ms var(--motion-ease-standard) infinite;
+}
+
+.motion-toast-countdown {
+  position: relative;
+}
+
+.motion-toast-countdown::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: -1px;
+  pointer-events: none;
+  border-radius: inherit;
+  padding: 2px;
+  background:
+    conic-gradient(
+      from var(--motion-toast-countdown-angle),
+      transparent 0deg 284deg,
+      color-mix(in oklab, var(--accent-base) 22%, transparent) 306deg,
+      color-mix(in oklab, var(--accent-base) 82%, white) 330deg,
+      color-mix(in oklab, var(--accent-base) 30%, transparent) 350deg,
+      transparent 360deg
+    );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.86;
+  --motion-toast-countdown-angle: 0deg;
+  animation: rudder-toast-countdown var(--motion-toast-countdown-duration) linear both;
+  animation-delay: calc(-1 * var(--motion-toast-countdown-elapsed, 0ms));
+}
+
+.motion-live-dot {
+  position: relative;
+}
+
+.motion-live-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  background: color-mix(in oklab, currentColor 40%, transparent);
+  opacity: 0;
+  animation: rudder-live-dot 1800ms var(--motion-ease-standard) infinite;
+}
+
+.motion-kanban-lane {
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-standard),
+    background-color var(--motion-duration-fast) var(--motion-ease-standard),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-standard);
+}
+
+.motion-kanban-lane[data-over="true"] {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--accent-base) 44%, transparent),
+    0 12px 28px -24px color-mix(in oklab, var(--accent-base) 52%, transparent);
+}
+
+.motion-kanban-card {
+  transition:
+    box-shadow var(--motion-duration-fast) var(--motion-ease-standard),
+    border-color var(--motion-duration-fast) var(--motion-ease-standard),
+    opacity var(--motion-duration-fast) var(--motion-ease-standard),
+    transform var(--motion-duration-fast) var(--motion-ease-standard);
+}
+
+.motion-kanban-card:is(:hover, :focus-within):not([data-dragging="true"]):not([data-overlay="true"]) {
+  border-color: color-mix(in oklab, var(--accent-base) 58%, var(--border));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--accent-base) 34%, transparent),
+    0 12px 30px -26px color-mix(in oklab, var(--accent-base) 56%, transparent);
+}
+
+.motion-kanban-card[data-dragging="true"] {
+  opacity: 0.34;
+}
+
+.motion-kanban-card[data-overlay="true"] {
+  transform: rotate(0.4deg) scale(1.015);
+}
+
+.motion-kanban-card[data-live="true"] {
+  animation: rudder-card-live-highlight 2600ms var(--motion-ease-standard) infinite;
+}
+
+.motion-kanban-card[data-just-dropped="true"] {
+  animation: rudder-card-drop-settle var(--motion-duration-emphasis) var(--motion-ease-enter) both;
+}
+
+.motion-rail-nav {
+  position: relative;
+  --motion-rail-item-height: 56px;
+  --motion-rail-item-gap: 0.125rem;
+}
+
+.motion-rail-active-indicator {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  z-index: 0;
+  width: var(--primary-rail-item-width, 66px);
+  height: var(--motion-rail-item-height);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+  background: rgb(67 88 79 / 0.88);
+  box-shadow:
+    inset 0 0 0 1px rgb(222 244 235 / 0.1),
+    0 10px 24px -20px rgb(15 23 42 / 0.76);
+  transform: translate(
+    calc(-50% + var(--primary-rail-item-shift, 0.25rem)),
+    var(--motion-rail-active-offset, calc(var(--motion-rail-active-index) * (var(--motion-rail-item-height) + var(--motion-rail-item-gap))))
+  );
+  transition:
+    transform var(--motion-duration-standard) var(--motion-ease-enter),
+    opacity var(--motion-duration-fast) var(--motion-ease-standard);
+  will-change: transform;
+}
+
+.motion-context-nav {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  --motion-context-item-height: 2.375rem;
+  --motion-context-item-gap: 0.25rem;
+}
+
+.motion-context-nav--agent-list {
+  --motion-context-item-height: 2.5rem;
+}
+
+.motion-context-nav--project-card-list {
+  --motion-context-item-height: 3.625rem;
+}
+
+.motion-context-active-indicator {
+  position: absolute;
+  top: 0;
+  left: 0.375rem;
+  right: 0.375rem;
+  z-index: 0;
+  height: var(--motion-context-item-height);
+  border: 1px solid color-mix(in oklab, var(--border-soft) 72%, transparent);
+  border-radius: calc(var(--radius-sm) - 1px);
+  pointer-events: none;
+  background: color-mix(in oklab, var(--surface-elevated) 92%, var(--surface-active));
+  box-shadow: 0 10px 24px -22px color-mix(in oklab, var(--accent-base) 42%, transparent);
+  transform: translateY(
+    calc(var(--motion-context-active-index) * (var(--motion-context-item-height) + var(--motion-context-item-gap)))
+  );
+  transition:
+    transform var(--motion-duration-standard) var(--motion-ease-enter),
+    background-color var(--motion-duration-fast) var(--motion-ease-standard),
+    border-color var(--motion-duration-fast) var(--motion-ease-standard),
+    opacity var(--motion-duration-fast) var(--motion-ease-standard);
+  will-change: transform;
+}
+
+.motion-chat-composer-menu-pop {
+  transform-origin: bottom center;
+  animation: rudder-chat-composer-menu-pop 360ms var(--motion-ease-enter) both;
+  will-change: opacity, transform, clip-path, box-shadow;
+}
+
+.motion-chat-composer-menu-pop [data-chat-composer-menu-item] {
+  opacity: 0;
+  transform: translateY(5px) scale(0.985);
+  animation: rudder-chat-composer-menu-item-enter 180ms var(--motion-ease-enter) both;
+  animation-delay: 64ms;
+}
+
+.motion-chat-composer-menu-pop [data-chat-composer-menu-item]:nth-of-type(2) {
+  animation-delay: 102ms;
+}
+
+.motion-chat-composer-menu-pop [data-chat-composer-menu-item]:nth-of-type(3) {
+  animation-delay: 140ms;
+}
+
+.motion-chat-composer-menu-pop [data-chat-composer-menu-item]:nth-of-type(4) {
+  animation-delay: 178ms;
+}
+
+.motion-chat-empty-heading {
+  animation: rudder-chat-empty-heading-enter var(--motion-duration-standard) var(--motion-ease-enter) both;
+  will-change: opacity, transform, filter;
+}
+
+.motion-chat-prompt-flow {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin-bottom: 0.5rem;
+  opacity: 1;
+  transition:
+    grid-template-rows var(--page-slide-dur) var(--page-slide-ease),
+    margin-bottom var(--page-slide-dur) var(--page-slide-ease),
+    opacity var(--motion-duration-fast) var(--motion-ease-exit);
+  will-change: grid-template-rows, opacity;
+}
+
+.motion-chat-prompt-flow[data-state="hidden"] {
+  grid-template-rows: 0fr;
+  margin-bottom: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition-delay: 80ms, 80ms, 0ms;
+}
+
+.motion-chat-prompt-flow-clip {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.motion-chat-prompt-flow-pages {
+  min-height: 11.5rem;
+}
+
+.motion-chat-prompt-options[data-interactive="false"] {
+  pointer-events: none;
+}
+
+.t-page-slide {
+  position: relative;
+}
+
+.t-page-slide .t-page[data-page-id="1"] {
+  --t-page-from-x: calc(var(--page-slide-distance) * -1);
+}
+
+.t-page-slide .t-page[data-page-id="2"] {
+  --t-page-from-x: var(--page-slide-distance);
+}
+
+.t-page-slide .t-page {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(calc(var(--t-page-from-x, 0px) * var(--page-exit-enabled)));
+  filter: blur(calc(var(--page-blur) * var(--page-exit-enabled)));
+  transition:
+    opacity var(--page-fade-dur) var(--page-fade-ease),
+    transform var(--page-slide-dur) var(--page-slide-ease),
+    filter var(--page-slide-dur) var(--page-slide-ease);
+  will-change: opacity, transform, filter;
+}
+
+.t-page-slide[data-page="1"] .t-page[data-page-id="1"],
+.t-page-slide[data-page="2"] .t-page[data-page-id="2"] {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0);
+  filter: blur(0);
+  transition-delay: var(--page-stagger);
+}
+
+.t-stagger-line {
+  display: flex;
+  opacity: 0;
+  transform: translateY(var(--stagger-distance));
+  filter: blur(var(--stagger-blur));
+  transition:
+    opacity var(--stagger-dur) var(--stagger-ease),
+    transform var(--stagger-dur) var(--stagger-ease),
+    filter var(--stagger-dur) var(--stagger-ease);
+  will-change: transform, opacity, filter;
+}
+
+.t-stagger-line--2 { transition-delay: var(--stagger-stagger); }
+.t-stagger-line--3 { transition-delay: calc(var(--stagger-stagger) * 2); }
+.t-stagger-line--4 { transition-delay: calc(var(--stagger-stagger) * 3); }
+
+.t-stagger.is-shown .t-stagger-line {
+  opacity: 1;
+  transform: translateY(0);
+  filter: blur(0);
+}
+
+.t-stagger.is-hiding .t-stagger-line {
+  opacity: 0;
+  transform: translateY(0);
+  filter: blur(0);
+  transition:
+    opacity 200ms ease,
+    transform 0s linear,
+    filter 0s linear;
+  transition-delay: 0s;
+}
+
+.motion-chat-ask-user-answer-pop {
+  transform-origin: bottom right;
+  animation: rudder-chat-ask-user-answer-pop var(--motion-duration-emphasis) var(--motion-ease-enter) both;
+  will-change: opacity, transform, box-shadow;
+}
+
+.motion-chat-empty-recent-conversations {
+  margin-top: 1.25rem;
+  max-height: 26rem;
+  overflow: hidden;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transform-origin: center top;
+  transition:
+    max-height var(--motion-duration-emphasis) var(--motion-ease-standard),
+    margin-top var(--motion-duration-standard) var(--motion-ease-standard),
+    opacity var(--motion-duration-standard) var(--motion-ease-standard),
+    transform var(--motion-duration-standard) var(--motion-ease-standard);
+  will-change: max-height, margin-top, opacity, transform;
+}
+
+.motion-chat-empty-recent-conversations[data-state="open"] {
+  animation: rudder-chat-empty-recent-project-enter var(--motion-duration-standard) var(--motion-ease-enter) both;
+}
+
+.motion-chat-empty-recent-conversations[data-state="closed"] {
+  margin-top: 0;
+  max-height: 0;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-8px) scale(0.992);
+}
+
+.motion-chat-side-panel {
+  transform-origin: right center;
+  animation: rudder-chat-side-panel-enter var(--motion-duration-emphasis) var(--motion-ease-enter) both;
+  will-change: opacity, transform, filter;
+}
+
+.motion-organization-menu-pop {
+  transform-origin: var(--radix-dropdown-menu-content-transform-origin, left top);
+  will-change: opacity, transform, clip-path;
+}
+
+.motion-organization-menu-pop[data-state="open"] {
+  animation: rudder-organization-menu-pop var(--motion-duration-emphasis) var(--motion-ease-enter) both;
+}
+
+.motion-organization-menu-pop[data-state="closed"] {
+  animation: rudder-organization-menu-close var(--motion-duration-fast) var(--motion-ease-exit) both;
+}
+
+.motion-organization-menu-pop[data-state="open"] [data-org-menu-item] {
+  opacity: 0;
+  transform: translateY(4px) scale(0.992);
+  animation: rudder-organization-menu-item-enter 190ms var(--motion-ease-enter) both;
+  animation-delay: var(--motion-org-menu-item-delay, 54ms);
+}
+
+.motion-inline-selector-pop {
+  will-change: opacity, transform, clip-path, box-shadow;
+}
+
+.motion-inline-selector-pop[data-state="open"] {
+  animation: rudder-inline-selector-pop var(--motion-duration-standard) var(--motion-ease-enter) both;
+}
+
+.motion-inline-selector-pop[data-state="closed"] {
+  animation: rudder-inline-selector-close var(--motion-duration-fast) var(--motion-ease-exit) both;
+}
+
+.motion-inline-selector-pop[data-state="open"] [data-inline-entity-option] {
+  opacity: 0;
+  transform: translateY(4px) scale(0.99);
+  animation: rudder-inline-selector-option-enter 180ms var(--motion-ease-enter) both;
+}
+
+.motion-inline-selector-pop[data-state="open"] [data-inline-entity-option]:nth-of-type(2) {
+  animation-delay: 28ms;
+}
+
+.motion-inline-selector-pop[data-state="open"] [data-inline-entity-option]:nth-of-type(3) {
+  animation-delay: 56ms;
+}
+
+.motion-inline-selector-pop[data-state="open"] [data-inline-entity-option]:nth-of-type(4) {
+  animation-delay: 84ms;
+}
+
+.motion-entity-preview-pop {
+  transform-origin: var(--radix-tooltip-content-transform-origin, top center);
+  transition:
+    border-color var(--motion-duration-fast) var(--motion-ease-standard),
+    background-color var(--motion-duration-fast) var(--motion-ease-standard),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-standard);
+  will-change: opacity, transform, filter;
+}
+
+.rudder-entity-preview-card.motion-entity-preview-pop:is([data-state="delayed-open"], [data-state="instant-open"]) {
+  animation: rudder-entity-preview-pop var(--motion-duration-standard) var(--motion-ease-enter) both;
+}
+
+.rudder-entity-preview-card.motion-entity-preview-pop[data-state="closed"] {
+  animation: rudder-entity-preview-close var(--motion-duration-fast) var(--motion-ease-exit) both;
+}
+
+.rudder-entity-preview-wrap > :is(a, button, [role="button"]) {
+  transition:
+    color var(--motion-duration-fast) var(--motion-ease-standard),
+    background-color var(--motion-duration-fast) var(--motion-ease-standard),
+    box-shadow var(--motion-duration-fast) var(--motion-ease-standard),
+    text-decoration-color var(--motion-duration-fast) var(--motion-ease-standard);
+}
+
+.rudder-entity-preview-wrap:is(:hover, :focus-within) > :is(a, button, [role="button"]) {
+  text-decoration-color: currentColor;
+}
+
+.rudder-entity-preview-wrap > :is(a, button, [role="button"]):focus-visible {
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent-base) 10%, transparent);
+}
+
+.motion-disclosure-enter {
+  transform-origin: top;
+  animation: rudder-disclosure-enter var(--motion-duration-standard) var(--motion-ease-enter) both;
+  will-change: opacity, transform, clip-path;
+}
+
+.motion-disclosure-icon {
+  transition: transform var(--motion-duration-fast) var(--motion-ease-standard);
+  will-change: transform;
+}
+
+.motion-disclosure-icon[data-state="open"] {
+  transform: rotate(90deg);
+}
+
+.rudder-text-dots {
+  --rudder-text-dots-duration: 1.2s;
+  --rudder-text-dots-step: 160ms;
+}
+
+.rudder-text-dots__dots {
+  display: inline-grid;
+  grid-template-columns: repeat(3, 0.34em);
+  width: 1.02em;
+  color: currentColor;
+}
+
+.rudder-text-dots__dot {
+  opacity: 0.28;
+  animation: rudder-text-dots-pulse var(--rudder-text-dots-duration) ease-in-out infinite;
+  animation-delay: calc(var(--rudder-text-dot-index) * var(--rudder-text-dots-step));
+  will-change: opacity;
+}
+
+@keyframes rudder-text-dots-pulse {
+  0%,
+  80%,
+  100% {
+    opacity: 0.28;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+@keyframes rudder-new-issue-created-banner {
+  0% {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-8px) scale(0.96);
+  }
+  64% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(2px) scale(1.012);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+@keyframes rudder-list-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes rudder-state-flash {
+  0% {
+    box-shadow: inset 2px 0 0 color-mix(in oklab, var(--accent-base) 78%, transparent);
+    background-color: color-mix(in oklab, var(--accent-soft) 58%, transparent);
+  }
+  100% {
+    box-shadow: inset 0 0 0 transparent;
+    background-color: transparent;
+  }
+}
+
+@keyframes rudder-live-surface {
+  0% {
+    opacity: 0.38;
+    --motion-live-surface-angle: 0deg;
+  }
+  50% {
+    opacity: 0.84;
+  }
+  100% {
+    opacity: 0.38;
+    --motion-live-surface-angle: 360deg;
+  }
+}
+
+@keyframes rudder-toast-countdown {
+  from {
+    --motion-toast-countdown-angle: 0deg;
+  }
+  to {
+    --motion-toast-countdown-angle: 360deg;
+  }
+}
+
+@keyframes rudder-live-dot {
+  0% {
+    opacity: 0.42;
+    transform: scale(0.8);
+  }
+  70%,
+  100% {
+    opacity: 0;
+    transform: scale(2.2);
+  }
+}
+
+@keyframes rudder-card-live-highlight {
+  0%,
+  100% {
+    border-color: color-mix(in oklab, var(--border-soft) 88%, transparent);
+  }
+  50% {
+    border-color: color-mix(in oklab, var(--accent-base) 54%, var(--border-soft));
+  }
+}
+
+@keyframes rudder-card-drop-settle {
+  0% {
+    transform: translateY(-5px) scale(1.008);
+    box-shadow: 0 18px 38px -30px color-mix(in oklab, var(--accent-base) 58%, transparent);
+  }
+  70% {
+    transform: translateY(1px) scale(1);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    box-shadow: none;
+  }
+}
+
+@keyframes rudder-chat-composer-menu-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.94);
+    clip-path: inset(18% 12% 0 12% round var(--radius-lg));
+    box-shadow: 0 10px 24px -24px color-mix(in oklab, var(--accent-base) 48%, transparent);
+  }
+  58% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.018);
+    clip-path: inset(0 0 0 0 round var(--radius-lg));
+    box-shadow: 0 24px 56px -32px color-mix(in oklab, var(--accent-base) 44%, transparent);
+  }
+  82% {
+    opacity: 1;
+    transform: translateY(1px) scale(0.997);
+    clip-path: inset(0 0 0 0 round var(--radius-lg));
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    clip-path: inset(0 0 0 0 round var(--radius-lg));
+    box-shadow: var(--shadow-sm);
+  }
+}
+
+@keyframes rudder-chat-composer-menu-item-enter {
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rudder-chat-empty-heading-enter {
+  0% {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0);
+  }
+}
+
+@keyframes rudder-chat-empty-recent-project-enter {
+  0% {
+    opacity: 0;
+    filter: blur(2px);
+    transform: translateY(10px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rudder-chat-side-panel-enter {
+  0% {
+    opacity: 0;
+    filter: blur(3px);
+    transform: translateX(18px) scale(0.982);
+  }
+  58% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateX(-2px) scale(1.004);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes rudder-chat-ask-user-answer-pop {
+  0% {
+    opacity: 0;
+    transform: translate3d(18px, 28px, 0) scale(0.94);
+    box-shadow: 0 8px 20px -22px color-mix(in oklab, var(--accent-base) 38%, transparent);
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(-2px, -4px, 0) scale(1.018);
+    box-shadow: 0 22px 56px -32px color-mix(in oklab, var(--accent-base) 48%, transparent);
+  }
+  82% {
+    opacity: 1;
+    transform: translate3d(0, 1px, 0) scale(0.997);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    box-shadow: var(--shadow-sm);
+  }
+}
+
+@keyframes rudder-organization-menu-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.96);
+    clip-path: inset(0 16% 100% 0 round var(--radius-md));
+  }
+  54% {
+    opacity: 1;
+    transform: translateY(2px) scale(1.012);
+    clip-path: inset(0 0 0 0 round var(--radius-md));
+  }
+  78% {
+    opacity: 1;
+    transform: translateY(-1px) scale(0.997);
+    clip-path: inset(0 0 0 0 round var(--radius-md));
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    clip-path: inset(0 0 0 0 round var(--radius-md));
+  }
+}
+
+@keyframes rudder-organization-menu-close {
+  to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.985);
+  }
+}
+
+@keyframes rudder-inline-selector-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(7px) scale(0.97);
+    clip-path: inset(8% 8% 12% 8% round var(--radius-md));
+    box-shadow: 0 10px 24px -24px color-mix(in oklab, var(--accent-base) 44%, transparent);
+  }
+  62% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.008);
+    clip-path: inset(0 0 0 0 round var(--radius-md));
+    box-shadow: 0 20px 48px -32px color-mix(in oklab, var(--accent-base) 44%, transparent);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    clip-path: inset(0 0 0 0 round var(--radius-md));
+  }
+}
+
+@keyframes rudder-inline-selector-close {
+  to {
+    opacity: 0;
+    transform: translateY(3px) scale(0.985);
+  }
+}
+
+@keyframes rudder-inline-selector-option-enter {
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rudder-organization-menu-item-enter {
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes rudder-entity-preview-pop {
+  0% {
+    opacity: 0;
+    filter: blur(2px);
+    transform: translate3d(0, -6px, 0) scale(0.97);
+  }
+
+  68% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 1px, 0) scale(1.006);
+  }
+
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes rudder-entity-preview-close {
+  from {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  to {
+    opacity: 0;
+    filter: blur(1px);
+    transform: translate3d(0, -4px, 0) scale(0.985);
+  }
+}
+
+@keyframes rudder-disclosure-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px) scaleY(0.985);
+    clip-path: inset(0 0 100% 0 round var(--radius-md));
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scaleY(1);
+    clip-path: inset(0 0 0 0 round var(--radius-md));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .motion-surface-pop,
+  .motion-modal,
+  .motion-panel-reveal,
+  .motion-tooltip,
+  .motion-accordion-content,
+  .motion-skeleton,
+  .motion-content-reveal,
+  .motion-list-enter,
+  .motion-new-issue-created-banner,
+  .motion-state-flash,
+  .motion-live-surface::before,
+  .motion-toast-countdown::before,
+  .motion-live-dot::after,
+  .motion-kanban-card[data-live="true"],
+  .motion-kanban-card[data-just-dropped="true"],
+  .motion-chat-composer-menu-pop,
+  .motion-chat-composer-menu-pop [data-chat-composer-menu-item],
+  .motion-chat-side-panel,
+  .motion-chat-empty-heading,
+  .t-stagger-line,
+  .t-page-slide .t-page,
+  .motion-chat-ask-user-answer-pop,
+  .motion-chat-empty-recent-conversations,
+  .motion-chat-prompt-flow,
+  .motion-organization-menu-pop,
+  .motion-organization-menu-pop [data-org-menu-item],
+  .motion-entity-preview-pop,
+  .motion-disclosure-enter,
+  .chat-proposal-compact,
+  .chat-review-block--inline,
+  .chat-review-block--side-panel,
+  .rudder-text-dots__dot {
+    animation: none !important;
+  }
+
+  .rudder-text-dots__dot {
+    opacity: 1;
+  }
+
+  .motion-focus-ring,
+  .motion-resize,
+  .motion-comment-composer-height,
+  .motion-markdown-block-hover,
+  .motion-grid-collapse,
+  .motion-new-issue-dialog,
+  .motion-kanban-lane,
+  .motion-kanban-card,
+  .motion-draft-issue-card,
+  .motion-chat-empty-recent-conversations,
+  .motion-chat-prompt-flow,
+  .t-page-slide .t-page,
+  .t-stagger-line,
+  .motion-rail-active-indicator,
+  .motion-context-active-indicator,
+  .motion-entity-preview-pop,
+  .rudder-entity-preview-wrap > :is(a, button, [role="button"]),
+  .motion-disclosure-icon {
+    transition: none !important;
+  }
+
+  .t-stagger-line,
+  .t-page-slide .t-page {
+    filter: none !important;
+    transform: none !important;
+  }
+
+  .motion-live-surface::before {
+    opacity: 0.48;
+  }
+
+  .motion-toast-countdown::before {
+    opacity: 0.62;
+    --motion-toast-countdown-angle: 0deg;
+  }
+
+  .motion-draft-issue-card[data-deleting="true"] {
+    max-height: 0 !important;
+    transform: none !important;
+  }
+
+  .motion-new-issue-dialog--created {
+    opacity: 1 !important;
+    scale: 1 !important;
+  }
+
+  ::view-transition-old(new-issue-dialog),
+  ::view-transition-new(new-issue-dialog) {
+    animation: none !important;
+  }
+
+  .motion-new-issue-created-banner,
+  .motion-chat-composer-menu-pop,
+  .motion-chat-composer-menu-pop [data-chat-composer-menu-item],
+  .motion-chat-side-panel,
+  .motion-chat-empty-heading,
+  .motion-organization-menu-pop,
+  .motion-organization-menu-pop [data-org-menu-item],
+  .motion-entity-preview-pop,
+  .motion-disclosure-enter {
+    opacity: 1 !important;
+    transform: none !important;
+    scale: 1 !important;
+    clip-path: none !important;
+    filter: none !important;
+  }
+}

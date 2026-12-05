@@ -1,0 +1,352 @@
+import { computeDerivedRoadmapNodeStates } from "@/lib/roadmap-derived";
+import type {
+  LongTermDetail,
+  LongTermFrontierSummary,
+  LongTermKnowledgeItem,
+  LongTermListItem,
+  LongTermLifecycle,
+  LongTermWorkLinkEnriched,
+  RoadmapDependency,
+  RoadmapNode,
+  RoadmapNodeResolution,
+  RoadmapNodeType,
+  RoadmapSnapshot,
+  RoadmapStage,
+} from "@collwe/shared";
+
+export const LOCAL_LONGTERM_ORG_ID = "local";
+
+export type BoardGoalRow = {
+  id: string;
+  title: string;
+  status: string;
+  updated_at?: number;
+};
+
+export type BoardTask = {
+  id: string;
+  identifier?: string;
+  title?: string;
+  status?: string;
+  phase?: string;
+  kind?: string;
+  objective?: string;
+  rationale?: string;
+  routeValid?: boolean | null;
+  upstream?: { id: string; identifier?: string; title?: string; status?: string }[];
+};
+
+export type BoardGoalView = {
+  id: string;
+  title?: string;
+  goal?: string;
+  status?: string;
+  ownerSessionId?: string;
+  dshSessionId?: string | null;
+  map?: {
+    destination?: string;
+    notes?: string;
+    constraints?: string[];
+    fog?: unknown[];
+    outOfScope?: string[];
+    decisions?: { taskId: string; title: string; answer: string }[];
+  };
+  frontier?: { id: string; identifier?: string; title?: string }[];
+  tasks?: BoardTask[];
+  milestones?: unknown[];
+  runs?: unknown[];
+  budget?: { scope?: string; modelRoute?: string };
+  modelRoute?: string;
+  modelCalls?: number;
+  callsLeft?: number;
+  wait?: { at: number; reason: string } | null;
+  finalReport?: string | null;
+  counts?: { running?: number; reviewing?: number; blocked?: number };
+};
+
+export type BoardResponse = {
+  revision?: number;
+  goals: BoardGoalRow[];
+  goal: BoardGoalView | null;
+  running?: boolean;
+};
+
+let boardSnapshot: BoardResponse | null = null;
+
+export function publishBoardSnapshot(next: BoardResponse) {
+  boardSnapshot = next;
+}
+
+export function getBoardSnapshot(): BoardResponse | null {
+  return boardSnapshot;
+}
+
+function nowDate(value?: number): Date {
+  return typeof value === "number" && Number.isFinite(value) ? new Date(value) : new Date();
+}
+
+function goalLifecycle(status?: string): LongTermLifecycle {
+  if (status === "completed" || status === "exhausted" || status === "failed" || status === "cancelled") {
+    return "completed";
+  }
+  return "active";
+}
+
+function shortRefForGoal(goal: BoardGoalRow | BoardGoalView): string {
+  return goal.id;
+}
+
+function taskNodeType(kind?: string): RoadmapNodeType {
+  if (kind === "investigate") return "research";
+  if (kind === "decision") return "discussion";
+  if (kind === "prototype") return "prototype";
+  return "task";
+}
+
+function taskResolution(task: BoardTask): RoadmapNodeResolution {
+  if (task.status === "done") return "resolved";
+  if (task.status === "canceled" || task.status === "cancelled") return "discarded";
+  return "unresolved";
+}
+
+function taskNumber(task: BoardTask, index: number): number {
+  const id = task.identifier ?? "";
+  const match = /-(\d+)$/.exec(id);
+  if (match) return Number.parseInt(match[1]!, 10);
+  return index + 1;
+}
+
+function fogItems(goalId: string, fog: unknown[]): LongTermKnowledgeItem[] {
+  return fog.map((entry, index) => {
+    const title =
+      typeof entry === "string"
+        ? entry
+        : entry && typeof entry === "object" && "text" in entry
+          ? String((entry as { text?: string }).text ?? "")
+          : String(entry ?? "");
+    const stamp = nowDate();
+    return {
+      id: `fog-${goalId}-${index}`,
+      orgId: LOCAL_LONGTERM_ORG_ID,
+      longTermId: goalId,
+      kind: "fog",
+      title,
+      body: null,
+      status: "open",
+      resolvedAt: null,
+      resolutionNote: null,
+      supersededById: null,
+      sortOrder: index,
+      createdByActorType: null,
+      createdByActorId: null,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+  });
+}
+
+function decisionItems(
+  goalId: string,
+  decisions: { taskId: string; title: string; answer: string }[],
+): LongTermKnowledgeItem[] {
+  return decisions.map((item, index) => {
+    const stamp = nowDate();
+    return {
+      id: `decision-${item.taskId}`,
+      orgId: LOCAL_LONGTERM_ORG_ID,
+      longTermId: goalId,
+      kind: "decision",
+      title: item.title,
+      body: item.answer,
+      status: "active",
+      resolvedAt: null,
+      resolutionNote: null,
+      supersededById: null,
+      sortOrder: index,
+      createdByActorType: null,
+      createdByActorId: null,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+  });
+}
+
+function workLinksFromTasks(goalId: string, tasks: BoardTask[]): LongTermWorkLinkEnriched[] {
+  const stamp = nowDate();
+  return tasks.map((task, index) => ({
+    id: `link-${task.id}`,
+    orgId: LOCAL_LONGTERM_ORG_ID,
+    longTermId: goalId,
+    nodeId: task.id,
+    workType: "issue",
+    workId: task.id,
+    workTitle: task.title ?? null,
+    workStatus: task.phase ?? task.status ?? null,
+    longTermShortRef: goalId,
+    longTermTitle: null,
+    nodeShortRef: task.identifier ?? null,
+    nodeTitle: task.title ?? null,
+    createdByActorType: null,
+    createdByActorId: null,
+    createdAt: stamp,
+  })) as LongTermWorkLinkEnriched[];
+}
+
+function frontierSummaries(tasks: BoardTask[], frontierIds: Set<string>): LongTermFrontierSummary[] {
+  return tasks
+    .filter((task) => frontierIds.has(task.id))
+    .map((task, index) => ({
+      id: task.id,
+      number: taskNumber(task, index),
+      shortRef: task.identifier ?? task.id,
+      title: task.title ?? task.id,
+      nodeType: taskNodeType(task.kind),
+    }));
+}
+
+export function boardToRoadmap(goal: BoardGoalView): RoadmapSnapshot {
+  const tasks = goal.tasks ?? [];
+  const graphNodes = tasks.map((task, index) => ({
+    id: task.id,
+    number: taskNumber(task, index),
+    title: task.title ?? task.id,
+    nodeType: taskNodeType(task.kind),
+    resolution: taskResolution(task),
+  }));
+  const dependencies: RoadmapDependency[] = [];
+  for (const task of tasks) {
+    for (const upstream of task.upstream ?? []) {
+      dependencies.push({
+        id: `${upstream.id}->${task.id}`,
+        orgId: LOCAL_LONGTERM_ORG_ID,
+        longTermId: goal.id,
+        fromNodeId: upstream.id,
+        toNodeId: task.id,
+        createdAt: nowDate(),
+      });
+    }
+  }
+  const derived = computeDerivedRoadmapNodeStates(graphNodes, dependencies);
+  const stages: RoadmapStage[] = [];
+  const nodes: RoadmapNode[] = tasks.map((task, index) => {
+    const state = derived.get(task.id);
+    const stamp = nowDate();
+    return {
+      id: task.id,
+      orgId: LOCAL_LONGTERM_ORG_ID,
+      longTermId: goal.id,
+      number: taskNumber(task, index),
+      shortRef: task.identifier ?? task.id,
+      title: task.title ?? task.id,
+      nodeType: taskNodeType(task.kind),
+      goal: task.objective ?? null,
+      constraints: null,
+      expectedOutput: null,
+      priority: null,
+      importance: null,
+      expectedCompletionAt: null,
+      stageId: null,
+      resolution: taskResolution(task),
+      resolutionNote: task.rationale ?? null,
+      resolvedAt: task.status === "done" ? stamp : null,
+      discardReason: null,
+      discardedAt: task.status === "canceled" || task.status === "cancelled" ? stamp : null,
+      layout: null,
+      isFrontier: state?.isFrontier ?? false,
+      isBlocked: state?.isBlocked ?? false,
+      blockedBy: state?.blockedBy ?? [],
+      blocks: state?.blocks ?? [],
+      hasDiscardedPrerequisite: state?.hasDiscardedPrerequisite ?? false,
+      createdByActorType: null,
+      createdByActorId: null,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+  });
+  return { nodes, dependencies, stages };
+}
+
+export function boardToDetail(goal: BoardGoalView): LongTermDetail {
+  const stamp = nowDate();
+  const map = goal.map ?? {};
+  const fogRaw = Array.isArray(map.fog) ? map.fog : [];
+  const tasks = goal.tasks ?? [];
+  const roadmap = boardToRoadmap(goal);
+  const frontierIds = new Set(
+    roadmap.nodes.filter((node) => node.isFrontier).map((node) => node.id),
+  );
+  const constraintsText =
+    Array.isArray(map.constraints) && map.constraints.length > 0 ? map.constraints.join("\n") : null;
+
+  return {
+    id: goal.id,
+    orgId: LOCAL_LONGTERM_ORG_ID,
+    number: 1,
+    shortRef: shortRefForGoal(goal),
+    title: goal.title ?? "未命名",
+    description: map.notes?.trim() || null,
+    goal: map.destination ?? goal.goal ?? null,
+    background: map.notes?.trim() || null,
+    constraints: constraintsText,
+    finalExpectedOutput: null,
+    workspaceRelativePath: ".",
+    lifecycle: goalLifecycle(goal.status),
+    completionApprovalId: null,
+    completedAt: goalLifecycle(goal.status) === "completed" ? stamp : null,
+    archivedAt: null,
+    createdByActorType: null,
+    createdByActorId: null,
+    createdAt: stamp,
+    updatedAt: stamp,
+    checklist: [],
+    known: [],
+    fog: fogItems(goal.id, fogRaw),
+    decisions: decisionItems(goal.id, map.decisions ?? []),
+    context: [],
+    links: workLinksFromTasks(goal.id, tasks),
+    frontier: frontierSummaries(tasks, frontierIds),
+  };
+}
+
+export function boardToListItems(board: BoardResponse, activeGoal?: BoardGoalView | null): LongTermListItem[] {
+  const detail = activeGoal ?? board.goal;
+  return board.goals.map((row, index) => {
+    const stamp = nowDate(row.updated_at);
+    const isActive = detail?.id === row.id;
+    const fogCount = isActive && detail?.map?.fog ? detail.map.fog.length : 0;
+    const frontierCount = isActive && detail ? boardToRoadmap(detail).nodes.filter((n) => n.isFrontier).length : 0;
+    return {
+      id: row.id,
+      number: index + 1,
+      shortRef: shortRefForGoal(row),
+      title: row.title,
+      description: isActive ? detail?.map?.notes ?? null : null,
+      lifecycle: goalLifecycle(row.status),
+      archivedAt: null,
+      pinnedAt: null,
+      frontierCount,
+      openFogCount: fogCount,
+      updatedAt: stamp,
+    };
+  });
+}
+
+export function resolveBoardGoal(board: BoardResponse, routeRef: string): BoardGoalView | null {
+  if (board.goal && (board.goal.id === routeRef || shortRefForGoal(board.goal) === routeRef)) {
+    return board.goal;
+  }
+  const row = board.goals.find((goal) => goal.id === routeRef);
+  if (row && board.goal?.id === row.id) return board.goal;
+  return null;
+}
+
+export async function fetchBoard(goalId?: string | null): Promise<BoardResponse> {
+  const suffix = goalId ? `?id=${encodeURIComponent(goalId)}` : "";
+  const response = await fetch(`/api/longterm/board${suffix}`, { credentials: "same-origin" });
+  if (!response.ok) {
+    throw new Error(`长期看板读取失败 ${response.status}`);
+  }
+  const body = (await response.json()) as BoardResponse;
+  publishBoardSnapshot(body);
+  return body;
+}

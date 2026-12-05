@@ -1,0 +1,61 @@
+{
+  "sourceRepo": "https://github.com/sgly2004/Collwe",
+  "sourceRef": "920709366690ea7a075abafade517e1e604ecb05",
+  "referenceCheckout": "reference/collwe",
+  "items": [
+    {
+      "symbol": "index.css + motion.css + ThemeContext + components/ui",
+      "source": "ui/src/index.css, ui/src/motion.css, ui/src/context/ThemeContext.tsx, ui/src/components/ui/",
+      "target": "presentation/src/",
+      "kept": "CSS tokens, control-hover, motion classes, button variants, radix primitives",
+      "changed": "I18n locale falls back to zh-CN because this host has no CollWe health.uiLocale",
+      "route": "/design-guide",
+      "test": "vite build; DesignGuide is a route in HarnessApp"
+    },
+    {
+      "symbol": "PrimaryRail web branch + Layout workspace shell + ContextItem + SlidingContextNav + WorkspaceContextColumnHeader",
+      "source": "ui/src/components/PrimaryRail.tsx, ui/src/components/Layout.tsx, ui/src/components/ThreeColumnContextSidebar.parts.tsx, ui/src/components/WorkspaceContextColumnHeader.tsx",
+      "target": "presentation/src/shell/PrimaryRail.tsx, presentation/src/shell/AppShell.tsx, presentation/src/shell/ContextNav.tsx, presentation/src/components/WorkspaceContextColumnHeader.tsx",
+      "kept": "rail classNames, active indicator offset formula, workspace-shell cards, column resizer",
+      "changed": "nav items are 协作/任务/长期 | 上下文/插件 plus settings gear; org switcher, agents, calendar, library, avatar removed",
+      "route": "/tasks",
+      "test": "browser http://127.0.0.1:5174/tasks shows primary rail and three-column shell"
+    },
+    {
+      "symbol": "KanbanBoard",
+      "source": "ui/src/components/KanbanBoard.tsx",
+      "target": "presentation/src/components/KanbanBoard.tsx",
+      "kept": "lane surfaces, card markup, column chrome",
+      "changed": "dragEnabled=false because /api/longterm has no status migration; issues come from taskToKanbanIssue",
+      "route": "/tasks",
+      "test": "browser loaded /api/longterm/tasks and rendered L01-1 in the done lane"
+    },
+    {
+      "symbol": "ContextCardRow",
+      "source": "ui/src/features/context/cards/ContextCardRow.tsx",
+      "target": "presentation/src/features/context/cards/ContextCardRow.tsx",
+      "kept": "card tile classNames, collapsed/read/edit states, mention body, timeline evidence",
+      "changed": "RawRecord mapped at the page boundary; readOnly because patch/delete are not on the context plugin yet; captureMedia stays empty",
+      "route": "/context",
+      "test": "browser rendered two live records inside .context-card-tile, including the port-number note"
+    },
+    {
+      "symbol": "LongTermRoadmapPathGraph",
+      "source": "ui/src/features/long-term/LongTermRoadmapPathGraph.tsx",
+      "target": "presentation/src/features/long-term/LongTermRoadmapPathGraph.tsx",
+      "kept": "lane layout, wire SVG, path list and node inspector",
+      "changed": "route param read from the splat so /long-term/:id opens the detail pane; board tasks become roadmap nodes; writes stay read-only",
+      "route": "/long-term/LT-0001?tab=roadmap",
+      "test": "browser showed the path graph for LT-0001 with L01-1 through L01-7 and the colored wire"
+    },
+    {
+      "symbol": "SettingsScaffold + QuickCaptureOverlay",
+      "source": "ui/src/components/settings/SettingsScaffold.tsx, ui/src/features/quick-capture/",
+      "target": "presentation/src/components/settings/SettingsScaffold.tsx, presentation/src/features/quick-capture/",
+      "kept": "settings section markup and the corner overlay shell",
+      "changed": "appearance writes ThemeContext; capture overview reads /api/schedules and /api/secretary; meeting recording removed",
+      "route": "/settings/appearance",
+      "test": "appearance choices render and switch the base color; the overlay opened and listed the real secretary inbox"
+    }
+  ]
+}

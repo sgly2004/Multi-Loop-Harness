@@ -1,4 +1,7 @@
 deepseek-harness/
+reference/collwe/
+presentation/node_modules/
+presentation/dist/
 .dsh-home/
 .agents-home/
 .tools/
