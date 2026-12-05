@@ -1,0 +1,14 @@
+{
+  "name": "@local/dsh-context",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "原始记录：主动采集、本机时间线、订阅和本地反馈。",
+  "exports": {
+    ".": "./src/index.ts",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["src", "locale", "icon.svg", "cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

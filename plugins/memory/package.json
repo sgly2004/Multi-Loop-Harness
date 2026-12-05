@@ -1,0 +1,14 @@
+{
+  "name": "@local/dsh-memory",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "笔记、wiki、核心记忆和整理。",
+  "exports": {
+    ".": "./src/index.ts",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["src", "vendor", "locale", "icon.svg", "cordis.patch.yml", "NOTICE.md"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

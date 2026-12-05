@@ -1,0 +1,14 @@
+{
+  "name": "@local/dsh-super-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "秘书：具体化要求、传达和汇报。",
+  "exports": {
+    ".": "./src/index.ts",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["src", "skills", "locale", "icon.svg", "cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

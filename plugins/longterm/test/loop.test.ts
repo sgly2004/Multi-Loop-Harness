@@ -103,9 +103,17 @@ test('场景 C：权限、幂等、预算、重启和停止', async () => {
   })
   assert.ok(blocked.skillBlock)
   assert.throws(() => store.claimExecutor(created.id, blocked.taskId), (error: LoopError) => error.code === 'SKILL')
-  assert.throws(() => store.createTask(created.id, owner.sessionId, {
+  const split = store.createTask(created.id, owner.sessionId, {
     title: '换模型', kind: 'execution', objective: 'x', rationale: 'x',
     executor: { ...role('执行', 'investigate', 'x'), modelRoute: 'grok-expensive' },
+    reviewer: { ...role('验收', 'independent-review', 'x'), modelRoute: 'composer-2.5' },
+  })
+  const splitMeta = store.meta(split.taskId)
+  assert.equal(JSON.parse(String(splitMeta['executor_json'])).modelRoute, 'grok-expensive')
+  assert.equal(JSON.parse(String(splitMeta['reviewer_json'])).modelRoute, 'composer-2.5')
+  assert.throws(() => store.createTask(created.id, owner.sessionId, {
+    title: '没模型', kind: 'execution', objective: 'x', rationale: 'x',
+    executor: { ...role('执行', 'investigate', 'x'), modelRoute: '' },
     reviewer: role('验收', 'independent-review', 'x'),
   }), (error: LoopError) => error.code === 'ROUTE')
 

@@ -1226,7 +1226,8 @@ export class LongTermStore {
     const fields = spec.outputContract?.requiredFields ?? []
     const artifacts = spec.outputContract?.requiredArtifacts ?? []
     if (fields.length + artifacts.length === 0) throw new LoopError('CONTRACT', 'output contract 不能为空')
-    if (spec.modelRoute !== route) throw new LoopError('ROUTE', `模型必须保持 ${route}，不能改成 ${spec.modelRoute}`)
+    if (!spec.modelRoute?.trim()) throw new LoopError('ROUTE', '执行和验收都要写明各自的模型')
+    void route
   }
 
   private nid(prefix: string, name: string): string {

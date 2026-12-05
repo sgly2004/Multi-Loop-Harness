@@ -8,6 +8,10 @@ DeepSeek Harness 之外的长期 Agent 循环。官方运行时是本地的 `dee
 - `plugins/wayfinder`：Long term 在 DSH 里的入口
 - `plugins/taskboard`：复用 DSH-taskboard 的任务存储、关系和状态
 - `plugins/llm-cursor-cli`：Cursor CLI 模型适配
+- `plugins/context`：原始记录
+- `plugins/memory`：笔记、wiki、核心记忆和整理
+- `plugins/super-agent`：秘书
+- `plugins/shell`：三栏工作台
 
 ## 已停用
 

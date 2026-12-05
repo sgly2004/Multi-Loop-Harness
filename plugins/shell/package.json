@@ -1,0 +1,22 @@
+{
+  "name": "@local/dsh-shell",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "三栏工作台：协作、任务、长期、上下文、插件和设置。",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["src", "client.js", "locale", "icon.svg", "cordis.patch.yml"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar", "@deepseek-ai/dsh-client-ui-workspace"]
+    }
+  }
+}

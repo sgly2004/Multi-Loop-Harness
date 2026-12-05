@@ -317,7 +317,7 @@ export class LongTermEngine {
       take()
       const prompt = executorPrompt(this.store, goalId, executor, claimed.dir, workspace, attemptNo, prior?.defects_json, resume)
       const runId = this.store.recordRun({
-        longTermId: goalId, role: 'executor', taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, modelRoute: mandate.modelRoute, state: 'running',
+        longTermId: goalId, role: 'executor', taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, modelRoute: executor.modelRoute, state: 'running',
       })
       let reply: RoleReply
       try {
@@ -325,7 +325,7 @@ export class LongTermEngine {
           role: 'executor',
           cwd: workspace,
           tools: mandate.allowedTools.some(tool => tool === 'write' || tool === 'shell'),
-          modelRoute: mandate.modelRoute,
+          modelRoute: executor.modelRoute,
           goalId,
           attemptId: claimed.attemptId,
           resumeSessionId: resume,
@@ -483,7 +483,7 @@ export class LongTermEngine {
       return
     }
     const runId = this.store.recordRun({
-      longTermId: goalId, role: 'reviewer', taskId, attemptId: bound.attemptId, sessionId: bound.sessionId, modelRoute: mandate.modelRoute, state: 'running',
+      longTermId: goalId, role: 'reviewer', taskId, attemptId: bound.attemptId, sessionId: bound.sessionId, modelRoute: reviewer.modelRoute, state: 'running',
     })
     let reply: RoleReply
     try {
@@ -491,7 +491,7 @@ export class LongTermEngine {
         role: 'reviewer',
         cwd: workspace,
         tools: false,
-        modelRoute: mandate.modelRoute,
+        modelRoute: reviewer.modelRoute,
         goalId,
         attemptId: bound.attemptId,
         prompt,
@@ -658,9 +658,9 @@ export function ownerPrompt(store: LongTermStore, goalId: string, events: unknow
   const workspace = String(store.goal(goalId)['workspace'])
   return [
     '你是该长程目标的唯一维护者，不是一次性规划者。先确定 Destination。只给已经清楚的问题建 ticket。Fog 保持未说清的未知。',
-    '每个任务都要设计 executor 和 reviewer 的 role、instruction、skills、inputRefs、outputContract、acceptanceCriteria，并且 modelRoute 必须等于授权模型。',
+    '每个任务都要设计 executor 和 reviewer 的 role、instruction、skills、inputRefs、outputContract、acceptanceCriteria。executor.modelRoute 和 reviewer.modelRoute 各自指定，可以不同；Owner 仍使用授权模型。',
     '任务结束后根据实际提交改地图和依赖。通过不等于继续原路线。routeValid 为 false 表示交付曾经通过，但决定已变，不能再当作当前依据。看到 decision.invalidated 要改依赖或新开任务，不要把失效结果写成仍然有效。证据不够就结束，不要编造正结果。',
-    '只输出一个 JSON 对象。示例：{"map":{"destination":"...","fog":["还不知道的一点"],"outOfScope":["不做的事"]},"actions":[{"type":"create_task","title":"...","kind":"decision","objective":"...","rationale":"...","dependsOn":[],"executor":{"role":"...","instruction":"...","skills":["investigate"],"inputRefs":["workspace"],"outputContract":{"requiredFields":["result"],"requiredArtifacts":["submission.json"]},"acceptanceCriteria":["有 result"],"modelRoute":"必须等于授权模型"},"reviewer":{"role":"...","instruction":"只检查提交，不要补结果","skills":["independent-review"],"inputRefs":["submission"],"outputContract":{"requiredFields":["verdict"]},"acceptanceCriteria":["证据和结论一致"],"modelRoute":"必须等于授权模型"}},{"type":"dispatch_ready"}]}',
+    '只输出一个 JSON 对象。示例：{"map":{"destination":"...","fog":["还不知道的一点"],"outOfScope":["不做的事"]},"actions":[{"type":"create_task","title":"...","kind":"decision","objective":"...","rationale":"...","dependsOn":[],"executor":{"role":"...","instruction":"...","skills":["investigate"],"inputRefs":["workspace"],"outputContract":{"requiredFields":["result"],"requiredArtifacts":["submission.json"]},"acceptanceCriteria":["有 result"],"modelRoute":"执行模型"},"reviewer":{"role":"...","instruction":"只检查提交，不要补结果","skills":["independent-review"],"inputRefs":["submission"],"outputContract":{"requiredFields":["verdict"]},"acceptanceCriteria":["证据和结论一致"],"modelRoute":"验收模型"}},{"type":"dispatch_ready"}]}',
     '等待用 {"type":"wait","minutes":1,"reason":"为什么现在不能继续"}，minutes 至少为 1，宿主到点自己继续。阶段汇报用 {"type":"milestone","title":"...","body":"..."}。结束用 {"type":"finish","status":"completed","report":"..."}。',
     `授权模型：${view.budget.modelRoute}。剩余调用：${view.callsLeft}。`,
     `工作区文件：${listWorkspace(workspace).join(', ') || '（空）'}`,

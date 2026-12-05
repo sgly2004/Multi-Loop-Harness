@@ -1,4 +1,7 @@
 import { defineTool } from '../../../deepseek-harness/packages/core/tools/lib/index.js'
+import { registerContextTools } from '../../context/src/index.ts'
+import { registerMemoryTools } from '../../memory/src/index.ts'
+import { registerSecretaryTools } from '../../super-agent/src/index.ts'
 import { LoopError } from './errors.ts'
 import { arm, dispatchGoal, runtime, startRun, stopGoal, type LongTermConfig } from './host.ts'
 import type { GoalMap, RoleSpec } from './store.ts'
@@ -201,4 +204,7 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
       }
     },
   }))
+  registerContextTools(ctx, defineTool)
+  registerMemoryTools(ctx, defineTool)
+  registerSecretaryTools(ctx, defineTool)
 }

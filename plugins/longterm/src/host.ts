@@ -96,6 +96,15 @@ export interface LongTermConfig {
 }
 
 let current: { store: LongTermStore, engine: LongTermEngine, config: LongTermConfig, services?: DshServices } | undefined
+const loopWatchers: ((event: { goalId: string, taskId?: string, status?: string, kind: 'note' | 'terminal' }) => void)[] = []
+
+export function subscribeLoopEvents(listener: (event: { goalId: string, taskId?: string, status?: string, kind: 'note' | 'terminal' }) => void): () => void {
+  loopWatchers.push(listener)
+  return () => {
+    const index = loopWatchers.indexOf(listener)
+    if (index >= 0) loopWatchers.splice(index, 1)
+  }
+}
 const jobs = new Map<string, Promise<unknown>>()
 
 export function runtime(config: LongTermConfig | undefined, services?: DshServices) {
@@ -105,10 +114,13 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
   mkdirSync(dirname(dataDir), { recursive: true })
   const store = new LongTermStore(dataDir)
   store.activeGoalIds = () => [...jobs.keys()]
-  store.onEvent = () => {}
+  store.onEvent = goalId => { for (const listener of loopWatchers) listener({ goalId, kind: 'note' }) }
   store.recover()
   const engine = new LongTermEngine(store, join(dirname(dataDir), 'loop.jsonl'))
-  engine.onTerminal = (goalId, taskId, status) => { void notifyResult(goalId, taskId, status) }
+  engine.onTerminal = (goalId, taskId, status) => {
+    void notifyResult(goalId, taskId, status)
+    for (const listener of loopWatchers) listener({ goalId, taskId, status, kind: 'terminal' })
+  }
   current = { store, engine, config: config ?? {}, services }
   if (services?.sessionController && services.agents && services.sessions) {
     store.deliverNotice = (goalId, milestoneId, body) => deliverMilestone(goalId, milestoneId, body)
@@ -190,6 +202,68 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
       if (!id) return json({ error: '缺少 id' }, 400)
       startRun(id)
       return json({ id, started: true })
+    },
+  })
+  ctx.connection.fetch.register({
+    path: '/api/longterm/tasks',
+    methods: ['GET', 'POST'],
+    requestBody: 'buffered',
+    fetch: async request => {
+      if (request.method === 'GET') {
+        const goals = app.store.db.prepare('SELECT id FROM lt_goals').all() as { id: string }[]
+        const tasks = goals.flatMap(goal => {
+          const view = app.store.view(goal.id) as { id: string, title: string, tasks: Record<string, unknown>[] }
+          return view.tasks.map(task => ({ ...task, longTermId: view.id, longTermTitle: view.title }))
+        })
+        return json(tasks)
+      }
+      const body = await request.json() as {
+        title?: string, objective?: string, workspace?: string, longTermId?: string,
+        executorModel?: string, reviewerModel?: string, executorInstruction?: string, reviewerInstruction?: string,
+        priority?: string,
+      }
+      try {
+        const model = app.config.model || 'composer-2.5'
+        let goalId = body.longTermId || ''
+        if (!goalId) {
+          const created = app.store.createGoal({
+            actorId: 'user:local',
+            title: String(body.title || '').trim(),
+            goal: String(body.objective || '').trim(),
+            workspace: String(body.workspace || process.cwd()),
+            mandate: { scope: '用户创建的任务', allowedTools: ['read', 'shell'], maxModelCalls: app.config.maxModelCalls ?? 24, concurrency: 2, modelRoute: model },
+          })
+          goalId = created.id
+        }
+        const owner = app.store.owner(goalId)
+        const task = app.store.createTask(goalId, owner.sessionId, {
+          title: String(body.title || '').trim(),
+          kind: 'execution',
+          objective: String(body.objective || '').trim(),
+          rationale: '用户在任务页创建',
+          executor: {
+            role: 'executor',
+            instruction: body.executorInstruction || '按目标完成，并把结果写进合同要求的字段。',
+            skills: ['investigate'],
+            inputRefs: ['workspace'],
+            outputContract: { requiredFields: ['result'], requiredArtifacts: ['submission.json'] },
+            modelRoute: body.executorModel || model,
+          },
+          reviewer: {
+            role: 'reviewer',
+            instruction: body.reviewerInstruction || '只核对提交和产物，不要补做任务。',
+            skills: ['independent-review'],
+            inputRefs: ['submission'],
+            outputContract: { requiredFields: ['verdict'] },
+            acceptanceCriteria: ['结论和产物一致'],
+            modelRoute: body.reviewerModel || model,
+          },
+        })
+        startRun(goalId)
+        return json({ goalId, ...task })
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : String(error) }, 400)
+      }
     },
   })
   ctx.connection.fetch.register({
