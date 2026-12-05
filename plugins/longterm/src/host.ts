@@ -53,8 +53,8 @@ export interface DshServices {
       prompt: string
       timing: { kind: 'at', at: string }
       target?: { kind: 'session', sessionId: string }
-    }): Promise<{ id: string }>
-    edit?(request: { id: string, action: 'delete' }): Promise<unknown>
+    }, actorSessionId?: string): Promise<{ id: string }>
+    edit?(request: { id: string, action: 'delete' }, actorSessionId?: string): Promise<unknown>
   }
   subagents?: {
     startActivation(spec: {
@@ -138,10 +138,26 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
   return current
 }
 
+function ownerSessionIds(store: LongTermStore): Set<string> {
+  const rows = store.db.prepare(`SELECT dsh_session_id FROM lt_goals WHERE dsh_session_id IS NOT NULL`).all() as { dsh_session_id?: string }[]
+  return new Set(rows.map(row => String(row.dsh_session_id)))
+}
+
 export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | undefined): void {
   if (ctx.jobs) ctx.jobs.attachController('longterm')
   const app = runtime(config, ctx)
-  const events = ctx as { on?: (name: string, listener: (payload: { agent: DshAgent, status?: string }) => void) => void }
+  const events = ctx as FetchHost & DshServices & {
+    on?: {
+      (name: 'tools/pre-execute', listener: (exec: { name?: string, agent?: { id?: string } }, next: () => Promise<{ kind: string, reason?: string }>) => Promise<{ kind: string, reason?: string }>): void
+      (name: 'agent/turn-stopping', listener: (payload: { agent: DshAgent, status?: string }) => void): void
+    }
+  }
+  events.on?.('tools/pre-execute', async (exec, next) => {
+    if (exec.name === 'wait_agent' && exec.agent?.id && ownerSessionIds(app.store).has(exec.agent.id)) {
+      return { kind: 'deny', reason: '长程 Owner 的等待由 longterm_wait 登记原生日程。不要 wait_agent。结束本回合，等日程或任务结果唤醒。' }
+    }
+    return next()
+  })
   events.on?.('agent/turn-stopping', () => {})
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
     status,
@@ -320,7 +336,7 @@ export function schedulePrompt(id: string, reason: string): string {
 }
 
 export function ownerBrief(id: string): string {
-  return `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。longterm_dispatch 派出任务后立即返回，不要等任务结束。任务进入终态后，宿主会另起一条消息把结果送回这个会话。收到结果后先调用 longterm_state，再决定是否改路线或继续派发。不要取消仍在执行的任务。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。任务如果是 blocked，取消它并按当前认识新建任务。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。`
+  return `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。longterm_dispatch 派出任务后立即返回，不要等任务结束。任务进入终态后，宿主会另起一条消息把结果送回这个会话。收到结果后先调用 longterm_state，再决定是否改路线或继续派发。不要取消仍有子会话、正在健康执行的任务。没有子会话且尝试已失败、或任务是 blocked 时，取消它并按当前认识新建。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。inputRefs 可以是文件或目录。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。longterm_wait 只登记一次未来的原生日程，然后结束本回合；不要调用 wait_agent，也不要重复改同一条等待。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。`
 }
 
 export function resultPrompt(id: string, taskId: string, status: string): string {
@@ -343,12 +359,12 @@ async function recordSchedule(id: string): Promise<void> {
   const wait = JSON.parse(String(raw)) as { at: number, fired?: boolean, reason?: string }
   if (wait.fired || wait.at <= Date.now()) return
   if (scheduledAt.get(id) === wait.at && goal['dsh_schedule_id']) return
-  const previous = goal['dsh_schedule_id']
-  if (previous && app.services.schedule.edit) {
-    try { await app.services.schedule.edit({ id: String(previous), action: 'delete' }) } catch { /* already gone */ }
-  }
   const sessionId = await ensureSession(id)
   if (!sessionId) return
+  const previous = goal['dsh_schedule_id']
+  if (previous && app.services.schedule.edit) {
+    try { await app.services.schedule.edit({ id: String(previous), action: 'delete' }, sessionId) } catch { /* already gone */ }
+  }
   try {
     const reason = String(wait.reason ?? '等待到期')
     const entry = await app.services.schedule.create({
@@ -356,7 +372,7 @@ async function recordSchedule(id: string): Promise<void> {
       prompt: schedulePrompt(id, reason),
       timing: { kind: 'at', at: new Date(wait.at).toISOString() },
       target: { kind: 'session', sessionId },
-    })
+    }, sessionId)
     scheduledAt.set(id, wait.at)
     app.store.bindDsh(id, { scheduleId: entry.id })
   } catch (error) {

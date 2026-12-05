@@ -71,12 +71,11 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   }))
   ctx.tools.register(defineTool({
     name: 'longterm_map',
-    description: '更新路线地图。只提交这次要改的字段。',
+    description: '更新路线地图。只提交这次要改的字段。内容没有变化时不会产生新修订。',
     parameters: { id: { type: 'string', required: true }, patch: { type: 'object', required: true, additionalProperties: true } },
     output,
     execute: (args, exec) => guard(exec, String(args.id), session => {
-      app.store.updateMap(String(args.id), args.patch as Partial<GoalMap>, session)
-      return { updated: true }
+      return { updated: app.store.updateMap(String(args.id), args.patch as Partial<GoalMap>, session) }
     }),
   }))
   ctx.tools.register(defineTool({
@@ -130,14 +129,14 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   }))
   ctx.tools.register(defineTool({
     name: 'longterm_wait',
-    description: '设置一次等待。等待原因由你根据目标决定，宿主不规定要等几次。',
+    description: '登记一次未来的原生日程并结束本回合。已有未到期的等待时不会推迟时间。不要再调用 wait_agent。',
     parameters: { id: { type: 'string', required: true }, minutes: { type: 'number', required: true }, reason: { type: 'string', required: true } },
     output,
     execute: (args, exec) => guard(exec, String(args.id), () => {
       const minutes = Number(args.minutes)
-      app.store.setWait(String(args.id), { at: app.store.now() + minutes * 60_000, reason: String(args.reason), fired: false })
-      arm(String(args.id))
-      return { waiting: true, minutes }
+      const wait = app.store.setWait(String(args.id), { at: app.store.now() + minutes * 60_000, reason: String(args.reason), fired: false })
+      if (!wait.unchanged) arm(String(args.id))
+      return { waiting: true, minutes, unchanged: wait.unchanged, yield: true }
     }),
   }))
   ctx.tools.register(defineTool({

@@ -299,24 +299,42 @@ export class LongTermEngine {
   }
 
   private async executeOnce(goalId: string, taskId: string, model: RoleModel): Promise<void> {
-    const claimed = this.store.claimExecutor(goalId, taskId)
     const meta = this.store.meta(taskId)
     const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
-    const mandate = this.store.mandate(goalId)
     const workspace = String(this.store.goal(goalId)['workspace'])
+    try {
+      skillBlock(executor.skills)
+      assertInputRefs(executor.inputRefs ?? [])
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.store.failBeforeClaim(goalId, taskId, message)
+      this.store.release(goalId, 2)
+      return
+    }
+    const claimed = this.store.claimExecutor(goalId, taskId)
+    const mandate = this.store.mandate(goalId)
     const attemptNo = Number((this.store.db.prepare('SELECT n FROM lt_attempts WHERE id = ?').get(claimed.attemptId) as { n: number }).n)
     const prior = this.store.db.prepare(`SELECT defects_json FROM lt_reviews WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`).get(taskId) as { defects_json?: string } | undefined
     const resume = attemptNo > 1 ? this.store.previousExecutorChat(taskId) ?? undefined : undefined
     let unused = 2
+    let runId: string | undefined
+    let prompt = ''
+    let closed = false
     const take = () => {
       this.store.charge(goalId)
       this.store.release(goalId, 1)
       unused -= 1
     }
+    const closeAttempt = (message: string) => {
+      if (closed) return
+      closed = true
+      if (runId) this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
+      this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
+    }
     try {
       take()
-      const prompt = executorPrompt(this.store, goalId, executor, claimed.dir, workspace, attemptNo, prior?.defects_json, resume)
-      const runId = this.store.recordRun({
+      prompt = executorPrompt(this.store, goalId, executor, claimed.dir, workspace, attemptNo, prior?.defects_json, resume)
+      runId = this.store.recordRun({
         longTermId: goalId, role: 'executor', taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, modelRoute: executor.modelRoute, state: 'running',
       })
       let reply: RoleReply
@@ -333,11 +351,15 @@ export class LongTermEngine {
           prompt,
         })
       } catch (error) {
-        if (await this.reviewRecordedSubmission(goalId, taskId, claimed.attemptId, model, runId, prompt, undefined, () => take())) return
+        if (await this.reviewRecordedSubmission(goalId, taskId, claimed.attemptId, model, runId, prompt, undefined, () => take())) {
+          closed = true
+          return
+        }
         const message = error instanceof Error ? error.message : String(error)
         this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
         this.store.enqueue(goalId, error instanceof LoopError && error.code === 'SKILL' ? 'skill.blocked' : 'task.failed', { taskId, error: message }, `exec:${claimed.attemptId}`)
         this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
+        closed = true
         return
       }
       if (reply.sessionId) this.store.rememberChat(claimed.attemptId, reply.sessionId)
@@ -369,6 +391,9 @@ export class LongTermEngine {
       }
       take()
       await this.reviewOnce(goalId, taskId, submitted.submissionId, model, false)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      closeAttempt(message)
     } finally {
       this.store.release(goalId, unused)
     }
@@ -479,6 +504,7 @@ export class LongTermEngine {
       prompt = reviewerPrompt(this.store, goalId, reviewer, submission?.body, artifactExcerpt(workspace, attemptDir), verification, attemptDir)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      this.store.endAttempt(bound.attemptId, 'failed')
       this.store.enqueue(goalId, 'skill.blocked', { taskId, error: message }, `skill-review:${taskId}`)
       return
     }
@@ -500,12 +526,14 @@ export class LongTermEngine {
       if (await this.continueStoredReview(goalId, taskId, submissionId, model, runId, prompt)) return
       const message = error instanceof Error ? error.message : String(error)
       this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
-      this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: message }, `review-fail:${submissionId}:${this.store.now()}`)
+      this.store.endAttempt(bound.attemptId, 'failed')
+      this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: message }, `review-fail:${bound.attemptId}`)
       return
     }
     if (await this.continueStoredReview(goalId, taskId, submissionId, model, runId, prompt, reply)) return
     if (reply.source === 'tool') {
       this.store.finishRun(runId, 'failed', '验收没有调用 longterm_review', runTrace(reply, prompt))
+      this.store.endAttempt(bound.attemptId, 'failed')
       this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: '验收没有调用 longterm_review' }, `review-tool:${submissionId}`)
       return
     }
@@ -514,10 +542,12 @@ export class LongTermEngine {
     try {
       verdict = extractJson(reply.text) as { verdict?: string, score?: number, defects?: string[], evidence?: string[] }
     } catch {
+      this.store.endAttempt(bound.attemptId, 'failed')
       this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: '验收输出不是 JSON' }, `review-parse:${submissionId}`)
       return
     }
     if (verdict.verdict !== 'PASS' && verdict.verdict !== 'REVISE' && verdict.verdict !== 'REJECT') {
+      this.store.endAttempt(bound.attemptId, 'failed')
       this.store.enqueue(goalId, 'reviewer.failed', { taskId, submissionId, error: '验收结论不是 PASS、REVISE 或 REJECT' }, `review-parse:${submissionId}`)
       return
     }
@@ -764,25 +794,53 @@ function skillBlock(names: string[]): string {
   return loaded.map(skill => `技能 ${skill.name}@${skill.version} 路径 ${skill.path}\n${skill.body}`).join('\n')
 }
 
+function assertInputRefs(refs: readonly string[]): void {
+  for (const ref of refs) {
+    if (ref === 'workspace' || ref === 'submission') continue
+    if (ref.includes('\0') || ref.split('/').includes('..')) throw new LoopError('CONTRACT', `输入 ${ref} 超出工作区`)
+  }
+}
+
 function resolveInputs(store: LongTermStore, goalId: string, workspace: string, attemptDir: string, refs: string[]): string {
   if (refs.length === 0) return '工作区'
   const root = workspaceRoot(workspace)
-  return refs.map(ref => {
-    if (ref === 'workspace') return `workspace:${workspace}`
-    if (ref === 'submission') {
-      const path = join(attemptDir, 'submission.json')
-      return existsSync(path) ? readFileSync(path, 'utf8').slice(0, 2000) : 'submission:还没有上一份提交'
-    }
-    const upstream = acceptedUpstream(store, goalId, ref)
-    if (upstream) return upstream
-    if (ref.includes('\0') || ref.split('/').includes('..')) return `${ref}:拒绝，超出工作区`
-    const path = ref.startsWith('/') ? ref : join(root, ref)
-    if (!existsSync(path)) return `${ref}:缺失，不能当作证据`
-    let resolved = path
-    try { resolved = realpathSync(path) } catch { return `${ref}:无法确认位置` }
-    if (resolved !== root && !resolved.startsWith(`${root}/`)) return `${ref}:拒绝，超出工作区`
-    return `${ref}:${readFileSync(resolved, 'utf8').slice(0, 2000)}`
-  }).join('\n')
+  return refs.map(ref => describeInput(store, goalId, workspace, root, attemptDir, ref)).join('\n')
+}
+
+function describeInput(store: LongTermStore, goalId: string, workspace: string, root: string, attemptDir: string, ref: string): string {
+  if (ref === 'workspace') return `workspace:${workspace}`
+  if (ref === 'submission') {
+    const path = join(attemptDir, 'submission.json')
+    return existsSync(path) ? readFileSync(path, 'utf8').slice(0, 2000) : 'submission:还没有上一份提交'
+  }
+  const upstream = acceptedUpstream(store, goalId, ref)
+  if (upstream) return upstream
+  if (ref.includes('\0') || ref.split('/').includes('..')) return `${ref}:拒绝，超出工作区`
+  const path = ref.startsWith('/') ? ref : join(root, ref)
+  if (!existsSync(path)) return `${ref}:缺失，不能当作证据`
+  let resolved = path
+  try { resolved = realpathSync(path) } catch { return `${ref}:无法确认位置` }
+  if (resolved !== root && !resolved.startsWith(`${root}/`)) return `${ref}:拒绝，超出工作区`
+  let info: ReturnType<typeof statSync>
+  try { info = statSync(resolved) } catch { return `${ref}:无法确认位置` }
+  if (info.isDirectory()) return directoryListing(ref, resolved)
+  if (!info.isFile()) return `${ref}:不是可读取的文件`
+  if (info.size > 256_000) return `${ref}:文件过大，路径 ${resolved}，按需读取`
+  const bytes = readFileSync(resolved)
+  if (bytes.includes(0)) return `${ref}:二进制文件，路径 ${resolved}，不要按文本读取`
+  return `${ref}:${bytes.toString('utf8').slice(0, 2000)}`
+}
+
+function directoryListing(ref: string, resolved: string): string {
+  let names: string[] = []
+  try { names = readdirSync(resolved) } catch { return `${ref}:目录无法列出` }
+  const visible = names.filter(name => name !== '.git' && name !== '.longterm')
+  const shown = visible.slice(0, 40)
+  const lines = shown.map(name => {
+    try { return statSync(join(resolved, name)).isDirectory() ? `${name}/` : name } catch { return `${name}?` }
+  })
+  const extra = visible.length > shown.length ? `\n…另有 ${visible.length - shown.length} 项未列出` : ''
+  return `${ref}:目录 ${resolved}。列出 ${lines.length} 项，按路径自行读取，不要把目录当文件读：\n${lines.join('\n')}${extra}`
 }
 
 function workspaceRoot(workspace: string): string {

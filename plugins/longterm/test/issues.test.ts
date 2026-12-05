@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -326,6 +326,121 @@ test('结果通知只带目标、任务和状态', () => {
   assert.equal(text.includes('[longterm-result]'), true)
   assert.equal(text.includes('longterm_state'), true)
   assert.equal(text.includes('choice.txt'), false)
+})
+
+test('目录输入列清单，越界输入在认领前失败', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-input-'))
+  const ws = join(root, 'ws')
+  mkdirSync(join(ws, 'notes'), { recursive: true })
+  writeFileSync(join(ws, 'notes', 'a.txt'), 'alpha')
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: '输入', goal: '输入', workspace: ws, mandate: mandate() })
+  const owner = `owner:${created.id}`
+  const directory = store.createTask(created.id, owner, {
+    title: '目录', kind: 'execution', objective: '读目录', rationale: '目录',
+    executor: { ...role('读目录'), inputRefs: ['notes', 'missing.txt'] },
+    reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  const escaped = store.createTask(created.id, owner, {
+    title: '越界', kind: 'execution', objective: '越界', rationale: '越界',
+    executor: { ...role('越界'), inputRefs: ['../secret'] },
+    reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  let sawDirectory = false
+  await engine.launch(created.id, {
+    async complete(turn: { role: string, prompt: string }) {
+      if (turn.role === 'executor' && turn.prompt.includes('目录')) sawDirectory = turn.prompt.includes('a.txt') && turn.prompt.includes('缺失')
+      if (turn.role === 'reviewer') return { text: JSON.stringify({ verdict: 'PASS', defects: [], evidence: ['submission'] }), sessionId: 'reviewer' }
+      return { text: '目录', sessionId: 'executor', files: { 'submission.json': JSON.stringify({ summary: '目录', fields: { result: '目录' } }) } }
+    },
+  }) && undefined
+  await engine.whenIdle(created.id)
+  assert.equal(sawDirectory, true)
+  assert.equal(store.provider.getTask(directory.taskId).status, 'done')
+  assert.equal(store.provider.getTask(escaped.taskId).status, 'backlog')
+  assert.match(String(store.meta(escaped.taskId)['skill_block']), /超出工作区/)
+  assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM lt_attempts WHERE task_id = ?').get(escaped.taskId) as { n: number }).n, 0)
+  const view = store.view(created.id) as { reserved: number }
+  assert.equal(view.reserved, 0)
+  store.close()
+})
+
+test('模型启动前抛错不会留下 running 尝试', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-ghost-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: '幽灵', goal: '幽灵', workspace: join(root, 'ws'), mandate: mandate({ maxModelCalls: 4 }) })
+  const owner = `owner:${created.id}`
+  const task = store.createTask(created.id, owner, {
+    title: '会炸', kind: 'execution', objective: '炸', rationale: '炸',
+    executor: role('炸'), reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  engine.launch(created.id, { async complete() { throw new Error('boom') } })
+  await engine.whenIdle(created.id)
+  const attempt = store.db.prepare('SELECT status FROM lt_attempts WHERE task_id = ?').get(task.taskId) as { status: string }
+  assert.equal(attempt.status, 'exit_without_submission')
+  assert.equal(store.provider.getTask(task.taskId).status, 'blocked')
+  assert.equal((store.view(created.id) as { reserved: number }).reserved, 0)
+  assert.equal((store.view(created.id) as { modelCalls: number }).modelCalls, 1)
+  store.close()
+})
+
+test('验收者异常退出后，同一份提交可以再次验收', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-review-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: '验收', goal: '验收', workspace: join(root, 'ws'), mandate: mandate() })
+  const owner = `owner:${created.id}`
+  const task = store.createTask(created.id, owner, {
+    title: '交卷', kind: 'execution', objective: '交卷', rationale: '交卷',
+    executor: role('交卷'), reviewer: { ...role('看'), skills: ['independent-review'], instruction: '看' },
+  })
+  let reviews = 0
+  const model = {
+    async complete(turn: { role: string }) {
+      if (turn.role === 'reviewer') {
+        reviews += 1
+        if (reviews === 1) throw new Error('reviewer down')
+        return { text: JSON.stringify({ verdict: 'PASS', defects: [], evidence: ['ok'] }), sessionId: 'reviewer-2' }
+      }
+      return { text: '交卷', sessionId: 'executor', files: { 'submission.json': JSON.stringify({ summary: '交卷', fields: { result: '交卷' } }) } }
+    },
+  }
+  engine.launch(created.id, model)
+  await engine.whenIdle(created.id)
+  assert.equal(store.provider.getTask(task.taskId).status, 'in_review')
+  const running = store.db.prepare(`SELECT COUNT(*) AS n FROM lt_attempts WHERE task_id = ? AND role = 'reviewer' AND status = 'running'`).get(task.taskId) as { n: number }
+  assert.equal(running.n, 0)
+  const submissions = store.db.prepare('SELECT COUNT(*) AS n FROM lt_submissions WHERE task_id = ?').get(task.taskId) as { n: number }
+  assert.equal(submissions.n, 1)
+  engine.launch(created.id, model)
+  await engine.whenIdle(created.id)
+  assert.equal(store.provider.getTask(task.taskId).status, 'done')
+  assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM lt_submissions WHERE task_id = ?').get(task.taskId) as { n: number }).n, 1)
+  store.close()
+})
+
+test('未到期的等待不会被向后推迟，相同地图不产生新修订', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-wait-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const created = store.createGoal({ actorId: 'user:ada', title: '等待', goal: '等待', workspace: join(root, 'ws'), mandate: mandate() })
+  store.bindDsh(created.id, { sessionId: 'session-owner' })
+  const first = store.now() + 60_000
+  assert.equal(store.setWait(created.id, { at: first, reason: '等结果', fired: false }).unchanged, false)
+  assert.equal(store.setWait(created.id, { at: store.now() + 900_000, reason: '等结果', fired: false }).unchanged, true)
+  const kept = JSON.parse(String(store.goal(created.id)['wait_json'])) as { at: number }
+  assert.equal(kept.at, first)
+  store.updateMap(created.id, { notes: '一次' }, 'session-owner')
+  const revision = Number(store.goal(created.id)['map_revision'])
+  assert.equal(store.updateMap(created.id, { notes: '一次' }, 'session-owner'), false)
+  assert.equal(Number(store.goal(created.id)['map_revision']), revision)
+  store.updateMap(created.id, { decisions: [{ taskId: 'task-1', title: '决定', answer: '保持' }] }, 'session-owner')
+  const events = () => (store.db.prepare(`SELECT COUNT(*) AS n FROM lt_events WHERE long_term_id = ? AND type = 'decision.invalidated'`).get(created.id) as { n: number }).n
+  const before = events()
+  store.updateMap(created.id, { decisions: [{ taskId: 'task-1', title: '决定', answer: '保持' }] }, 'session-owner')
+  assert.equal(events(), before)
+  store.close()
 })
 
 function waitFor(ready: () => boolean): Promise<void> {
