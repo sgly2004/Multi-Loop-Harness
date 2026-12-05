@@ -1,72 +1,245 @@
 (() => {
-const railCss = `#mlh-rail{position:fixed;z-index:80;left:0;top:0;bottom:0;width:74px;display:flex;flex-direction:column;gap:4px;align-items:center;padding:10px 0 12px;background:#f6f4ef;border-right:1px solid #e6e1d6;font:11px/1.2 -apple-system,BlinkMacSystemFont,sans-serif}
-#mlh-rail button{width:62px;border:0;background:transparent;border-radius:12px;padding:8px 0 6px;color:#5c574e;display:flex;flex-direction:column;align-items:center;gap:4px;cursor:pointer}
-#mlh-rail button svg{width:18px;height:18px}
-#mlh-rail button.on{background:#e7f6ee;color:#167a45}
-#mlh-rail .mlh-spacer{flex:1}`
+const FONT = 'Inter, "Helvetica Neue", "Segoe UI", -apple-system, system-ui, sans-serif'
 const css = `
-.mlh{min-height:100%;background:#f6f4ef;color:#1d1c19;font:14px/1.45 -apple-system,BlinkMacSystemFont,sans-serif}
-.mlh-page{display:grid;grid-template-columns:260px 1fr;min-height:100vh}
-.mlh-list{background:#f7f4ee;border-right:1px solid #e6e1d6;padding:16px 12px}
-.mlh-detail{padding:16px 20px;overflow:auto}
-.mlh-list-head,.mlh-bar{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
-.mlh-item,.mlh-sub{display:block;width:100%;text-align:left;border:0;background:transparent;border-radius:10px;padding:8px 10px;color:#3c3832}
-.mlh-item.on{background:#fff;box-shadow:inset 0 0 0 1px #e6e1d6}
-.mlh-sub{color:#8a8478;padding-left:18px}
-.mlh-board{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;align-items:start}
-.mlh-col{min-width:0}
-.mlh-col-label{font-size:13px;color:#6b655c;margin-bottom:8px}
-.mlh-id{font-size:12px;color:#8a8478}
-.mlh-card,.mlh-sheet{display:block;width:100%;text-align:left;background:#fff;border:1px solid #ece7dc;border-radius:14px;padding:12px;margin:0 0 10px;overflow:hidden;word-break:break-word}
-.mlh-col.ready .mlh-card{border-color:#d7e3f5}
-.mlh-col.doing .mlh-card{border-color:#f3e2b8;background:#fffaf0}
-.mlh-col.review .mlh-card{border-color:#ddd4f2}
-.mlh-col.done .mlh-card{border-color:#d7eadf}
-.mlh-primary{background:#1f8a4c;color:#fff;border:0;border-radius:999px;padding:8px 14px;white-space:nowrap}
-.mlh-bar{padding-right:52px}
-.mlh-muted{color:#8a8478}
-.mlh-row{display:flex;gap:8px;align-items:center}
-.mlh-split{display:grid;grid-template-columns:1.4fr .8fr;gap:16px}
-.mlh-modal{position:fixed;z-index:60;left:50%;top:64px;transform:translateX(-50%);width:420px;max-height:calc(100vh - 96px);overflow:auto;background:#fff;border-radius:16px;padding:16px;box-shadow:0 12px 40px rgba(40,30,10,.18)}
-.mlh-field{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
-.mlh-field input,.mlh-field textarea{border:1px solid #e6e1d6;border-radius:10px;padding:8px}
-.mlh-island{position:fixed;z-index:40;top:14px;right:18px;width:36px;height:36px;border-radius:12px;border:0;background:#1d1c19;color:#fff}
-.mlh-overlay{position:fixed;inset:0;z-index:45}
-.mlh-island-card{position:absolute;top:58px;right:18px;width:320px;background:#1d1c19;color:#f6f4ef;border-radius:18px;padding:14px}
-.mlh-island-card textarea{width:100%;min-height:80px;border-radius:10px}
-.mlh-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
-.mlh-timeline{display:flex;flex-direction:column}
-@media (max-width:900px){.mlh-page{grid-template-columns:1fr}.mlh-board{grid-template-columns:1fr}}
+:root,.cws-sidebar,.cws-page{--cws-page-bg:oklab(0.985959 -0.000125938 0.00155848);--cws-ink:oklch(0.205 0.004 95);--cws-muted:oklch(0.515 0.004 92);--cws-card:rgb(248,244,238);--cws-card-border:rgba(214,209,202,0.82);--cws-card-shadow:rgba(82,69,54,0.18) 0 18px 36px -30px,rgba(82,69,54,0.08) 0 8px 16px -14px;--cws-lane:oklab(0.947 -0.000348624 0.00398478 / 0.88);--cws-lane-border:oklab(0.9 -0.000261468 0.00298858 / 0.88);--cws-kcard:oklch(0.996 0.001 95);--cws-kborder:oklch(0.9 0.003 95);--cws-rail-ink:oklab(0.406031 -0.000154081 0.00383137);--cws-rail-active:rgba(67,88,79,0.88);--cws-rail-active-shadow:rgba(222,244,235,0.1) 0 0 0 1px inset,rgba(15,23,42,0.76) 0 10px 24px -20px;--cws-primary:rgb(4,120,87);--cws-primary-fg:rgb(236,253,245)}
+.cws-page{min-height:100%;box-sizing:border-box;background:var(--cws-page-bg);color:var(--cws-ink);font:16px/24px ${FONT}}
+.cws-sidebar{display:flex;height:100%;min-height:0;width:100%;box-sizing:border-box;background:var(--cws-page-bg);color:var(--cws-ink);font:16px/24px ${FONT};padding:6px 4px 10px 2px;gap:2px;align-items:stretch}
+.cws-rail{position:relative;width:70px;flex-shrink:0;box-sizing:border-box;color:oklab(0.379899 -0.000261901 0.00311255)}
+.cws-rail-org{position:absolute;left:15px;top:8px;width:44px;height:44px;padding:0;border:1px solid oklab(0.9 -0.000261468 0.00298858 / 0.65);border-radius:999px;background:transparent;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.cws-rail-org-inner{width:40px;height:40px;border-radius:999px;display:flex;align-items:center;justify-content:center;background:oklab(0.97 -0.0002 0.002 / 0.9);font:600 15px/1 ${FONT};color:var(--cws-rail-ink)}
+.cws-rail-nav{position:relative;width:70px;height:calc(100% - 8px);min-height:780px}
+.cws-rail-indicator{position:absolute;left:2px;width:66px;height:56px;border-radius:15.2px;background:rgba(67,88,79,0.88);box-shadow:var(--cws-rail-active-shadow);pointer-events:none;transition:top .22s cubic-bezier(.16,1,.3,1),opacity .15s cubic-bezier(.2,0,0,1)}
+.cws-rail-item{position:absolute;left:2px;z-index:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;width:66px;height:56px;padding:8px 4px;border:0;border-radius:15.2px;background:transparent;color:var(--cws-rail-ink);font:500 9px/9.45px ${FONT};cursor:pointer;transition:color .15s cubic-bezier(.4,0,.2,1),background-color .15s cubic-bezier(.4,0,.2,1)}
+.cws-rail-item svg{width:18px;height:18px}
+.cws-rail-item.on{color:#fff}
+.cws-rail-sep{position:absolute;left:15px;top:344px;width:40px;height:1px;margin:0;border:0;background:oklab(0.9 -0.000261468 0.00298858 / 0.55)}
+.cws-rail-foot{position:absolute;left:2px;bottom:12px;width:66px}
+.cws-rail-foot .cws-rail-item{position:static;left:auto;top:auto;width:66px;height:56px}
+.cws-list-card{width:268px;flex-shrink:0;min-height:0;height:884px;max-height:884px;display:flex;flex-direction:column;box-sizing:border-box;background:rgb(248,244,238);color:var(--cws-ink);border:1px solid rgba(214,209,202,0.82);border-radius:18px;box-shadow:rgba(82,69,54,0.18) 0 18px 36px -30px,rgba(82,69,54,0.08) 0 8px 16px -14px;overflow:hidden}
+.cws-list-head{padding:8px 17px 0}
+.cws-list-title{margin:0;font:600 14px/21px ${FONT};letter-spacing:-.14px;color:var(--cws-ink)}
+.cws-list-desc{margin:3px 0 0;font:400 12px/16px ${FONT};color:var(--cws-muted)}
+.cws-list-tabs{display:flex;gap:10px;padding:32.5px 14px 0;font:500 11px/16.5px ${FONT};color:oklab(0.515 -0.000139598 0.00399756 / 0.76)}
+.cws-list-tabs>span{display:inline-block;font-size:11px;line-height:16.5px;height:16.5px}
+.cws-list-body{flex:1;min-height:0;overflow:auto;padding:10px 0 10px}
+.cws-list-row{position:relative;z-index:1;display:flex;align-items:center;gap:12px;width:calc(100% - 12px);margin:28px 6px 0;padding:7px 12px;min-height:32px;box-sizing:border-box;border:1px solid transparent;border-radius:14.2px;background:transparent;color:var(--cws-ink);font:500 14px/20px ${FONT};text-align:left;cursor:pointer;transition:background-color .15s cubic-bezier(.4,0,.2,1),border-color .15s cubic-bezier(.4,0,.2,1),color .15s cubic-bezier(.4,0,.2,1)}
+.cws-list-body>.cws-list-row:first-child{margin-top:0.5px}
+.cws-list-row-all{align-items:flex-start;padding:7px 12px 7px 40px}
+.cws-list-row-label{flex:0 0 auto;font:500 14px/20px ${FONT};line-height:20px}
+.cws-list-row.on .cws-list-row-label{color:oklch(0.205 0.004 95)}
+.cws-list-row-count{flex:0 0 auto;margin-left:auto;font:500 14px/20px ${FONT};color:var(--cws-muted)}
+.cws-list-row:hover{background:oklab(0.96 -0.0002 0.002 / 0.6)}
+.cws-list-row.on{background:oklab(0.96 -0.0003 0.003 / 0.85);border-color:oklab(0.9 -0.000261468 0.00298858 / 0.45)}
+.cws-center{height:100%;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;background:var(--cws-page-bg);padding:6px 11px 10px 9px}
+.cws-main-card{flex:0 0 auto;width:1079px;max-width:1079px;height:884px;max-height:884px;min-height:0;display:flex;flex-direction:column;box-sizing:border-box;background:rgb(248,244,238);border:1px solid rgba(214,209,202,0.82);border-radius:18px;box-shadow:rgba(82,69,54,0.18) 0 18px 36px -30px,rgba(82,69,54,0.08) 0 8px 16px -14px}
+.cws-toolbar{display:flex;align-items:center;gap:10px;flex-shrink:0;height:48px;padding:0 20px 0 17px;overflow:visible}
+.cws-toolbar-search{box-sizing:border-box;width:320px;height:36px;margin-left:auto;flex-shrink:0;padding:0 14px;border:1px solid transparent;border-radius:999px;background:oklch(0.947 0.004 95);color:var(--cws-ink);font:400 14px/36px ${FONT};outline:none}
+.cws-toolbar-search::placeholder{color:oklab(0.515 -0.000139598 0.00399756 / 0.72)}
+.cws-toolbar-actions{flex-shrink:0;display:flex;align-items:center}
+.cws-btn-create{flex-shrink:0;min-width:114px;max-width:none;white-space:nowrap}
+.cws-btn-create-plus{display:inline-flex;width:18px;height:18px;align-items:center;justify-content:center;font:500 16px/1 ${FONT}}
+.cws-toolbar h1{margin:0;font:600 15px/22.5px ${FONT};letter-spacing:-.375px;color:var(--cws-ink)}
+.cws-toolbar-meta{font:500 13px/20px ${FONT};color:var(--cws-muted)}
+.cws-btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:40px;padding:0 13.2px;border:1px solid transparent;border-radius:999px;background:var(--cws-primary);color:var(--cws-primary-fg);font:500 14px/21px ${FONT};cursor:pointer;box-shadow:rgba(20,20,20,0.18) 0 16px 34px -24px;transition:color .15s cubic-bezier(.16,1,.3,1),background-color .15s cubic-bezier(.16,1,.3,1),border-color .15s cubic-bezier(.16,1,.3,1),box-shadow .15s cubic-bezier(.16,1,.3,1),transform .15s cubic-bezier(.16,1,.3,1)}
+.cws-btn-ghost{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:40px;padding:0 13.2px;border:1px solid transparent;border-radius:999px;background:transparent;color:oklch(0.515 0.004 92);font:500 12px/16px ${FONT};cursor:pointer;transition:color .15s cubic-bezier(.16,1,.3,1),background-color .15s cubic-bezier(.16,1,.3,1)}
+.cws-btn-subtool{width:80.4px;min-width:80.4px;max-width:80.4px;padding:0 8px;box-sizing:border-box}
+.cws-subbar{position:relative;display:flex;align-items:flex-start;flex-shrink:0;min-height:73px;padding:25px 20px 8px 17px;box-sizing:border-box}
+.cws-subbar-actions{position:absolute;top:25px;left:794.9px;display:flex;gap:4px}
+.cws-subbar .cws-toolbar-meta{line-height:40px;margin:0}
+.cws-main-scroll{flex:1;min-height:0;overflow:auto;padding:0 16px 16px 17px}
+.cws-board-pane{flex:1 1 0;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding:21px 14px 12px 20px}
+.cws-board-scroll{width:1058px;max-width:1058px;overflow-x:auto;overflow-y:hidden;flex:0 0 auto;-webkit-overflow-scrolling:touch}
+.cws-board-row{display:flex;flex-wrap:nowrap;width:max-content;align-items:flex-start}
+.cws-board-core{display:flex;flex:0 0 1058px;width:1058px;gap:6px}
+.cws-board-more{display:flex;flex:0 0 auto;gap:6px;margin-left:6px}
+.cws-col{display:flex;width:260px;min-width:260px;max-width:260px;height:716px;max-height:716px;flex:0 0 auto;flex-direction:column;overflow:hidden}
+.cws-col-head{display:flex;align-items:center;justify-content:space-between;box-sizing:border-box;height:44px;flex:0 0 44px;padding:0 7px 0}
+.cws-col-head-left{display:flex;align-items:center;gap:8px;min-width:0;font:600 12px/16px ${FONT};letter-spacing:.12px;color:var(--cws-muted)}
+.cws-col-dot{width:8px;height:8px;border-radius:999px;flex-shrink:0;box-shadow:0 0 0 1px oklab(0.9 -0.000261468 0.00298858 / 0.45)}
+.cws-col-name{color:var(--cws-muted)}
+.cws-col-count{color:oklab(0.515 -0.000139598 0.00399756 / 0.85);font-weight:600}
+.cws-col-add{width:28px;height:28px;padding:0;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--cws-muted);font:500 18px/1 ${FONT};cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.cws-col-add:hover{background:oklab(0.96 -0.0002 0.002 / 0.55)}
+.cws-lane{flex:0 0 672px;height:672px;max-height:672px;display:flex;flex-direction:column;gap:10px;padding:7px;box-sizing:border-box;background:oklab(0.947 -0.000348624 0.00398478 / 0.88);border:1px solid oklab(0.9 -0.000261468 0.00298858 / 0.88);border-radius:14.2px;overflow-x:hidden;overflow-y:auto}
+.cws-kcard{display:flex;flex-direction:column;align-items:flex-start;width:246px;max-width:246px;min-height:160px;box-sizing:border-box;padding:9px 10px 10px 10px;border:1px solid oklch(0.9 0.003 95);border-radius:14.2px;background:oklch(0.996 0.001 95);color:var(--cws-ink);text-align:left;cursor:pointer;font:inherit;flex-shrink:0;transition:border-color .15s cubic-bezier(.4,0,.2,1),box-shadow .15s cubic-bezier(.4,0,.2,1)}
+.cws-kcard:hover{border-color:oklch(0.84 0.004 95)}
+.cws-kcard-id{font:400 12px/16px ${FONT};color:oklch(0.515 0.004 92)}
+.cws-kcard-title{margin-top:16px;font:400 14px/19px ${FONT};color:oklch(0.205 0.004 95)}
+.cws-kcard-meta{margin-top:6px;font:400 12px/16px ${FONT};color:oklch(0.515 0.004 92)}
+.cws-muted{color:var(--cws-muted);font-size:13px;line-height:20px}
+.cws-detail{padding:4px 0}
+.cws-detail h2{margin:0 0 12px;font:600 18px/26px ${FONT}}
+.cws-props{display:grid;gap:10px;margin:16px 0}
+.cws-prop{display:grid;grid-template-columns:108px 1fr;gap:8px;font:400 14px/20px ${FONT}}
+.cws-prop dt{color:var(--cws-muted);margin:0}
+.cws-prop dd{margin:0;color:var(--cws-ink)}
+.cws-section{margin-top:20px}
+.cws-section h3{margin:0 0 8px;font:600 13px/20px ${FONT};color:var(--cws-muted);text-transform:uppercase;letter-spacing:.08em}
+.cws-modal-backdrop{position:absolute;inset:0;display:flex;align-items:flex-start;justify-content:center;padding:48px 16px 16px;background:rgba(20,20,20,0.24)}
+.cws-modal{width:min(420px,100%);max-height:calc(100% - 64px);overflow:auto;padding:18px;border-radius:16px;background:var(--cws-card);border:1px solid var(--cws-card-border);box-shadow:var(--cws-card-shadow)}
+.cws-field{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+.cws-field label{font:500 12px/16px ${FONT};color:var(--cws-muted)}
+.cws-field input,.cws-field textarea{padding:8px 10px;border:1px solid var(--cws-card-border);border-radius:10px;background:#fff;color:var(--cws-ink);font:400 14px/20px ${FONT}}
+.cws-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cws-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px}
+.cws-card-block{padding:12px;border:1px solid var(--cws-kborder);border-radius:14.2px;background:var(--cws-kcard)}
+.cws-capture-btn{pointer-events:auto;display:flex;align-items:center;justify-content:center;width:36px;height:36px;margin:8px;border:0;border-radius:12px;background:#1b1c19;color:#f6f4ef;cursor:pointer;box-shadow:var(--cws-card-shadow)}
+.cws-capture-layer{pointer-events:none;position:absolute;top:0;right:0;z-index:1}
+.cws-capture-panel{pointer-events:auto;margin:52px 16px 0;width:320px;padding:14px;border-radius:18px;background:#1b1c19;color:#f6f4ef}
+.cws-capture-panel textarea{width:100%;min-height:80px;border-radius:10px;border:1px solid #67655b85;padding:8px;background:#151613;color:#ddd8cc;font:inherit}
+.cws-list-search{box-sizing:border-box;width:100%;height:32px;margin-top:8px;padding:0 12px;border:1px solid transparent;border-radius:999px;background:oklch(0.947 0.004 95);color:var(--cws-ink);font:400 13px/32px ${FONT};outline:none}
+.cws-list-search::placeholder{color:oklab(0.515 -0.000139598 0.00399756 / 0.72)}
+.cws-list-tools{padding:8px 17px 4px}
+.cws-lt-row-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+.cws-lt-row-body strong{font:500 14px/20px ${FONT};color:var(--cws-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cws-lt-row-meta{font:400 11px/16px ${FONT};color:var(--cws-muted)}
+.cws-page-crumb{display:flex;align-items:center;gap:8px;flex-shrink:0;padding:0 20px;height:40px;border-bottom:1px solid oklab(0.9 -0.000261468 0.00298858 / 0.45);font:500 12px/16px ${FONT};color:var(--cws-muted)}
+.cws-page-crumb strong{color:var(--cws-ink);font-weight:600}
+.cws-page-tabs{display:flex;gap:4px;align-items:flex-end;padding:0 20px;height:44px;border-bottom:1px solid oklab(0.9 -0.000261468 0.00298858 / 0.45);flex-shrink:0}
+.cws-page-tab{height:36px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--cws-muted);font:500 13px/36px ${FONT};cursor:pointer}
+.cws-page-tab.on{color:var(--cws-ink);border-bottom-color:var(--cws-primary)}
+.cws-page-subbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-shrink:0;min-height:48px;padding:8px 20px;border-bottom:1px solid oklab(0.9 -0.000261468 0.00298858 / 0.4)}
+.cws-lt-scroll{padding:16px 20px 24px}
+.cws-lt-overview{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(260px,0.85fr);gap:14px;align-items:start}
+.cws-panel{padding:14px 16px;border:1px solid oklch(0.9 0.003 95);border-radius:14.2px;background:oklch(0.996 0.001 95)}
+.cws-panel h3{margin:0 0 10px;font:600 12px/16px ${FONT};letter-spacing:.02em;color:var(--cws-muted)}
+.cws-panel h3:not(:first-child){margin-top:18px}
+.cws-panel p{margin:0 0 8px;font:400 14px/20px ${FONT};color:var(--cws-ink)}
+.cws-panel ul{margin:0;padding-left:18px;font:400 13px/20px ${FONT};color:var(--cws-ink)}
+.cws-panel li{margin-bottom:6px}
+.cws-panel .cws-muted{margin:0}
+.cws-roadmap{display:grid;grid-template-columns:260px minmax(0,1fr);gap:14px;align-items:start}
+.cws-roadmap-rail{display:flex;flex-direction:column;gap:10px}
+.cws-roadmap-node{position:relative;padding:12px 12px 12px 28px;border:1px solid oklch(0.9 0.003 95);border-radius:14.2px;background:oklch(0.996 0.001 95)}
+.cws-roadmap-node::before{content:'';position:absolute;left:12px;top:16px;width:8px;height:8px;border-radius:999px;background:var(--cws-primary);box-shadow:0 0 0 1px oklab(0.9 -0.000261468 0.00298858 / 0.45)}
+.cws-roadmap-node strong{display:block;font:600 13px/18px ${FONT};color:var(--cws-ink)}
+.cws-roadmap-node span{font:400 12px/16px ${FONT};color:var(--cws-muted)}
+.cws-roadmap-board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.cws-roadmap-col{display:flex;flex-direction:column;gap:8px;min-height:120px;padding:8px;border-radius:14.2px;background:oklab(0.947 -0.000348624 0.00398478 / 0.55);border:1px solid oklab(0.9 -0.000261468 0.00298858 / 0.55)}
+.cws-roadmap-col-head{font:600 11px/16px ${FONT};letter-spacing:.08em;text-transform:uppercase;color:var(--cws-muted)}
+.cws-roadmap-task{padding:10px;border-radius:12px;border:1px solid oklch(0.9 0.003 95);background:oklch(0.996 0.001 95);text-align:left;cursor:default}
+.cws-roadmap-task strong{display:block;font:500 13px/18px ${FONT};color:var(--cws-ink)}
+.cws-roadmap-task span{font:400 11px/16px ${FONT};color:var(--cws-muted)}
+.cws-cal-layout{display:flex;gap:14px;align-items:flex-start;min-height:0}
+.cws-cal-layers{flex:0 0 220px;display:flex;flex-direction:column;gap:8px}
+.cws-cal-layer{padding:10px 12px;border-radius:12px;border:1px solid oklch(0.9 0.003 95);background:oklch(0.996 0.001 95);text-align:left;font:500 13px/18px ${FONT};color:var(--cws-ink);cursor:pointer}
+.cws-cal-layer.on{border-color:oklab(0.72 -0.02 0.01 / 0.45);background:oklab(0.96 -0.0003 0.003 / 0.85)}
+.cws-cal-main{flex:1;min-width:0}
+.cws-cal-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font:600 14px/20px ${FONT}}
+.cws-cal-weekdays{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:4px;font:500 11px/16px ${FONT};color:var(--cws-muted);text-align:center}
+.cws-cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
+.cws-cal-cell{min-height:92px;padding:6px;border-radius:10px;border:1px solid oklab(0.9 -0.000261468 0.00298858 / 0.35);background:oklch(0.996 0.001 95);box-sizing:border-box}
+.cws-cal-cell.off{opacity:.45;background:oklab(0.96 -0.0002 0.002 / 0.35)}
+.cws-cal-cell.today{box-shadow:inset 0 0 0 1px var(--cws-primary)}
+.cws-cal-daynum{font:600 11px/16px ${FONT};color:var(--cws-muted)}
+.cws-cal-events{display:flex;flex-direction:column;gap:3px;margin-top:4px}
+.cws-cal-event{padding:2px 5px;border-radius:6px;background:oklab(0.92 -0.01 0.01 / 0.55);font:400 10px/14px ${FONT};color:var(--cws-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cws-cal-week{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px}
+.cws-cal-week-col{padding:8px;border-radius:12px;border:1px solid oklab(0.9 -0.000261468 0.00298858 / 0.45);background:oklch(0.996 0.001 95);min-height:200px}
+.cws-ctx-headrow{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
+.cws-ctx-headrow h2{margin:0;font:600 15px/22px ${FONT}}
+.cws-info-feed{display:flex;flex-direction:column;gap:10px}
+.cws-info-card{display:block;width:100%;padding:14px 16px;border:1px solid oklch(0.9 0.003 95);border-radius:14.2px;background:oklch(0.996 0.001 95);text-align:left;cursor:pointer;transition:border-color .15s,background-color .15s}
+.cws-info-card:hover{border-color:oklch(0.84 0.004 95)}
+.cws-info-card.on{border-color:oklab(0.72 -0.02 0.01 / 0.45);background:oklab(0.96 -0.0003 0.003 / 0.85)}
+.cws-info-card p{margin:0 0 8px;font:400 14px/21px ${FONT};color:var(--cws-ink)}
+.cws-info-card-meta{font:400 12px/16px ${FONT};color:var(--cws-muted)}
+.cws-info-card-tags{margin-top:8px;font:500 11px/16px ${FONT};color:oklab(0.515 -0.000139598 0.00399756 / 0.85)}
+.cws-list-tabs-ctx button{border:0;background:transparent;padding:0;font:500 11px/16.5px ${FONT};color:oklab(0.515 -0.000139598 0.00399756 / 0.76);cursor:pointer}
+.cws-list-tabs-ctx button.on{color:var(--cws-ink);font-weight:600}
+.cws-side-note{padding:10px 17px;font:400 12px/18px ${FONT};color:var(--cws-muted)}
+@media (max-width:900px){.cws-list-card{width:240px}.cws-col{width:240px;min-width:240px}.cws-lt-overview,.cws-roadmap{grid-template-columns:1fr}.cws-roadmap-board{grid-template-columns:repeat(2,1fr)}}
 `
+
 window.__ModuleLoader__.load({
   id: '@local/dsh-shell',
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const tabs = [
+
+    const PRIMARY_TABS = [
       ['cowork', '协作'],
       ['tasks', '任务'],
       ['longterm', '长期'],
+    ]
+    const SECONDARY_TABS = [
       ['context', '上下文'],
       ['plugins', '插件'],
     ]
+    const RAIL_Y = {
+      cowork: 166,
+      tasks: 224,
+      longterm: 282,
+      context: 353,
+      plugins: 411,
+    }
+    const COL_DOT = {
+      backlog: 'oklch(0.72 0.02 95)',
+      ready: 'oklch(0.62 0.12 250)',
+      doing: 'oklch(0.74 0.14 85)',
+      review: 'oklch(0.68 0.1 305)',
+      done: 'oklch(0.62 0.11 162)',
+      blocked: 'oklch(0.62 0.14 28)',
+      cancelled: 'oklch(0.62 0.02 95)',
+    }
+
+    function ensureShellStyles() {
+      let el = document.getElementById('cws-shell-css')
+      if (!el) {
+        el = document.createElement('style')
+        el.id = 'cws-shell-css'
+        document.head.appendChild(el)
+      }
+      el.textContent = css
+    }
+
+    const shell = {
+      listeners: new Set(),
+      task: { selected: '', creating: false, listMode: 'board' },
+      longterm: { selected: '' },
+      context: { selected: '', group: 'raw', source: '', layout: 'cards', sideTab: 'collect', day: '' },
+      captureOpen: false,
+      bump() { shell.listeners.forEach(fn => fn()) },
+    }
+
+    function useShell() {
+      const [, tick] = React.useState(0)
+      React.useEffect(() => {
+        const fn = () => tick(n => n + 1)
+        shell.listeners.add(fn)
+        return () => shell.listeners.delete(fn)
+      }, [])
+      return shell
+    }
+
+    function useRoute() {
+      const [route, setRoute] = React.useState(() => localStorage.getItem('mlh-route') || 'tasks')
+      React.useEffect(() => {
+        const sync = () => setRoute(localStorage.getItem('mlh-route') || 'tasks')
+        window.addEventListener('mlh-route', sync)
+        return () => window.removeEventListener('mlh-route', sync)
+      }, [])
+      return route
+    }
+
     function useJson(url, deps) {
       const [state, setState] = React.useState({ data: null, error: '', loading: true })
-      React.useEffect(() => {
-        let stop = false
-        const load = () => {
-          fetch(url, { credentials: 'same-origin' }).then(response => {
-            if (!response.ok) throw new Error(url + ' ' + response.status)
-            return response.json()
-          }).then(data => { if (!stop) setState({ data, error: '', loading: false }) })
-            .catch(error => { if (!stop) setState({ data: null, error: String(error.message || error), loading: false }) })
-        }
-        load()
-        const timer = setInterval(load, 4000)
-        return () => { stop = true; clearInterval(timer) }
+      const reload = React.useCallback(() => {
+        fetch(url, { credentials: 'same-origin' }).then(response => {
+          if (!response.ok) throw new Error(url + ' ' + response.status)
+          return response.json()
+        }).then(data => setState({ data, error: '', loading: false }))
+          .catch(error => setState({ data: null, error: String(error.message || error), loading: false }))
       }, deps || [url])
-      return state
+      React.useEffect(() => {
+        reload()
+        const onFocus = () => reload()
+        window.addEventListener('focus', onFocus)
+        return () => window.removeEventListener('focus', onFocus)
+      }, [reload])
+      return { ...state, reload }
     }
+
     function post(url, body) {
       return fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async response => {
         const data = await response.json()
@@ -74,399 +247,892 @@ window.__ModuleLoader__.load({
         return data
       })
     }
-    function Shell({ route, setRoute, openSession, openNative }) {
-      const [selected, setSelected] = React.useState('')
-      const [overlay, setOverlay] = React.useState(false)
-      const [creating, setCreating] = React.useState(false)
+
+    const icons = {
+      cowork: h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true }, [
+        h('path', { key: 'a', d: 'M8 10a3 3 0 1 0-3-3 3 3 0 0 0 3 3Zm8 1a2.5 2.5 0 1 0-2.5-2.5A2.5 2.5 0 0 0 16 11ZM4 19v-1a4 4 0 0 1 4-4h1a4 4 0 0 1 4 4v1' }),
+        h('path', { key: 'b', d: 'M16 14a3.5 3.5 0 0 1 3.5 3.5V19' }),
+      ]),
+      tasks: h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true }, [
+        h('path', { key: 'a', d: 'M9 7h10M9 12h10M9 17h10' }),
+        h('path', { key: 'b', d: 'M5 7h.01M5 12h.01M5 17h.01' }),
+      ]),
+      longterm: h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true }, [
+        h('circle', { key: 'a', cx: 12, cy: 12, r: 8 }),
+        h('path', { key: 'b', d: 'M12 8v4l3 2' }),
+      ]),
+      context: h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true }, [
+        h('path', { key: 'a', d: 'M6 4h9l3 3v13H6z' }),
+        h('path', { key: 'b', d: 'M15 4v3h3M8 12h8M8 16h6' }),
+      ]),
+      plugins: h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true }, [
+        h('path', { key: 'a', d: 'M9 8V4h6v4M8 8h8v4a4 4 0 0 1-8 0zM12 16v4' }),
+      ]),
+      settings: h('svg', { viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, 'aria-hidden': true }, [
+        h('circle', { key: 'a', cx: 12, cy: 12, r: 3 }),
+        h('path', { key: 'b', d: 'M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4' }),
+      ]),
+    }
+
+    function railTop(route) {
+      return RAIL_Y[route] ?? RAIL_Y.tasks
+    }
+
+    function railButton(id, label, route, navigate) {
+      return h('button', {
+        key: id,
+        type: 'button',
+        className: 'cws-rail-item' + (route === id ? ' on' : ''),
+        style: { top: RAIL_Y[id] + 'px' },
+        'aria-current': route === id ? 'page' : undefined,
+        onClick: () => navigate(id),
+      }, [icons[id], h('span', { key: 't' }, label)])
+    }
+
+    function ShellSidebar({ navigate }) {
+      const route = useRoute()
+      const s = useShell()
+      const board = useJson(route === 'tasks' ? '/api/longterm/tasks' : '/api/longterm/board', [route, s.task.listMode])
+      const tasks = route === 'tasks' && Array.isArray(board.data) ? board.data : []
+      const goals = route === 'longterm' && board.data && board.data.goals ? board.data.goals : []
+      const showIndicator = route !== 'settings' && RAIL_Y[route] !== undefined
+      const indicatorTop = railTop(route)
+
+      return h('div', { className: 'cws-sidebar' }, [
+        h('div', { key: 'rail', className: 'cws-rail' }, [
+          h('button', { key: 'org', type: 'button', className: 'cws-rail-org', 'aria-label': '组织' }, h('span', { className: 'cws-rail-org-inner' }, '演')),
+          h('nav', { key: 'nav', className: 'cws-rail-nav', 'aria-label': '主导航' }, [
+            showIndicator ? h('span', { key: 'ind', className: 'cws-rail-indicator', style: { top: indicatorTop + 'px' } }) : null,
+            ...PRIMARY_TABS.map(([id, label]) => railButton(id, label, route, navigate)),
+            h('hr', { key: 'sep', className: 'cws-rail-sep' }),
+            ...SECONDARY_TABS.map(([id, label]) => railButton(id, label, route, navigate)),
+          ]),
+          h('div', { key: 'foot', className: 'cws-rail-foot' }, h('button', {
+            type: 'button',
+            className: 'cws-rail-item' + (route === 'settings' ? ' on' : ''),
+            style: { position: 'static' },
+            'aria-label': '设置',
+            title: '设置',
+            onClick: () => navigate('settings'),
+          }, icons.settings)),
+        ]),
+        h('div', { key: 'list', className: 'cws-list-card' }, listPanel(route, { tasks, goals, board, s, navigate })),
+      ])
+    }
+
+    function listPanel(route, ctx) {
+      if (route === 'tasks') return taskListPanel(ctx)
+      if (route === 'longterm') return longtermListPanel(ctx)
+      if (route === 'context') return contextListPanel(ctx)
+      if (route === 'plugins') return h('div', { className: 'cws-list-head' }, [h('h2', { className: 'cws-list-title' }, '插件'), h('p', { className: 'cws-list-desc' }, '当前 profile 中的 bundle 列表')])
+      if (route === 'settings') return h('div', { className: 'cws-list-head' }, [h('h2', { className: 'cws-list-title' }, '设置'), h('p', { className: 'cws-list-desc' }, '账号、采集、记忆与秘书')])
+      return h('div', { className: 'cws-list-head' }, [h('h2', { className: 'cws-list-title' }, '协作'), h('p', { className: 'cws-list-desc' }, '会话在右侧主区域；左侧仅保留导航与上下文列表位。')])
+    }
+
+    function taskListPanel({ tasks, board, s }) {
+      return [
+        h('div', { key: 'h', className: 'cws-list-head' }, [
+          h('h2', { className: 'cws-list-title' }, '任务'),
+          h('p', { className: 'cws-list-desc' }, '切换任务视图与筛选。'),
+        ]),
+        h('div', { key: 'tabs', className: 'cws-list-tabs' }, ['Issues', '全部任务', 'Projects'].map(text => h('span', { key: text }, text))),
+        h('div', { key: 'body', className: 'cws-list-body' }, [
+          board.error ? h('p', { key: 'e', className: 'cws-muted', style: { padding: '0 17px' } }, board.error) : null,
+          h('button', {
+            key: 'all',
+            type: 'button',
+            className: 'cws-list-row cws-list-row-all' + (s.task.listMode === 'board' ? ' on' : ''),
+            onClick: () => { s.task.listMode = 'board'; shell.bump() },
+          }, [
+            h('span', { key: 'l', className: 'cws-list-row-label' }, '全部任务'),
+            h('span', { key: 'c', className: 'cws-list-row-count' }, String(tasks.length)),
+          ]),
+          h('button', {
+            key: 'sched',
+            type: 'button',
+            className: 'cws-list-row' + (s.task.listMode === 'schedule' ? ' on' : ''),
+            onClick: () => { s.task.listMode = 'schedule'; shell.bump() },
+          }, '定时任务'),
+        ]),
+      ]
+    }
+
+    function longtermListPanel({ goals, board, s }) {
+      const [query, setQuery] = React.useState('')
+      const filtered = goals.filter(item => {
+        const q = query.trim().toLowerCase()
+        if (!q) return true
+        return String(item.id || '').toLowerCase().includes(q) || String(item.title || '').toLowerCase().includes(q)
+      })
       React.useEffect(() => {
-        const onKey = event => { if (event.key === 'Escape') setOverlay(false) }
+        if (goals.length && !s.longterm.selected) {
+          s.longterm.selected = goals[0].id
+          shell.bump()
+        }
+      }, [goals.length, s.longterm.selected])
+      return [
+        h('div', { key: 'h', className: 'cws-list-head' }, [
+          h('h2', { className: 'cws-list-title' }, '长期'),
+          h('p', { className: 'cws-list-desc' }, '进行中的规划与路线图'),
+        ]),
+        h('div', { key: 'tools', className: 'cws-list-tools' }, h('input', {
+          type: 'search',
+          className: 'cws-list-search',
+          placeholder: '搜索长期目标…',
+          value: query,
+          'aria-label': '搜索长期目标',
+          onChange: event => setQuery(event.target.value),
+        })),
+        h('div', { key: 'body', className: 'cws-list-body' }, [
+          board.error ? h('p', { key: 'e', className: 'cws-muted', style: { padding: '0 17px' } }, board.error) : null,
+          ...filtered.map(item => h('button', {
+            key: item.id,
+            type: 'button',
+            className: 'cws-list-row' + (s.longterm.selected === item.id ? ' on' : ''),
+            onClick: () => { s.longterm.selected = item.id; shell.bump() },
+          }, [
+            h('div', { key: 'b', className: 'cws-lt-row-body' }, [
+              h('strong', { key: 't' }, item.title || item.id),
+              h('span', { key: 'm', className: 'cws-lt-row-meta' }, [shortGoalId(item.id), item.status || '未知'].filter(Boolean).join(' · ')),
+            ]),
+          ])),
+          filtered.length ? null : h('p', { key: 'empty', className: 'cws-muted', style: { padding: '0 17px' } }, goals.length ? '没有匹配的目标' : '还没有长期目标'),
+        ]),
+      ]
+    }
+
+    function contextListPanel({ s }) {
+      const kinds = ['capture', 'machine', 'subscription', 'feedback']
+      const sideTab = s.context.sideTab || 'collect'
+      return [
+        h('div', { key: 'h', className: 'cws-list-head' }, [
+          h('h2', { className: 'cws-list-title' }, '上下文'),
+          h('p', { className: 'cws-list-desc' }, '收集器与范围'),
+        ]),
+        h('div', { key: 'tabs', className: 'cws-list-tabs cws-list-tabs-ctx', style: { gap: 14 } }, [
+          h('button', {
+            key: 'collect', type: 'button', className: sideTab === 'collect' ? 'on' : '',
+            onClick: () => { s.context.sideTab = 'collect'; shell.bump() },
+          }, '规则'),
+          h('button', {
+            key: 'settings', type: 'button', className: sideTab === 'settings' ? 'on' : '',
+            onClick: () => { s.context.sideTab = 'settings'; shell.bump() },
+          }, '设置'),
+        ]),
+        sideTab === 'settings' ? h('div', { key: 'side', className: 'cws-side-note' }, [
+          h('p', { key: 't' }, '采集开关与秘书配置在「设置」主区；这里只保留范围入口。'),
+          h('button', {
+            key: 'open', type: 'button', className: 'cws-list-row', style: { marginTop: 10 },
+            onClick: () => { localStorage.setItem('mlh-route', 'settings'); shell.bump(); window.dispatchEvent(new Event('mlh-route')) },
+          }, '打开设置'),
+        ]) : h('div', { key: 'body', className: 'cws-list-body' }, [
+          h('p', { key: 'lbl', className: 'cws-muted', style: { padding: '4px 17px 0', fontSize: 11 } }, '来源筛选'),
+          h('button', {
+            key: 'raw', type: 'button',
+            className: 'cws-list-row' + (s.context.group === 'raw' && !s.context.source ? ' on' : ''),
+            onClick: () => { s.context.group = 'raw'; s.context.source = ''; shell.bump() },
+          }, '全部原始记录'),
+          ...kinds.map(kind => h('button', {
+            key: kind,
+            type: 'button',
+            className: 'cws-list-row' + (s.context.group === 'raw' && s.context.source === kind ? ' on' : ''),
+            onClick: () => { s.context.group = 'raw'; s.context.source = kind; shell.bump() },
+          }, sourceKindLabel(kind))),
+          h('p', { key: 'mem', className: 'cws-muted', style: { padding: '8px 17px 0', fontSize: 11 } }, '记忆'),
+          h('button', { key: 'notes', type: 'button', className: 'cws-list-row' + (s.context.group === 'notes' ? ' on' : ''), onClick: () => { s.context.group = 'notes'; shell.bump() } }, '记忆笔记'),
+          h('button', { key: 'wiki', type: 'button', className: 'cws-list-row' + (s.context.group === 'wiki' ? ' on' : ''), onClick: () => { s.context.group = 'wiki'; shell.bump() } }, '知识库'),
+          h('button', { key: 'core', type: 'button', className: 'cws-list-row' + (s.context.group === 'core' ? ' on' : ''), onClick: () => { s.context.group = 'core'; shell.bump() } }, '核心记忆'),
+          h('button', { key: 'dream', type: 'button', className: 'cws-list-row' + (s.context.group === 'dreams' ? ' on' : ''), onClick: () => { s.context.group = 'dreams'; shell.bump() } }, '整理记录'),
+        ]),
+      ]
+    }
+
+    function ShellMain({ navigate, openSession }) {
+      const route = useRoute()
+      const s = useShell()
+      React.useEffect(() => {
+        const onKey = event => { if (event.key === 'Escape') { s.task.creating = false; s.captureOpen = false; shell.bump() } }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
-      }, [])
-      const page = route === 'tasks' ? h(Tasks, { selected, setSelected, creating, setCreating, openSession, openNative })
-        : route === 'longterm' ? h(LongTerm, { selected, setSelected, openSession, openNative })
-        : route === 'context' ? h(ContextPage, { selected, setSelected })
-        : route === 'plugins' ? h(Plugins, { openNative })
-        : h(Settings, { openNative })
-      return h('div', { className: 'mlh' }, [
-        h('style', { key: 'css' }, css),
-        h('div', { key: 'stage', className: 'mlh-stage' }, page),
-        overlay ? h(Capture, { key: 'cap', onClose: () => setOverlay(false) }) : null,
-        h('button', { key: 'island', className: 'mlh-island', type: 'button', onClick: () => setOverlay(value => !value) }, '记'),
+      }, [s])
+
+      let body = null
+      if (route === 'tasks') body = h(TasksMain, { openSession, s })
+      else if (route === 'longterm') body = h(LongtermMain, { openSession, s })
+      else if (route === 'context') body = h(ContextMain, { s })
+      else if (route === 'plugins') body = h(PluginsMain, null)
+      else if (route === 'settings') body = h(SettingsMain, null)
+      else body = h('div', { className: 'cws-main-scroll' }, h('p', { className: 'cws-muted' }, '协作会话由宿主原生面板承载。'))
+
+      return h('div', { className: 'cws-page' }, [
+        h('div', { className: 'cws-center' }, h('div', { className: 'cws-main-card', style: { position: 'relative' } }, body)),
       ])
     }
-    function Tasks({ selected, setSelected, creating, setCreating, openSession }) {
+
+    function ScheduleMain({ schedules, s }) {
+      const rows = Array.isArray(schedules.data) ? schedules.data.filter(item => !item.error) : []
+      const [cursor, setCursor] = React.useState(() => startOfMonth(new Date()))
+      const [mode, setMode] = React.useState('month')
+      const [layer, setLayer] = React.useState('all')
+      const layers = [{ id: 'all', label: '全部日程' }].concat(
+        [...new Set(rows.map(item => item.kind).filter(Boolean))].map(kind => ({ id: kind, label: sourceKindLabel(kind) || kind })),
+      )
+      const filtered = layer === 'all' ? rows : rows.filter(item => item.kind === layer)
+      return [
+        h('header', { key: 'bar', className: 'cws-toolbar' }, h('h1', null, '日历')),
+        h('div', { key: 'sub', className: 'cws-page-subbar' }, [
+          h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => setCursor(startOfMonth(new Date())) }, '今天'),
+          h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => setCursor(addMonths(cursor, -1)) }, '上一月'),
+          h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => setCursor(addMonths(cursor, 1)) }, '下一月'),
+          h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => { s.task.listMode = 'board'; shell.bump() } }, '返回看板'),
+          h('div', { key: 'm', className: 'cws-row', style: { marginLeft: 'auto' } }, [
+            ['month', '月'], ['week', '周'],
+          ].map(([id, label]) => h('button', {
+            key: id, type: 'button', className: 'cws-btn-ghost', style: { fontWeight: mode === id ? 600 : 500 },
+            onClick: () => setMode(id),
+          }, label))),
+        ]),
+        h('div', { key: 'body', className: 'cws-main-scroll cws-lt-scroll' }, scheduleView(h, { data: filtered, error: schedules.error }, cursor, mode, layers, layer, setLayer)),
+      ]
+    }
+
+    function TasksMain({ openSession, s }) {
       const board = useJson('/api/longterm/tasks', [])
       const schedules = useJson('/api/schedules', [])
-      const [mode, setMode] = React.useState('board')
       const tasks = Array.isArray(board.data) ? board.data : []
-      const current = tasks.find(task => task.id === selected) || null
-      const columns = [
-        ['backlog', '积压', tasks.filter(task => task.phase === 'backlog')],
-        ['ready', '待办', tasks.filter(task => task.phase === 'ready')],
-        ['doing', '进行中', tasks.filter(task => task.phase === 'executing' || task.phase === 'revising')],
-        ['review', '评审中', tasks.filter(task => task.phase === 'reviewing')],
-        ['done', '完成', tasks.filter(task => task.phase === 'accepted' || task.phase === 'blocked' || task.phase === 'cancelled')],
+      const [search, setSearch] = React.useState('')
+      const filteredTasks = React.useMemo(() => {
+        const q = search.trim().toLowerCase()
+        if (!q) return tasks
+        return tasks.filter(task => (
+          (task.title || '').toLowerCase().includes(q)
+          || String(task.identifier || task.id || '').toLowerCase().includes(q)
+        ))
+      }, [tasks, search])
+      const current = tasks.find(task => task.id === s.task.selected) || null
+      const doingCount = tasks.filter(t => t.phase === 'executing' || t.phase === 'revising').length
+
+      if (s.task.listMode === 'schedule') {
+        return h(ScheduleMain, { schedules, s })
+      }
+
+      return [
+        h('header', { key: 'top', className: 'cws-toolbar' }, [
+          h('h1', { key: 't' }, '任务跟踪'),
+          h('input', {
+            key: 'q',
+            type: 'search',
+            className: 'cws-toolbar-search',
+            placeholder: '搜索任务...',
+            value: search,
+            'aria-label': '搜索任务',
+            onChange: event => setSearch(event.target.value),
+          }),
+          h('div', { key: 'a', className: 'cws-toolbar-actions' }, h('button', {
+            key: 'n',
+            type: 'button',
+            className: 'cws-btn-primary cws-btn-create',
+            onClick: () => { s.task.creating = true; shell.bump() },
+          }, [
+            h('span', { key: 't' }, '创建任务'),
+            h('span', { key: 'p', className: 'cws-btn-create-plus', 'aria-hidden': true }, '+'),
+          ])),
+        ]),
+        current
+          ? h('div', { key: 'detail', className: 'cws-main-scroll' }, taskDetail(h, current, () => { s.task.selected = ''; shell.bump() }, openSession))
+          : [
+            h('div', { key: 'sub', className: 'cws-subbar' }, [
+              h('div', { className: 'cws-toolbar-meta' }, '任务 · ' + doingCount + ' 进行中'),
+              h('div', { className: 'cws-subbar-actions' }, [
+                h('button', { type: 'button', className: 'cws-btn-ghost cws-btn-subtool' }, '筛选'),
+                h('button', { type: 'button', className: 'cws-btn-ghost cws-btn-subtool' }, '排序'),
+                h('button', { type: 'button', className: 'cws-btn-ghost cws-btn-subtool' }, '显示'),
+              ]),
+            ]),
+            h('div', { key: 'board', className: 'cws-board-pane' }, [
+              board.error ? h('p', { className: 'cws-muted' }, board.error) : null,
+              board.loading ? h('p', { className: 'cws-muted' }, '正在读取任务') : h(TaskBoard, { tasks: filteredTasks, onSelect: id => { s.task.selected = id; shell.bump() } }),
+            ]),
+          ],
+        s.task.creating ? h('div', { key: 'modal', className: 'cws-modal-backdrop', onClick: () => { s.task.creating = false; shell.bump() } },
+          h('div', { onClick: e => e.stopPropagation() }, h(CreateTaskForm, {
+            onClose: () => { s.task.creating = false; shell.bump() },
+            onCreated: () => board.reload(),
+          })),
+        ) : null,
       ]
-      return h('div', { className: 'mlh-page' }, [
-        h('aside', { key: 'list', className: 'mlh-list' }, [
-          h('div', { key: 'h', className: 'mlh-list-head' }, '任务'),
-          h('button', { key: 'all', className: mode === 'board' ? 'mlh-item on' : 'mlh-item', type: 'button', onClick: () => setMode('board') }, '全部任务 ' + tasks.length),
-          h('button', { key: 'sched', className: mode === 'schedule' ? 'mlh-item on' : 'mlh-item', type: 'button', onClick: () => setMode('schedule') }, '定时任务'),
-          board.error ? h('p', { key: 'e', className: 'mlh-muted' }, board.error) : null,
+    }
+
+    function columnHead(id, label, count) {
+      return h('div', { className: 'cws-col-head' }, [
+        h('div', { className: 'cws-col-head-left' }, [
+          h('span', { className: 'cws-col-dot', style: { background: COL_DOT[id] || COL_DOT.backlog } }),
+          h('span', { className: 'cws-col-name' }, label),
+          h('span', { className: 'cws-col-count' }, count),
         ]),
-        h('section', { key: 'main', className: 'mlh-detail' }, mode === 'schedule' ? scheduleView(h, schedules) : [
-          h('header', { key: 'bar', className: 'mlh-bar' }, [
-            h('strong', { key: 't' }, '任务'),
-            h('button', { key: 'n', className: 'mlh-primary', type: 'button', onClick: () => setCreating(true) }, '创建任务'),
-          ]),
-          current ? taskDetail(h, current, () => setSelected(''), openSession) : h('div', { key: 'board', className: 'mlh-board' }, columns.map(([id, label, rows]) => h('div', { key: id, className: 'mlh-col ' + id }, [
-            h('div', { key: 'l', className: 'mlh-col-label' }, label + ' ' + rows.length),
-            ...rows.map(task => h('button', { key: task.id, type: 'button', className: 'mlh-card', onClick: () => setSelected(task.id) }, [
-              h('div', { key: 'id', className: 'mlh-id' }, task.identifier || task.id),
-              h('div', { key: 'title' }, task.title),
-              h('div', { key: 'm', className: 'mlh-muted' }, (task.phase || '') + ' · ' + (task.longTermTitle || '')),
-            ])),
-            rows.length ? null : h('p', { key: 'empty', className: 'mlh-muted' }, '没有任务'),
-          ]))),
-          creating ? h(CreateTask, { key: 'create', onClose: () => setCreating(false) }) : null,
-        ]),
+        h('button', { type: 'button', className: 'cws-col-add', 'aria-label': '添加' }, '+'),
       ])
     }
-    function CreateTask({ onClose }) {
-      const [form, setForm] = React.useState({ title: '', objective: '', workspace: '', executorModel: 'composer-2.5', reviewerModel: 'composer-2.5', executorInstruction: '', reviewerInstruction: '' })
+
+    function taskPhaseLabel(phase) {
+      const labels = {
+        backlog: '积压', ready: '待办', executing: '进行中', revising: '修订中', reviewing: '评审中',
+        accepted: '已验收', blocked: '阻塞', cancelled: '已取消',
+      }
+      return labels[phase] || phase || '未知'
+    }
+
+    function taskCard(task, onSelect) {
+      return h('button', {
+        key: task.id,
+        type: 'button',
+        className: 'cws-kcard',
+        onClick: () => onSelect(task.id),
+      }, [
+        h('div', { className: 'cws-kcard-id' }, task.identifier || task.id),
+        h('div', { className: 'cws-kcard-title' }, task.title || '未命名'),
+        h('div', { className: 'cws-kcard-meta' }, taskPhaseLabel(task.phase)),
+      ])
+    }
+
+    function TaskBoard({ tasks, onSelect }) {
+      function renderColumn(id, label, pred) {
+        const rows = tasks.filter(pred)
+        return h('div', { key: id, className: 'cws-col' }, [
+          columnHead(id, label, rows.length),
+          h('div', { className: 'cws-lane' }, rows.map(task => taskCard(task, onSelect))),
+        ])
+      }
+
+      const core4 = [
+        ['backlog', '积压', task => task.phase === 'backlog'],
+        ['ready', '待办', task => task.phase === 'ready'],
+        ['doing', '进行中', task => task.phase === 'executing' || task.phase === 'revising'],
+        ['review', '评审中', task => task.phase === 'reviewing'],
+      ]
+      const tailCols = [['done', '完成', task => task.phase === 'accepted']]
+      if (tasks.some(task => task.phase === 'blocked')) tailCols.push(['blocked', '阻塞', task => task.phase === 'blocked'])
+      if (tasks.some(task => task.phase === 'cancelled')) tailCols.push(['cancelled', '已取消', task => task.phase === 'cancelled'])
+
+      return h('div', { className: 'cws-board-scroll' }, h('div', { className: 'cws-board-row' }, [
+        h('div', { key: 'core', className: 'cws-board-core' }, core4.map(([id, label, pred]) => renderColumn(id, label, pred))),
+        h('div', { key: 'more', className: 'cws-board-more' }, tailCols.map(([id, label, pred]) => renderColumn(id, label, pred))),
+      ]))
+    }
+
+    function CreateTaskForm({ onClose, onCreated }) {
+      // 宿主未暴露可用模型列表 API；暂以文本字段提交 modelRoute，待 ctx.models 或等价接口接入后改为选择器。
+      const [form, setForm] = React.useState({
+        title: '', objective: '', workspace: '',
+        executorModel: '', reviewerModel: '',
+        executorInstruction: '', reviewerInstruction: '',
+      })
       const [error, setError] = React.useState('')
       function set(key, value) { setForm(current => ({ ...current, [key]: value })) }
-      return h('form', { className: 'mlh-modal', onSubmit: event => {
-        event.preventDefault()
-        post('/api/longterm/tasks', form).then(() => onClose()).catch(reason => setError(String(reason.message || reason)))
-      } }, [
-        h('h2', { key: 'h' }, '创建任务'),
+      return h('form', {
+        className: 'cws-modal',
+        onSubmit: event => {
+          event.preventDefault()
+          post('/api/longterm/tasks', form).then(() => { onCreated(); onClose() }).catch(reason => setError(String(reason.message || reason)))
+        },
+      }, [
+        h('h2', { key: 'h', style: { margin: '0 0 12px', fontSize: '16px' } }, '创建任务'),
         field(h, '标题', form.title, value => set('title', value)),
         field(h, '目标', form.objective, value => set('objective', value), true),
         field(h, '工作区', form.workspace, value => set('workspace', value)),
-        field(h, '执行模型', form.executorModel, value => set('executorModel', value)),
-        field(h, '验收模型', form.reviewerModel, value => set('reviewerModel', value)),
+        field(h, '执行模型（留空用宿主默认）', form.executorModel, value => set('executorModel', value)),
+        field(h, '验收模型（留空用宿主默认）', form.reviewerModel, value => set('reviewerModel', value)),
         field(h, '执行说明', form.executorInstruction, value => set('executorInstruction', value), true),
         field(h, '验收说明', form.reviewerInstruction, value => set('reviewerInstruction', value), true),
-        error ? h('p', { key: 'e' }, error) : null,
-        h('div', { key: 'a', className: 'mlh-row' }, [
-          h('button', { key: 'c', type: 'button', onClick: onClose }, '取消'),
-          h('button', { key: 's', className: 'mlh-primary', type: 'submit' }, '创建'),
+        error ? h('p', { key: 'e', className: 'cws-muted' }, error) : null,
+        h('div', { key: 'a', className: 'cws-row' }, [
+          h('button', { key: 'c', type: 'button', className: 'cws-btn-ghost', onClick: onClose }, '取消'),
+          h('button', { key: 's', type: 'submit', className: 'cws-btn-primary' }, '创建'),
         ]),
       ])
     }
-    function LongTerm({ selected, setSelected, openSession, openNative }) {
+
+    function LongtermMain({ openSession, s }) {
+      const selected = s.longterm.selected
       const board = useJson('/api/longterm/board' + (selected ? '?id=' + encodeURIComponent(selected) : ''), [selected])
-      const goals = board.data && board.data.goals || []
       const goal = board.data && board.data.goal
       const [tab, setTab] = React.useState('overview')
-      const [node, setNode] = React.useState('')
-      return h('div', { className: 'mlh-page' }, [
-        h('aside', { key: 'list', className: 'mlh-list' }, [
-          h('div', { key: 'h', className: 'mlh-list-head' }, '长期'),
-          board.error ? h('p', { key: 'e', className: 'mlh-muted' }, board.error) : null,
-          ...goals.map(item => h('button', { key: item.id, type: 'button', className: goal && goal.id === item.id ? 'mlh-item on' : 'mlh-item', onClick: () => setSelected(item.id) }, item.id + ' ' + item.title)),
-          goals.length ? null : h('p', { key: 'empty', className: 'mlh-muted' }, '还没有长期目标'),
+      const headTitle = goal ? (shortGoalId(goal.id) + ' · ' + (goal.title || '未命名')) : '长期'
+      return [
+        h('header', { key: 'bar', className: 'cws-toolbar' }, h('h1', null, headTitle)),
+        goal ? h('nav', { key: 'crumb', className: 'cws-page-crumb', 'aria-label': '面包屑' }, [
+          h('span', { key: 'r' }, '长期'),
+          h('span', { key: 's', 'aria-hidden': true }, '/'),
+          h('strong', { key: 'c' }, headTitle),
+        ]) : null,
+        goal ? h('div', { key: 'tabs', className: 'cws-page-tabs', role: 'tablist' }, [
+          ['overview', 'Overview'], ['roadmap', 'Roadmap'],
+        ].map(([name, label]) => h('button', {
+          key: name, type: 'button', role: 'tab', className: 'cws-page-tab' + (tab === name ? ' on' : ''),
+          'aria-selected': tab === name,
+          onClick: () => setTab(name),
+        }, label))) : null,
+        h('div', { key: 'body', className: 'cws-main-scroll cws-lt-scroll' }, [
+          board.error ? h('p', { className: 'cws-muted' }, board.error) : null,
+          goal
+            ? (tab === 'overview' ? overview(h, goal, openSession) : roadmap(h, goal))
+            : h('p', { className: 'cws-muted' }, board.loading ? '正在读取' : '在左侧选择一个长期目标'),
         ]),
-        h('section', { key: 'main', className: 'mlh-detail' }, goal ? [
-          h('header', { key: 'bar', className: 'mlh-bar' }, [
-            h('div', { key: 't' }, [h('strong', null, goal.title), h('div', { className: 'mlh-muted' }, goal.status + ' · ' + (goal.modelRoute || ''))]),
-            h('div', { key: 'tabs', className: 'mlh-row' }, ['overview', 'roadmap'].map(name => h('button', { key: name, type: 'button', className: tab === name ? 'mlh-item on' : 'mlh-item', onClick: () => setTab(name) }, name === 'overview' ? 'Overview' : 'Roadmap'))),
-          ]),
-          tab === 'overview' ? overview(h, goal, openSession, openNative) : roadmap(h, goal, node, setNode, openSession),
-        ] : h('p', { className: 'mlh-muted' }, board.loading ? '正在读取' : '选择一个长期目标')),
-      ])
+      ]
     }
-    function ContextPage({ selected, setSelected }) {
-      const [group, setGroup] = React.useState('raw')
-      const [source, setSource] = React.useState('')
-      const [layout, setLayout] = React.useState('timeline')
-      const records = useJson('/api/context/records' + (source ? '?sourceKind=' + source : ''), [source])
-      const notes = useJson('/api/memory/notes?scope=global', [group])
-      const wiki = useJson('/api/memory/wiki?scope=global', [group])
-      const core = useJson('/api/memory/core?scope=global', [group])
-      const dreams = useJson('/api/memory/dreams', [group])
+
+    function ContextMain({ s }) {
+      const source = s.context.source
+      const records = useJson('/api/context/records' + (source ? '?sourceKind=' + source : ''), [source, s.context.group])
+      const notes = useJson('/api/memory/notes?scope=global', [s.context.group])
+      const wiki = useJson('/api/memory/wiki?scope=global', [s.context.group])
+      const core = useJson('/api/memory/core?scope=global', [s.context.group])
+      const dreams = useJson('/api/memory/dreams', [s.context.group])
       const rows = Array.isArray(records.data) ? records.data : []
-      const current = rows.find(row => row.id === selected)
-      return h('div', { className: 'mlh-page' }, [
-        h('aside', { key: 'list', className: 'mlh-list' }, [
-          h('div', { key: 'h', className: 'mlh-list-head' }, '上下文'),
-          h('button', { key: 'raw', type: 'button', className: group === 'raw' ? 'mlh-item on' : 'mlh-item', onClick: () => setGroup('raw') }, '原始记录'),
-          ['', 'capture', 'machine', 'subscription', 'feedback'].map(kind => h('button', { key: kind || 'all', type: 'button', className: 'mlh-sub', onClick: () => { setGroup('raw'); setSource(kind) } }, kind || '全部')),
-          h('button', { key: 'mem', type: 'button', className: group === 'notes' ? 'mlh-item on' : 'mlh-item', onClick: () => setGroup('notes') }, '记忆笔记'),
-          h('button', { key: 'wiki', type: 'button', className: group === 'wiki' ? 'mlh-item on' : 'mlh-item', onClick: () => setGroup('wiki') }, '知识库'),
-          h('button', { key: 'core', type: 'button', className: group === 'core' ? 'mlh-item on' : 'mlh-item', onClick: () => setGroup('core') }, '核心记忆'),
-          h('button', { key: 'dream', type: 'button', className: group === 'dreams' ? 'mlh-item on' : 'mlh-item', onClick: () => setGroup('dreams') }, '整理记录'),
+      const dayKey = s.context.day || formatDayKey(new Date())
+      const filteredRows = s.context.group === 'raw'
+        ? rows.filter(row => !s.context.day || formatDayKey(new Date(row.occurredAt)) === dayKey)
+        : rows
+      function shiftDay(delta) {
+        const base = s.context.day ? new Date(s.context.day + 'T12:00:00') : new Date()
+        base.setDate(base.getDate() + delta)
+        s.context.day = formatDayKey(base)
+        shell.bump()
+      }
+      function toggleContext(id) {
+        s.context.selected = s.context.selected === id ? '' : id
+        shell.bump()
+      }
+      const feedItems = s.context.group === 'raw'
+        ? filteredRows.map(row => contextInfoCard(h, row, s.context.selected === row.id, () => toggleContext(row.id)))
+        : memoryInfoCards(h, s.context.group, { notes, wiki, core, dreams }, s.context.selected, toggleContext)
+      return [
+        h('header', { key: 'bar', className: 'cws-toolbar' }, h('h1', null, '上下文')),
+        h('div', { key: 'sub', className: 'cws-page-subbar' }, [
+          h('span', { className: 'cws-toolbar-meta' }, '信息卡片'),
+          s.context.group === 'raw' ? h('div', { className: 'cws-row' }, [
+            h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => shiftDay(-1) }, '更早'),
+            h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => { s.context.day = formatDayKey(new Date()); shell.bump() } }, formatDayLabel(dayKey)),
+            h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => shiftDay(1) }, '下一天'),
+          ]) : null,
         ]),
-        h('section', { key: 'main', className: 'mlh-detail' }, group === 'raw' ? [
-          h('header', { key: 'bar', className: 'mlh-bar' }, [
-            h('strong', { key: 't' }, '原始记录'),
-            h('button', { key: 'l', type: 'button', onClick: () => setLayout(layout === 'timeline' ? 'cards' : 'timeline') }, layout === 'timeline' ? '卡片' : '时间线'),
-          ]),
-          records.error ? h('p', { key: 'e' }, records.error) : null,
-          current ? h('article', { key: 'd', className: 'mlh-card' }, [
-            h('div', { key: 'k' }, current.sourceKind + ' · ' + new Date(current.occurredAt).toLocaleString()),
-            h('p', { key: 'o' }, current.originalText || '没有原文'),
-            h('p', { key: 'v', className: 'mlh-muted' }, '派生：' + current.derivedStatus + ' ' + (current.derivedText || '')),
-            h('p', { key: 'r', className: 'mlh-muted' }, current.sourceRef),
-          ]) : h('div', { key: 'rows', className: layout === 'cards' ? 'mlh-cards' : 'mlh-timeline' }, rows.map(row => h('button', { key: row.id, type: 'button', className: 'mlh-card', onClick: () => setSelected(row.id) }, [
-            h('div', { key: 'm', className: 'mlh-muted' }, row.sourceKind + ' · ' + new Date(row.occurredAt).toLocaleString()),
-            h('div', { key: 't' }, (row.originalText || '').slice(0, 140) || row.sourceRef),
-          ]))),
-          rows.length ? null : h('p', { key: 'empty', className: 'mlh-muted' }, '没有原始记录'),
-        ] : memoryView(h, group, { notes, wiki, core, dreams })),
-      ])
+        h('div', { key: 'body', className: 'cws-main-scroll cws-lt-scroll' }, [
+          records.error && s.context.group === 'raw' ? h('p', { className: 'cws-muted' }, records.error) : null,
+          h('div', { className: 'cws-ctx-headrow' }, h('h2', null, '信息卡片')),
+          h('div', { className: 'cws-info-feed' }, feedItems.length ? feedItems : h('p', { className: 'cws-muted' }, '暂无记录')),
+        ]),
+      ]
     }
-    function Plugins({ openNative }) {
+
+    function PluginsMain() {
       const data = useJson('/api/shell/plugins', [])
       const bundles = data.data && data.data.bundles || []
-      return h('div', { className: 'mlh-page' }, [
-        h('aside', { key: 'list', className: 'mlh-list' }, [
-          h('div', { key: 'h', className: 'mlh-list-head' }, '插件'),
-          ...bundles.map(name => h('div', { key: name, className: 'mlh-item' }, name)),
+      return [
+        h('header', { key: 'bar', className: 'cws-toolbar' }, h('h1', null, '插件')),
+        h('div', { key: 'body', className: 'cws-main-scroll' }, [
+          h('p', { className: 'cws-muted' }, (data.data && data.data.note) || data.error || '正在读取 profile'),
+          ...bundles.map(name => h('div', { key: name, className: 'cws-card-block', style: { marginBottom: 10 } }, name)),
         ]),
-        h('section', { key: 'main', className: 'mlh-detail' }, [
-          h('p', { key: 'n' }, (data.data && data.data.note) || data.error || '正在读取 profile'),
-          h('button', { key: 'b', className: 'mlh-primary', type: 'button', onClick: () => openNative('plugins') }, '打开原生插件页'),
-        ]),
-      ])
+      ]
     }
-    function Settings({ openNative }) {
+
+    function SettingsMain() {
       const timeline = useJson('/api/context/timeline', [])
       const secretary = useJson('/api/secretary', [])
       const [error, setError] = React.useState('')
       const config = timeline.data && timeline.data.config
-      return h('div', { className: 'mlh-page' }, [
-        h('aside', { key: 'list', className: 'mlh-list' }, [
-          h('div', { key: 'h', className: 'mlh-list-head' }, '设置'),
-          h('div', { key: 'a', className: 'mlh-item' }, '账号与余额'),
-          h('div', { key: 'c', className: 'mlh-item' }, '采集'),
-          h('div', { key: 'm', className: 'mlh-item' }, '记忆'),
-          h('div', { key: 's', className: 'mlh-item' }, '秘书'),
-        ]),
-        h('section', { key: 'main', className: 'mlh-detail' }, [
-          h('h2', { key: 'h' }, '账号与余额'),
-          h('p', { key: 'p', className: 'mlh-muted' }, '余额和登录状态在宿主账号里。这里不另建账户服务。'),
-          h('button', { key: 'o', type: 'button', className: 'mlh-primary', onClick: () => openNative('settings') }, '打开原生账号设置'),
-          h('h2', { key: 'c' }, '本机时间线'),
-          h('p', { key: 'st' }, config ? ('采集 ' + (config.enabled ? '开' : '关') + ' · 暂停 ' + (config.paused ? '是' : '否')) : (timeline.error || '正在读取')),
-          h('div', { key: 'b', className: 'mlh-row' }, [
-            h('button', { key: 'on', type: 'button', onClick: () => post('/api/context/timeline', { enabled: true }).catch(reason => setError(String(reason.message || reason))) }, '同意采集前台应用'),
-            h('button', { key: 'off', type: 'button', onClick: () => post('/api/context/timeline', { enabled: false, paused: true }).catch(reason => setError(String(reason.message || reason))) }, '关闭'),
+      return [
+        h('header', { key: 'bar', className: 'cws-toolbar' }, h('h1', null, '设置')),
+        h('div', { key: 'body', className: 'cws-main-scroll' }, [
+          h('section', { className: 'cws-section' }, [
+            h('h3', null, '账号与余额'),
+            h('p', { className: 'cws-muted' }, '余额和登录状态在宿主账号里。'),
           ]),
-          h('h2', { key: 's' }, '秘书'),
-          h('p', { key: 'sp' }, secretary.data && secretary.data.config ? (secretary.data.config.enabled ? '启用 · ' + secretary.data.config.model : '已停用') : (secretary.error || '')),
-          h('button', { key: 'dis', type: 'button', onClick: () => post('/api/secretary', { enabled: false }).catch(reason => setError(String(reason.message || reason))) }, '停用秘书'),
-          error ? h('p', { key: 'e' }, error) : null,
+          h('section', { className: 'cws-section' }, [
+            h('h3', null, '本机时间线'),
+            h('p', null, config ? ('采集 ' + (config.enabled ? '开' : '关') + ' · 暂停 ' + (config.paused ? '是' : '否')) : (timeline.error || '正在读取')),
+            h('div', { className: 'cws-row' }, [
+              h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => post('/api/context/timeline', { enabled: true }).catch(r => setError(String(r.message || r))) }, '同意采集前台应用'),
+              h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => post('/api/context/timeline', { enabled: false, paused: true }).catch(r => setError(String(r.message || r))) }, '关闭'),
+            ]),
+          ]),
+          h('section', { className: 'cws-section' }, [
+            h('h3', null, '秘书'),
+            h('p', null, secretary.data && secretary.data.config ? (secretary.data.config.enabled ? '启用 · ' + secretary.data.config.model : '已停用') : (secretary.error || '')),
+            h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => post('/api/secretary', { enabled: false }).catch(r => setError(String(r.message || r))) }, '停用秘书'),
+          ]),
+          error ? h('p', null, error) : null,
         ]),
-      ])
+      ]
     }
-    function Capture({ onClose }) {
+
+    function CaptureOverlay() {
+      const s = useShell()
       const [text, setText] = React.useState('')
       const [error, setError] = React.useState('')
-      const [tab, setTab] = React.useState('overview')
-      const secretary = useJson('/api/secretary', [])
       const schedules = useJson('/api/schedules', [])
-      return h('div', { className: 'mlh-overlay', onClick: onClose }, h('div', { className: 'mlh-island-card', onClick: event => event.stopPropagation() }, [
-        h('div', { key: 'tabs', className: 'mlh-row' }, [
-          h('button', { key: 'o', type: 'button', onClick: () => setTab('overview') }, '总览'),
-          h('button', { key: 'c', type: 'button', onClick: () => setTab('capture') }, '捕捉'),
+      const secretary = useJson('/api/secretary', [])
+      const [tab, setTab] = React.useState('overview')
+      if (!s.captureOpen) {
+        return h('div', { className: 'cws-capture-layer' }, h('button', {
+          type: 'button',
+          className: 'cws-capture-btn',
+          'aria-label': '随手记',
+          title: '随手记',
+          onClick: () => { s.captureOpen = true; shell.bump() },
+        }, h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8 }, h('path', { d: 'M12 5v14M5 12h14' }))))
+      }
+      return h('div', { className: 'cws-capture-layer' }, h('div', {
+        className: 'cws-capture-panel',
+        onClick: e => e.stopPropagation(),
+      }, [
+        h('div', { className: 'cws-row', style: { marginBottom: 8 } }, [
+          h('button', { type: 'button', className: 'cws-btn-ghost', style: { color: '#ddd8cc' }, onClick: () => setTab('overview') }, '总览'),
+          h('button', { type: 'button', className: 'cws-btn-ghost', style: { color: '#ddd8cc' }, onClick: () => setTab('capture') }, '捕捉'),
+          h('button', { type: 'button', className: 'cws-btn-ghost', style: { color: '#ddd8cc', marginLeft: 'auto' }, onClick: () => { s.captureOpen = false; shell.bump() } }, '关闭'),
         ]),
-        tab === 'overview' ? h('div', { key: 'ov' }, [
-          h('div', { key: 's', className: 'mlh-muted' }, '今日日程'),
+        tab === 'overview' ? h('div', null, [
+          h('div', { className: 'cws-muted', style: { color: '#8a8478' } }, '今日日程'),
           ...(Array.isArray(schedules.data) ? schedules.data.slice(0, 4).map(item => h('div', { key: item.id }, (item.title || item.id) + ' · ' + (item.status || ''))) : [h('p', { key: 'se' }, schedules.error || '没有日程')]),
-          h('div', { key: 'a', className: 'mlh-muted' }, '需要处理'),
-          ...((secretary.data && secretary.data.inbox || []).filter(item => item.authorization || item.processingState === 'pending').slice(0, 5).map(item => h('div', { key: item.eventId }, item.summary))),
-        ]) : h('form', { key: 'f', onSubmit: event => {
-          event.preventDefault()
-          post('/api/context/records', { sourceKind: 'capture', text, idempotencyKey: 'ui-' + Date.now(), sourceRef: 'quick-capture' }).then(() => onClose()).catch(reason => setError(String(reason.message || reason)))
-        } }, [
-          h('textarea', { key: 't', value: text, onChange: event => setText(event.target.value), placeholder: '记下来' }),
-          error ? h('p', { key: 'e' }, error) : null,
-          h('button', { key: 's', className: 'mlh-primary', type: 'submit' }, '保存'),
+        ]) : h('form', {
+          onSubmit: event => {
+            event.preventDefault()
+            post('/api/context/records', { sourceKind: 'capture', text, idempotencyKey: 'ui-' + Date.now(), sourceRef: 'quick-capture' })
+              .then(() => { s.captureOpen = false; shell.bump() })
+              .catch(reason => setError(String(reason.message || reason)))
+          },
+        }, [
+          h('textarea', { value: text, onChange: event => setText(event.target.value), placeholder: '记下来' }),
+          error ? h('p', null, error) : null,
+          h('button', { type: 'submit', className: 'cws-btn-primary', style: { marginTop: 8 } }, '保存'),
         ]),
       ]))
     }
-    const icons = {
-      cowork: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 10a3 3 0 1 0-3-3 3 3 0 0 0 3 3Zm8 1a2.5 2.5 0 1 0-2.5-2.5A2.5 2.5 0 0 0 16 11ZM4 19v-1a4 4 0 0 1 4-4h1a4 4 0 0 1 4 4v1"/><path d="M16 14a3.5 3.5 0 0 1 3.5 3.5V19"/></svg>',
-      tasks: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 7h10M9 12h10M9 17h10"/><path d="M5 7h.01M5 12h.01M5 17h.01"/></svg>',
-      longterm: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>',
-      context: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M6 4h9l3 3v13H6z"/><path d="M15 4v3h3M8 12h8M8 16h6"/></svg>',
-      plugins: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 8V4h6v4M8 8h8v4a4 4 0 0 1-8 0zM12 16v4"/></svg>',
-      settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4"/></svg>',
-    }
-    function deepAll(selector, root = document) {
-      const found = [...root.querySelectorAll(selector)]
-      for (const el of root.querySelectorAll('*')) {
-        if (el.shadowRoot) found.push(...deepAll(selector, el.shadowRoot))
-      }
-      return found
-    }
-    function namedButton(name) {
-      return deepAll('button').find(button => (button.getAttribute('aria-label') || '').trim() === name)
-    }
-    function placeRail() {
-      const root = document.getElementById('root')
-      const route = localStorage.getItem('mlh-route') || 'tasks'
-      if (root) {
-        root.style.marginLeft = route === 'cowork' ? '74px' : ''
-        root.style.width = route === 'cowork' ? 'calc(100vw - 74px)' : ''
-      }
-      const rail = document.getElementById('mlh-rail')
-      const page = deepAll('.mlh')[0]
-      if (!rail || !page) return
-      const origin = page.getBoundingClientRect().x
-      page.style.paddingLeft = Math.max(0, 74 - origin) + 'px'
-    }
-    function fitChrome(host, route, attempt) {
-      const rail = document.getElementById('mlh-rail')
-      if (route === 'cowork') {
-        try { host.layout.selectPanel(null) } catch (error) { console.error(error) }
-        if (rail) delete rail.dataset.collapsed
-        const expand = namedButton('打开侧边栏')
-        if (expand && attempt === 0) expand.click()
-      } else {
-        try { host.layout.selectPanel('dsh-shell'); if (rail) rail.dataset.panel = 'ok' } catch (error) { if (rail) rail.dataset.panel = String(error && error.message || error) }
-        if (rail && !rail.dataset.collapsed) {
-          const collapse = namedButton('收起侧边栏')
-          if (collapse) {
-            collapse.click()
-            rail.dataset.collapsed = '1'
-          }
-        }
-      }
-      placeRail()
-      const ready = route === 'cowork' || deepAll('.mlh').length > 0
-      const chrome = route === 'cowork' || !!(rail && rail.dataset.collapsed)
-      if (!(ready && chrome) && attempt < 240) setTimeout(() => fitChrome(host, route, attempt + 1), 50)
-    }
-    function paintRail(ctx) {
-      if (!document.getElementById('mlh-rail-css')) {
-        const style = document.createElement('style')
-        style.id = 'mlh-rail-css'
-        style.textContent = railCss
-        document.head.appendChild(style)
-      }
-      let rail = document.getElementById('mlh-rail')
-      if (!rail) {
-        rail = document.createElement('nav')
-        rail.id = 'mlh-rail'
-        rail.setAttribute('aria-label', '主导航')
-        document.body.appendChild(rail)
-      }
-      const current = localStorage.getItem('mlh-route') || 'tasks'
-      const button = (id, label) => `<button type="button" data-route="${id}" class="${current === id ? 'on' : ''}">${icons[id] || ''}<span>${label}</span></button>`
-      rail.innerHTML = tabs.map(([id, label]) => button(id, label)).join('') + '<div class="mlh-spacer"></div>' + button('settings', '设置')
-      fitChrome(ctx, current, 0)
-      rail.querySelectorAll('button').forEach(button => {
-        button.onclick = () => {
-          const route = button.getAttribute('data-route')
-          localStorage.setItem('mlh-route', route)
-          window.dispatchEvent(new Event('mlh-route'))
-          fitChrome(ctx, route, 0)
-        }
-      })
-    }
+
     return {
       inject: ['slots', 'layout', 'uiWorkspace'],
       apply(ctx) {
         const openSession = id => ctx.uiWorkspace.openSession(id)
-        const openNative = id => { try { ctx.layout.selectPanel(id) } catch (error) { console.error(error) } }
-        paintRail(ctx)
-        window.addEventListener('mlh-route', () => paintRail(ctx))
-        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: 'dsh-shell' }, function Page() {
-          const [route, setRoute] = React.useState(localStorage.getItem('mlh-route') || 'tasks')
-          React.useEffect(() => {
-            const sync = () => setRoute(localStorage.getItem('mlh-route') || 'tasks')
-            window.addEventListener('mlh-route', sync)
-            return () => window.removeEventListener('mlh-route', sync)
-          }, [])
-          return h(Shell, { route, setRoute, openSession, openNative })
-        }))
-        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-          name: 'sidebar.panellist', id: 'dsh-shell', order: 5, label: () => '工作台',
-        }, function Icon({ size }) { return h('span', { style: { fontSize: size ? size - 8 : 12 } }, '工') }))
+        const navigate = route => {
+          localStorage.setItem('mlh-route', route)
+          window.dispatchEvent(new Event('mlh-route'))
+          if (route === 'cowork') ctx.layout.selectPanel(null)
+          else ctx.layout.selectPanel('dsh-shell')
+        }
+
+        function registerSlot(label, fn) {
+          try {
+            return fn()
+          } catch (error) {
+            console.error('[dsh-shell] slot registration failed:', label, error)
+            throw error
+          }
+        }
+
+        ensureShellStyles()
+
+        try { ctx.layout.setSidebarWidth(342) } catch (error) { console.error('[dsh-shell] setSidebarWidth(342) failed', error) }
+
+        ctx.slots.inject('sidebar', () => registerSlot('sidebar', () => ctx.slots.register(
+          { name: 'sidebar', priority: -1 },
+          props => h(ShellSidebar, { ...props, navigate }),
+        )))
+        ctx.slots.inject('main', () => registerSlot('main/dsh-shell', () => ctx.slots.register(
+          { name: 'main', key: 'dsh-shell' },
+          () => h(ShellMain, { navigate, openSession }),
+        )))
+        ctx.slots.inject('shell.overlay', () => registerSlot('shell.overlay/cws-capture', () => ctx.slots.register(
+          { name: 'shell.overlay', id: 'cws-capture' },
+          CaptureOverlay,
+        )))
+
+        const initial = localStorage.getItem('mlh-route') || 'tasks'
+        navigate(initial)
+        window.addEventListener('mlh-route', () => {
+          const route = localStorage.getItem('mlh-route') || 'tasks'
+          try {
+            if (route === 'cowork') ctx.layout.selectPanel(null)
+            else ctx.layout.selectPanel('dsh-shell')
+          } catch (error) { console.error(error) }
+        })
       },
     }
   },
 })
+
 function field(h, label, value, onChange, area) {
-  return h('label', { key: label, className: 'mlh-field' }, [
+  return h('label', { key: label, className: 'cws-field' }, [
     h('span', { key: 'l' }, label),
     area ? h('textarea', { key: 'i', value, onChange: event => onChange(event.target.value) }) : h('input', { key: 'i', value, onChange: event => onChange(event.target.value) }),
   ])
 }
-function scheduleView(h, schedules) {
+
+function shortGoalId(id) {
+  const text = String(id || '')
+  if (text.length <= 10) return text
+  return text.slice(0, 8)
+}
+
+function sourceKindLabel(kind) {
+  const labels = { capture: '采集', machine: '本机', subscription: '订阅', feedback: '反馈' }
+  return labels[kind] || kind || '来源'
+}
+
+function formatDayKey(date) {
+  const d = date instanceof Date ? date : new Date(date)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+}
+
+function formatDayLabel(key) {
+  if (!key) return '今天'
+  const parts = key.split('-').map(Number)
+  if (parts.length < 3) return key
+  return parts[1] + '/' + parts[2]
+}
+
+function startOfMonth(date) {
+  return new Date(date.getFullYear(), date.getMonth(), 1)
+}
+
+function addMonths(date, months) {
+  return new Date(date.getFullYear(), date.getMonth() + months, 1)
+}
+
+function scheduleView(h, schedules, cursor, mode, layers, layer, setLayer) {
   const rows = Array.isArray(schedules.data) ? schedules.data : []
+  const layerButtons = (layers || [{ id: 'all', label: '全部日程' }]).map(item => h('button', {
+    key: item.id,
+    type: 'button',
+    className: 'cws-cal-layer' + (layer === item.id ? ' on' : ''),
+    onClick: () => setLayer && setLayer(item.id),
+  }, item.label))
+  const body = mode === 'week'
+    ? weekCalendar(h, rows, cursor || startOfMonth(new Date()))
+    : monthCalendar(h, rows, cursor || startOfMonth(new Date()))
+  return h('div', { className: 'cws-cal-layout' }, [
+    h('aside', { key: 'layers', className: 'cws-cal-layers' }, [
+      h('h3', { style: { margin: '0 0 4px', fontSize: 12, color: 'var(--cws-muted)' } }, '图层'),
+      ...layerButtons,
+    ]),
+    h('div', { key: 'main', className: 'cws-cal-main' }, [
+      schedules.error ? h('p', { className: 'cws-muted' }, schedules.error) : null,
+      body,
+      rows.length ? null : h('p', { className: 'cws-muted', style: { marginTop: 12 } }, '没有读到原生日程'),
+    ]),
+  ])
+}
+
+function monthCalendar(h, rows, monthDate) {
+  const year = monthDate.getFullYear()
+  const month = monthDate.getMonth()
+  const first = new Date(year, month, 1)
+  const start = new Date(first)
+  start.setDate(1 - ((first.getDay() + 6) % 7))
+  const todayKey = formatDayKey(new Date())
+  const cells = []
+  for (let i = 0; i < 42; i += 1) {
+    const day = new Date(start)
+    day.setDate(start.getDate() + i)
+    const key = formatDayKey(day)
+    const inMonth = day.getMonth() === month
+    const dayEvents = rows.filter(item => item.scheduledAt && formatDayKey(new Date(item.scheduledAt)) === key)
+    cells.push(h('div', {
+      key,
+      className: 'cws-cal-cell' + (inMonth ? '' : ' off') + (key === todayKey ? ' today' : ''),
+    }, [
+      h('div', { className: 'cws-cal-daynum' }, String(day.getDate())),
+      h('div', { className: 'cws-cal-events' }, dayEvents.slice(0, 3).map(item => h('div', { key: item.id || item.title, className: 'cws-cal-event', title: item.title || '' }, item.title || item.kind || '日程'))),
+    ]))
+  }
   return h('div', null, [
-    h('h2', { key: 'h' }, '定时任务'),
-    schedules.error ? h('p', { key: 'e' }, schedules.error) : null,
-    ...rows.map(item => h('article', { key: item.id || item.error, className: 'mlh-card' }, [
-      h('strong', { key: 't' }, item.title || item.error || item.id),
-      h('div', { key: 'm', className: 'mlh-muted' }, [item.kind, item.status, item.scheduledAt].filter(Boolean).join(' · ')),
-    ])),
-    rows.length ? null : h('p', { key: 'empty', className: 'mlh-muted' }, '没有读到原生日程'),
+    h('div', { className: 'cws-cal-head' }, year + ' 年 ' + (month + 1) + ' 月'),
+    h('div', { className: 'cws-cal-weekdays' }, ['一', '二', '三', '四', '五', '六', '日'].map(label => h('div', { key: label }, label))),
+    h('div', { className: 'cws-cal-grid' }, cells),
   ])
 }
-function taskDetail(h, task, close, openSession) {
-  return h('article', { className: 'mlh-sheet' }, [
-    h('button', { key: 'c', type: 'button', onClick: close }, '返回看板'),
-    h('h2', { key: 't' }, task.title),
-    h('p', { key: 'm', className: 'mlh-muted' }, [task.identifier, task.phase, task.longTermId].filter(Boolean).join(' · ')),
-    h('p', { key: 'o' }, task.objective || task.description || '目标未记录'),
-    h('p', { key: 's' }, '执行会话：' + ((task.attempts || []).map(item => item.sessionId).filter(Boolean).join('，') || '还没有')),
-    (task.attempts || []).find(item => item.sessionId) ? h('button', { key: 'open', type: 'button', onClick: () => openSession(task.attempts.find(item => item.sessionId).sessionId) }, '打开会话') : null,
-    h('pre', { key: 'json' }, JSON.stringify({ reviews: task.reviews, submissions: task.submissions, evaluation: task.evaluation }, null, 2)),
+
+function weekCalendar(h, rows, monthDate) {
+  const anchor = new Date(monthDate.getFullYear(), monthDate.getMonth(), monthDate.getDate() || 1)
+  const start = new Date(anchor)
+  start.setDate(anchor.getDate() - ((anchor.getDay() + 6) % 7))
+  const cols = []
+  for (let i = 0; i < 7; i += 1) {
+    const day = new Date(start)
+    day.setDate(start.getDate() + i)
+    const key = formatDayKey(day)
+    const dayEvents = rows.filter(item => item.scheduledAt && formatDayKey(new Date(item.scheduledAt)) === key)
+    cols.push(h('div', { key, className: 'cws-cal-week-col' }, [
+      h('div', { className: 'cws-cal-daynum' }, (day.getMonth() + 1) + '/' + day.getDate()),
+      ...dayEvents.map(item => h('div', { key: item.id || item.title, className: 'cws-cal-event', style: { marginTop: 6, whiteSpace: 'normal' } }, [
+        h('strong', { style: { display: 'block', fontSize: 12 } }, item.title || '日程'),
+        h('span', { className: 'cws-muted' }, [item.kind, item.status].filter(Boolean).join(' · ')),
+      ])),
+    ]))
+  }
+  return h('div', { className: 'cws-cal-week' }, cols)
+}
+
+function contextInfoCard(h, row, selected, onToggle) {
+  const text = (row.originalText || row.derivedText || row.sourceRef || '没有正文').trim()
+  const tags = [row.sourceKind, row.derivedStatus].filter(Boolean).map(t => '#' + t).join(' ')
+  return h('button', {
+    key: row.id,
+    type: 'button',
+    className: 'cws-info-card' + (selected ? ' on' : ''),
+    onClick: onToggle,
+  }, [
+    h('p', { key: 't' }, text.length > 420 ? text.slice(0, 420) + '…' : text),
+    h('div', { key: 'm', className: 'cws-info-card-meta' }, [
+      '类型：' + (row.sourceKind || 'unknown'),
+      '状态：' + (row.derivedStatus || row.status || 'active'),
+      row.occurredAt ? ('发生：' + new Date(row.occurredAt).toLocaleString()) : '',
+    ].filter(Boolean).join(' · ')),
+    tags ? h('div', { key: 'g', className: 'cws-info-card-tags' }, tags) : null,
+    selected && row.derivedText ? h('p', { key: 'd', className: 'cws-muted', style: { marginTop: 10 } }, '派生：' + row.derivedText) : null,
   ])
 }
-function overview(h, goal, openSession, openNative) {
-  return h('div', { className: 'mlh-split' }, [
-    h('div', { key: 'a' }, [
-      h('h3', { key: 'd' }, 'Destination'),
-      h('p', { key: 'g' }, goal.map && (goal.map.destination || goal.goal)),
-      h('h3', { key: 'f' }, 'Frontier'),
-      ...(goal.frontier || []).map(task => h('p', { key: task.id }, task.title)),
-      h('h3', { key: 'fog' }, 'Fog'),
-      ...((goal.map && goal.map.fog) || []).map(item => h('p', { key: item }, item)),
-      (goal.map && goal.map.fog && goal.map.fog.length) ? null : h('p', { key: 'nf', className: 'mlh-muted' }, '没有 Fog'),
-    ]),
-    h('aside', { key: 'b' }, [
-      h('p', { key: 'o' }, 'Owner 会话'),
-      goal.dshSessionId ? h('button', { key: 's', type: 'button', onClick: () => openSession(goal.dshSessionId) }, goal.dshSessionId) : h('p', { key: 'ns', className: 'mlh-muted' }, '会话未建立'),
-      goal.dshScheduleId ? h('button', { key: 'sch', type: 'button', onClick: () => openNative('schedules') }, '日程 ' + goal.dshScheduleId) : h('p', { key: 'nsch', className: 'mlh-muted' }, '日程未建立'),
-      h('p', { key: 'c' }, '运行 ' + (goal.counts ? goal.counts.running : 0) + ' · 阻塞 ' + (goal.counts ? goal.counts.blocked : 0)),
-    ]),
-  ])
-}
-function roadmap(h, goal, node, setNode, openSession) {
-  const tasks = goal.tasks || []
-  const current = tasks.find(task => task.id === node)
-  return h('div', { className: 'mlh-split' }, [
-    h('div', { key: 'nodes' }, tasks.map(task => h('button', { key: task.id, type: 'button', className: 'mlh-card', onClick: () => setNode(task.id) }, [
-      h('strong', { key: 't' }, task.title),
-      h('div', { key: 'm', className: 'mlh-muted' }, (task.phase || '') + (task.routeValid === false ? ' · 依据已失效' : '')),
-      h('div', { key: 'u', className: 'mlh-muted' }, '上游 ' + ((task.upstream || []).map(item => item.identifier).join('、') || '无')),
-    ]))),
-    h('aside', { key: 'd' }, current ? [
-      h('h3', { key: 't' }, current.title),
-      h('p', { key: 'o' }, current.objective || '目标未记录'),
-      h('p', { key: 'r' }, current.routeValid === false ? '验收还在，但这条依据已经失效' : '依据状态：' + String(current.routeValid)),
-      (current.attempts || []).find(item => item.sessionId) ? h('button', { key: 's', type: 'button', onClick: () => openSession(current.attempts.find(item => item.sessionId).sessionId) }, '打开执行会话') : null,
-    ] : [h('p', { key: 'e', className: 'mlh-muted' }, '选择一个节点')]),
-  ])
-}
-function memoryView(h, group, data) {
+
+function memoryInfoCards(h, group, data, selectedId, toggleContext) {
   if (group === 'notes') {
     const notes = Array.isArray(data.notes.data) ? data.notes.data : []
-    return h('div', null, [data.notes.error ? h('p', { key: 'e' }, data.notes.error) : null, ...notes.map(note => h('article', { key: note.id, className: 'mlh-card' }, [h('strong', { key: 't' }, note.title), h('div', { key: 'm', className: 'mlh-muted' }, note.type + ' · ' + note.basis + ' · ' + note.status), h('p', { key: 'c' }, note.content), h('p', { key: 's', className: 'mlh-muted' }, (note.sourceRefs || []).join('，'))]))])
+    return notes.map(note => infoCardFromText(h, note.id, note.title || '笔记', note.content || '', '记忆笔记', selectedId === note.id, () => toggleContext(note.id)))
   }
   if (group === 'wiki') {
     const pages = Array.isArray(data.wiki.data) ? data.wiki.data : []
-    return h('div', null, pages.map(page => h('article', { key: page.slug, className: 'mlh-card' }, [h('strong', { key: 's' }, page.slug), h('pre', { key: 'c' }, page.content)])))
+    return pages.map(page => infoCardFromText(h, page.slug, page.slug, page.content || '', '知识库', selectedId === page.slug, () => toggleContext(page.slug)))
   }
-  if (group === 'core') return h('pre', null, JSON.stringify(data.core.data, null, 2))
+  if (group === 'core') {
+    const payload = data.core.data
+    if (!payload) return [h('p', { key: 'e', className: 'cws-muted' }, data.core.error || '暂无核心记忆')]
+    if (typeof payload === 'object') {
+      return Object.entries(payload).map(([key, value]) => infoCardFromText(h, key, key, typeof value === 'string' ? value : String(value), '核心记忆', selectedId === key, () => toggleContext(key)))
+    }
+    return [infoCardFromText(h, 'core', '核心记忆', String(payload), '核心记忆', selectedId === 'core', () => toggleContext('core'))]
+  }
   const dreams = Array.isArray(data.dreams.data) ? data.dreams.data : []
-  return h('div', null, dreams.map(item => h('article', { key: item.id, className: 'mlh-card' }, [h('strong', { key: 'i' }, item.id), h('pre', { key: 'r' }, JSON.stringify(item.report, null, 2))])))
+  return dreams.map(item => infoCardFromText(h, item.id, item.id, item.summary || item.title || '整理记录', '整理记录', selectedId === item.id, () => toggleContext(item.id)))
+}
+
+function infoCardFromText(h, id, title, body, groupLabel, selected, onToggle) {
+  const text = String(body || title || '').trim()
+  return h('button', {
+    key: id,
+    type: 'button',
+    className: 'cws-info-card' + (selected ? ' on' : ''),
+    onClick: onToggle,
+  }, [
+    h('p', { key: 't' }, text.length > 420 ? text.slice(0, 420) + '…' : text),
+    h('div', { key: 'm', className: 'cws-info-card-meta' }, groupLabel + (title && title !== text ? (' · ' + title) : '')),
+  ])
+}
+
+function taskDetail(h, task, close, openSession) {
+  const attempt = (task.attempts || []).find(item => item.sessionId)
+  const review = (task.reviews || [])[0]
+  const submission = (task.submissions || [])[0]
+  return h('article', { className: 'cws-detail' }, [
+    h('button', { key: 'c', type: 'button', className: 'cws-btn-ghost', onClick: close }, '返回看板'),
+    h('h2', { key: 't' }, task.title || '未命名'),
+    h('dl', { className: 'cws-props' }, [
+      row(h, '编号', task.identifier || task.id || '未知'),
+      row(h, '阶段', task.phase || '未知'),
+      row(h, '长期', task.longTermTitle || task.longTermId || '未知'),
+      row(h, '目标', task.objective || task.description || '未知'),
+    ]),
+    h('div', { className: 'cws-section' }, [
+      h('h3', null, '执行'),
+      row(h, '会话', attempt && attempt.sessionId ? attempt.sessionId : '还没有'),
+      attempt && attempt.sessionId ? h('button', { type: 'button', className: 'cws-btn-primary', style: { marginTop: 8 }, onClick: () => openSession(attempt.sessionId) }, '打开执行会话') : null,
+    ]),
+    h('div', { className: 'cws-section' }, [
+      h('h3', null, '验收'),
+      row(h, '结论', review && (review.verdict || review.outcome) ? (review.verdict || review.outcome) : (task.evaluation && task.evaluation.verdict) || '未知'),
+      row(h, '说明', review && review.summary ? review.summary : (task.evaluation && task.evaluation.summary) || '未知'),
+    ]),
+    h('div', { className: 'cws-section' }, [
+      h('h3', null, '产物'),
+      row(h, '提交', submission && submission.summary ? submission.summary : (submission ? '已提交' : '未知')),
+      Array.isArray(task.artifacts) && task.artifacts.length
+        ? h('ul', null, task.artifacts.map(item => h('li', { key: item.path || item.id || item }, item.path || item.title || String(item))))
+        : h('p', { className: 'cws-muted' }, '未知'),
+    ]),
+  ])
+}
+
+function row(h, label, value) {
+  return [h('dt', { key: label + '-l' }, label), h('dd', { key: label + '-v' }, String(value))]
+}
+
+function overview(h, goal, openSession) {
+  const map = goal.map || {}
+  const constraints = Array.isArray(map.constraints) ? map.constraints : []
+  const fog = Array.isArray(map.fog) ? map.fog : []
+  const decisions = Array.isArray(map.decisions) ? map.decisions : (goal.decisionHistory || [])
+  const milestones = Array.isArray(goal.milestones) ? goal.milestones : []
+  const outOfScope = Array.isArray(map.outOfScope) ? map.outOfScope : []
+  return h('div', { className: 'cws-lt-overview' }, [
+    h('article', { key: 'brief', className: 'cws-panel' }, [
+      h('h3', null, 'Brief'),
+      h('p', null, h('strong', null, 'Goal '), map.destination || goal.goal || '尚未填写目标'),
+      map.notes ? h('p', null, h('strong', null, 'Background '), map.notes) : null,
+      constraints.length ? h('p', null, h('strong', null, 'Constraints '), constraints.join('；')) : null,
+      outOfScope.length ? [
+        h('h3', null, 'Resources'),
+        h('ul', null, outOfScope.map((item, index) => h('li', { key: index }, item))),
+      ] : null,
+      goal.finalReport ? [h('h3', null, 'Output'), h('p', { className: 'cws-muted' }, String(goal.finalReport).slice(0, 280))] : null,
+    ]),
+    h('aside', { key: 'side', className: 'cws-panel' }, [
+      h('h3', null, '当前认知'),
+      fog.length ? h('ul', null, fog.map((item, index) => h('li', { key: index }, item))) : h('p', { className: 'cws-muted' }, '记录已知事实、待解答问题与决策。'),
+      decisions.length ? h('ul', null, decisions.slice(0, 6).map((item, index) => h('li', { key: item.taskId || index }, (item.title || item.answer || '决策') + (item.answer ? ('：' + item.answer) : '')))) : null,
+      h('h3', null, '验收清单'),
+      milestones.length ? h('ul', null, milestones.map(item => h('li', { key: item.id }, (item.title || item.id) + (item.criteria ? (' — ' + item.criteria) : '')))) : h('p', { className: 'cws-muted' }, '暂无清单项。'),
+      h('h3', null, 'Owner 会话'),
+      goal.dshSessionId
+        ? h('button', { type: 'button', className: 'cws-btn-ghost', onClick: () => openSession(goal.dshSessionId) }, '打开长期会话')
+        : h('p', { className: 'cws-muted' }, '会话未建立'),
+      h('h3', null, '状态'),
+      h('p', { className: 'cws-muted' }, [goal.status, goal.counts ? ('进行中 ' + goal.counts.running + ' · 评审 ' + goal.counts.reviewing) : ''].filter(Boolean).join(' · ')),
+    ]),
+  ])
+}
+
+function roadmap(h, goal) {
+  const tasks = Array.isArray(goal.tasks) ? goal.tasks : []
+  const milestones = Array.isArray(goal.milestones) ? goal.milestones : []
+  const phases = [
+    ['ready', '待办', task => task.phase === 'ready'],
+    ['doing', '进行中', task => task.phase === 'executing' || task.phase === 'revising'],
+    ['review', '评审中', task => task.phase === 'reviewing'],
+    ['done', '完成', task => task.phase === 'accepted'],
+  ]
+  function phaseLabel(phase) {
+    const labels = { backlog: '积压', ready: '待办', executing: '进行中', revising: '修订中', reviewing: '评审中', accepted: '已验收', blocked: '阻塞', cancelled: '已取消' }
+    return labels[phase] || phase || ''
+  }
+  const other = tasks.filter(task => !phases.some(([, , pred]) => pred(task)))
+  return h('div', { className: 'cws-roadmap' }, [
+    h('div', { key: 'rail', className: 'cws-roadmap-rail' }, milestones.length
+      ? milestones.map(item => h('section', { key: item.id, className: 'cws-roadmap-node' }, [
+        h('strong', null, item.title || item.id),
+        h('span', null, [item.status, item.criteria].filter(Boolean).join(' · ') || '里程碑'),
+      ]))
+      : h('p', { className: 'cws-muted' }, '暂无里程碑节点')),
+    h('div', { key: 'board', className: 'cws-roadmap-board' }, phases.map(([id, label, pred]) => h('section', { key: id, className: 'cws-roadmap-col' }, [
+      h('div', { className: 'cws-roadmap-col-head' }, label),
+      ...tasks.filter(pred).map(task => h('div', { key: task.id, className: 'cws-roadmap-task' }, [
+        h('strong', null, task.title || task.identifier || task.id),
+        h('span', null, phaseLabel(task.phase)),
+      ])),
+    ])).concat(other.length ? [h('section', { key: 'other', className: 'cws-roadmap-col' }, [
+      h('div', { className: 'cws-roadmap-col-head' }, '其它'),
+      ...other.map(task => h('div', { key: task.id, className: 'cws-roadmap-task' }, [
+        h('strong', null, task.title || task.identifier || task.id),
+        h('span', null, phaseLabel(task.phase)),
+      ])),
+    ])] : [])),
+  ])
 }
 })()
