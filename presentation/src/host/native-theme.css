@@ -126,3 +126,12 @@ html[data-mlh-product] body {
 .mlh-rightbar-handle[data-dragging="true"] {
   background: color-mix(in oklab, var(--primary) 35%, transparent);
 }
+
+/* Electron's GPU compositor drops or misplaces layers created by backdrop-filter
+   and will-change, so scrollable lists paint in the wrong place or not at all.
+   The browser build keeps the blur. */
+html[data-collwe-electron] * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  will-change: auto !important;
+}

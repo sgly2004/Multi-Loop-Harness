@@ -10,6 +10,10 @@ import "@/index.css";
 import "@/motion.css";
 import "@/host/native-theme.css";
 
+if (typeof document !== "undefined" && navigator.userAgent.includes("Electron")) {
+  document.documentElement.dataset.collweElectron = "1";
+}
+
 const queryClient = new QueryClient();
 
 export function HarnessClient() {
