@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 type FetchRoute = {
   path: string
   methods: string[]
@@ -163,6 +167,24 @@ export function registerSurface(ctx: SurfaceHost): void {
       }
     },
   })
+
+  const clientDir = join(dirname(fileURLToPath(import.meta.url)), '../../../presentation/dist-client')
+  for (const file of ['mount.js', 'presentation.css']) {
+    ctx.connection.fetch.register({
+      path: `/api/mlh/${file}`,
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: () => {
+        try {
+          const body = readFileSync(join(clientDir, file))
+          const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
+          return new Response(body, { headers: { 'content-type': type, 'cache-control': 'no-cache' } })
+        } catch (error) {
+          return new Response(error instanceof Error ? error.message : String(error), { status: 404 })
+        }
+      },
+    })
+  }
 
   ctx.connection.fetch.register({
     path: '/api/dsh/session',

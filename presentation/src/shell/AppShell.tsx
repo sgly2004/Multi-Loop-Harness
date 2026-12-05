@@ -23,7 +23,7 @@ function familyForPath(pathname: string): WorkspaceColumnFamily {
   return "issues";
 }
 
-export function AppShell({ sidebar, children }: { sidebar: ReactNode; children: ReactNode }) {
+export function AppShell({ sidebar, children, flush = false }: { sidebar: ReactNode; children: ReactNode; flush?: boolean }) {
   const { t } = useI18n();
   const { sidebarOpen, setSidebarOpen, isMobile } = useSidebar();
   const navigate = useNavigate();
@@ -62,7 +62,7 @@ export function AppShell({ sidebar, children }: { sidebar: ReactNode; children: 
   }, [contextColumnWidth, family, isMobile]);
 
   return (
-    <div className={cn("app-shell-backdrop text-foreground pt-[env(safe-area-inset-top)]", isMobile ? "min-h-dvh" : "flex h-dvh flex-col overflow-hidden")}>
+    <div className={cn("app-shell-backdrop text-foreground pt-[env(safe-area-inset-top)] h-full w-full", isMobile ? "min-h-dvh" : "flex h-dvh min-h-0 flex-col overflow-hidden")}>
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[200] focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:shadow-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         {t("common.skipToMainContent")}
       </a>
@@ -110,7 +110,7 @@ export function AppShell({ sidebar, children }: { sidebar: ReactNode; children: 
                 </div>
                 <div className="workspace-main-panel-stack relative flex min-h-0 min-w-0 flex-1" data-testid="workspace-main-panel-stack">
                   <div data-testid="workspace-main-card" data-tour-target="workspace-main" className="workspace-main-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                    <main id="main-content" tabIndex={-1} className={cn("scrollbar-auto-hide min-w-0 flex-1 overflow-auto", SHELL_MAIN_PADDING)}>
+                    <main id="main-content" tabIndex={-1} className={cn(flush ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" : "scrollbar-auto-hide min-w-0 flex-1 overflow-auto", flush ? "" : SHELL_MAIN_PADDING)}>
                       {children}
                     </main>
                   </div>

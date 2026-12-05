@@ -108,8 +108,103 @@ window.__ModuleLoader__.load({
         current ? detail(h, current, tasks, setTaskId, goal.dshSessionId) : tab === 'overview' ? overview(h, goal, task => { setTab('issues'); setTaskId(task.id) }) : tab === 'issues' ? issues(h, visible, tasks.length, { query, setQuery, kind, setKind, quick, setQuick, layout, setLayout }, setTaskId) : tab === 'milestones' ? milestones(h, goal) : runs(h, goal),
       ])
     }
+    function sessionBrowser(ctx) {
+      const workspaces = ctx.workspaces.list.getSnapshot()
+      const sessions = ctx.sessions.list.getSnapshot()
+      const archived = new Set(workspaces.archivedSessionIds || [])
+      const pinned = new Set(workspaces.pinnedSessionIds || [])
+      const items = (workspaces.items || []).map(workspace => {
+        const rows = []
+        for (const id of workspace.sessionIds || []) {
+          const row = sessions.byId[id]
+          if (!row || row.blank || archived.has(id) || row.origin === 'subagent') continue
+          const title = String(row.title || '').trim()
+          const display = String(row.displayTitle || '').trim()
+          rows.push({
+            id: String(id),
+            title: title || (display && display !== String(id) ? display : ''),
+            cwd: row.cwd || workspace.path || '',
+            updatedAt: row.updatedAt || 0,
+            pinned: pinned.has(id),
+            running: Boolean(row.running),
+          })
+        }
+        rows.sort((a, b) => Number(b.pinned) - Number(a.pinned))
+        return {
+          id: String(workspace.workspaceId),
+          title: workspace.title || '',
+          path: workspace.path || '',
+          sessions: rows,
+        }
+      })
+      return { items }
+    }
+    function PresentationMount() {
+      const [mod, setMod] = React.useState(null)
+      const [failure, setFailure] = React.useState('')
+      React.useEffect(() => {
+        let stop = false
+        if (!window.process) window.process = { env: { NODE_ENV: 'production' }, browser: true, cwd: () => '/', versions: { node: '22.0.0' }, nextTick: fn => queueMicrotask(fn) }
+        if (!window.global) window.global = window
+        import('/api/mlh/mount.js').then(loaded => {
+          if (!stop) setMod(loaded)
+        }).catch(reason => {
+          if (!stop) setFailure(reason instanceof Error ? reason.message : String(reason))
+        })
+        return () => { stop = true }
+      }, [])
+      if (failure) return h('p', { style: { padding: 24 } }, '客户端脚本没有加载：' + failure)
+      if (!mod) return h('p', { style: { padding: 24 } }, '正在加载客户端')
+      if (!mod.HarnessClient) return h('p', { style: { padding: 24 } }, '客户端脚本没有导出 HarnessClient')
+      return h('div', { style: { display: 'flex', flex: '1 1 auto', width: '100%', height: '100%', minWidth: 0, minHeight: 0 } }, h(mod.HarnessClient))
+    }
+    function installShell(ctx) {
+      if (!document.querySelector('link[data-mlh-client]')) {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = '/api/mlh/presentation.css'
+        link.dataset.mlhClient = '1'
+        document.head.appendChild(link)
+      }
+      ctx.slots.register({
+        name: 'root',
+        priority: -1,
+        children: {
+          sidebar: { kind: 'single', scope: 'root' },
+          main: { kind: 'keyed', scope: 'root' },
+          rightbar: { kind: 'single', scope: 'root' },
+          'shell.bottom': { kind: 'single', scope: 'root' },
+          'shell.overlay': { kind: 'list', scope: 'root' },
+          'shell.leading': { kind: 'single', scope: 'root' },
+        },
+      }, function ProductShell({ renderSlot }) {
+        window.__MLH_REQUIRE__ = require
+        window.__MLH_HOST__ = {
+          openSession(id) { ctx.uiWorkspace.openSession(id) },
+          createSession(workspaceId) {
+            return new Promise((resolve, reject) => {
+              try {
+                Promise.resolve(ctx.uiWorkspace.openWorkspace(workspaceId, id => resolve(id))).catch(reject)
+              } catch (error) {
+                reject(error)
+              }
+            })
+          },
+          sessionBrowser() { return sessionBrowser(ctx) },
+          subscribeSessions(listener) {
+            const stopSessions = ctx.sessions.list.subscribe(listener)
+            const stopWorkspaces = ctx.workspaces.list.subscribe(listener)
+            return () => { stopSessions(); stopWorkspaces() }
+          },
+          renderMain(name, props, options) { return renderSlot(name, props, options) },
+        }
+        return h('div', {
+          style: { position: 'fixed', inset: 0, zIndex: 2, display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', minWidth: 0, minHeight: 0, background: 'Canvas' },
+        }, h(PresentationMount))
+      })
+    }
     return {
-      inject: ['slots', 'uiWorkspace', 'layout', 'sidebarRight'],
+      inject: ['slots', 'uiWorkspace', 'sessions', 'workspaces', 'layout', 'sidebarRight'],
       apply(ctx) {
         openSession = id => ctx.uiWorkspace.openSession(id)
         openSchedule = () => ctx.layout.selectPanel('schedules')
@@ -118,6 +213,11 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist', id: 'dsh-wayfinder', order: 41, label: () => 'Long term',
         }, Icon))
+        try {
+          installShell(ctx)
+        } catch (error) {
+          console.error('产品壳没有接上根布局', error)
+        }
       },
     }
     function overview(h, goal, openTask) {

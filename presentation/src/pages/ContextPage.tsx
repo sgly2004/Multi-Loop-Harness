@@ -6,13 +6,28 @@ import { DialogProvider } from "@/context/DialogContext";
 import { ImagePreviewProvider } from "@/context/ImagePreviewContext";
 import { AppShell, ColumnTitle } from "@/shell/AppShell";
 import { ContextItem, SlidingContextNav } from "@/shell/ContextNav";
-import { Inbox } from "lucide-react";
+import { Inbox, MessagesSquare, Radio, ScrollText, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams, useSearchParams } from "react-router-dom";
 import "@/features/context/context-workspace.css";
 
 const LOCAL_ORG_ID = "local";
 
+const SOURCES: { id: string; label: string; kind: string; icon: typeof Inbox }[] = [
+  { id: "all", label: "全部", kind: "", icon: Inbox },
+  { id: "capture", label: "随手记", kind: "capture", icon: Sparkles },
+  { id: "machine", label: "本机时间线", kind: "machine", icon: ScrollText },
+  { id: "subscription", label: "订阅", kind: "subscription", icon: Radio },
+  { id: "feedback", label: "反馈", kind: "feedback", icon: MessagesSquare },
+];
+
+const KNOWN_KINDS = new Set(SOURCES.map(source => source.kind).filter(Boolean));
+
 export function ContextPage() {
+  const params = useParams<{ "*"?: string }>();
+  const sourceId = params["*"]?.split("/").filter(Boolean)[0] || "all";
+  const [searchParams, setSearchParams] = useSearchParams();
+  const timeline = searchParams.get("view") === "timeline";
   const [records, setRecords] = useState<ContextRecord[] | null>(null);
   const [error, setError] = useState("");
   const [cardStates, setCardStates] = useState<Record<string, CardUiState>>({});
@@ -52,10 +67,25 @@ export function ContextPage() {
     };
   }, [refresh]);
 
-  const cards = useMemo<ContextCardSummary[]>(
-    () => (records ?? []).map(recordToContextCardSummary),
-    [records],
+  const extraSources = useMemo(() => {
+    const kinds = new Set((records ?? []).map(record => record.sourceKind).filter(kind => kind && !KNOWN_KINDS.has(kind)));
+    return [...kinds].sort().map(kind => ({ id: kind, label: kind, kind, icon: Inbox }));
+  }, [records]);
+  const sources = [...SOURCES, ...extraSources];
+  const selected = sources.find(source => source.id === sourceId) ?? sources[0];
+  const visibleRecords = useMemo(
+    () => (records ?? []).filter(record => !selected.kind || record.sourceKind === selected.kind),
+    [records, selected.kind],
   );
+  const cards = useMemo<ContextCardSummary[]>(
+    () => visibleRecords.map(recordToContextCardSummary),
+    [visibleRecords],
+  );
+  const counts = useMemo(() => {
+    const tally = new Map<string, number>();
+    for (const record of records ?? []) tally.set(record.sourceKind, (tally.get(record.sourceKind) ?? 0) + 1);
+    return tally;
+  }, [records]);
 
   return (
     <DialogProvider>
@@ -63,16 +93,29 @@ export function ContextPage() {
         <AppShell
           sidebar={
             <>
-              <ColumnTitle title="上下文" description="原始记录与记忆" />
-              <SlidingContextNav activeIndex={0} ariaLabel="上下文" className="min-h-0 flex-1 overflow-y-auto py-1">
-                <ContextItem to="/context" icon={Inbox} label="原始记录" active slidingActiveIndicator />
+              <ColumnTitle title="上下文" description="四类原始来源" />
+              <SlidingContextNav activeIndex={Math.max(0, sources.findIndex(source => source.id === selected.id))} ariaLabel="上下文" className="min-h-0 flex-1 overflow-y-auto py-1">
+                {sources.map(source => (
+                  <ContextItem
+                    key={source.id}
+                    to={source.id === "all" ? "/context" : `/context/${source.id}${timeline ? "?view=timeline" : ""}`}
+                    icon={source.icon}
+                    label={records === null ? source.label : `${source.label} · ${source.kind ? counts.get(source.kind) ?? 0 : records.length}`}
+                    active={source.id === selected.id}
+                    slidingActiveIndicator
+                  />
+                ))}
               </SlidingContextNav>
             </>
           }
         >
           <div className="context-workspace-root min-h-0 flex-1">
-            <header className="cx-context-top">
-              <h1 className="cx-context-title">原始记录</h1>
+            <header className="cx-context-top flex items-center justify-between gap-3">
+              <h1 className="cx-context-title">{selected.label}</h1>
+              <div className="flex gap-2">
+                <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" aria-pressed={!timeline} onClick={() => setSearchParams(timeline ? {} : {})}>卡片</button>
+                <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" aria-pressed={timeline} onClick={() => setSearchParams({ view: "timeline" })}>时间线</button>
+              </div>
             </header>
             <div className="context-split-stream flex min-h-0 flex-1 flex-col overflow-y-auto px-4 py-3">
               {error ? <p className="mb-3 text-sm text-destructive">{error}</p> : null}
@@ -87,7 +130,45 @@ export function ContextPage() {
                   <p>还没有原始记录</p>
                 </div>
               ) : null}
-              {cards.length > 0 ? (
+              {cards.length > 0 && timeline ? (
+                <div className="flex flex-col gap-5">
+                  {Array.from(cards.reduce((groups, card) => {
+                    const day = card.cardDate || "未知日期";
+                    const rows = groups.get(day) ?? [];
+                    rows.push(card);
+                    groups.set(day, rows);
+                    return groups;
+                  }, new Map<string, ContextCardSummary[]>())).map(([day, rows]) => (
+                    <section key={day}>
+                      <h2 className="mb-2 text-xs text-muted-foreground">{day}</h2>
+                      <div className="flex flex-col gap-3">
+                        {rows.map(card => (
+                          <ContextCardRow
+                            key={card.id}
+                            orgId={LOCAL_ORG_ID}
+                            card={card}
+                            uiState={cardStates[card.id] ?? "collapsed"}
+                            editingActive={false}
+                            selectionMode={false}
+                            selected={false}
+                            readOnly
+                            trashView={false}
+                            onSelectToggle={() => undefined}
+                            onStateChange={(state) => {
+                              setCardStates((prev) => ({ ...prev, [card.id]: state }));
+                            }}
+                            onAskAgent={() => undefined}
+                            onRefresh={() => {
+                              void refresh();
+                            }}
+                          />
+                        ))}
+                      </div>
+                    </section>
+                  ))}
+                </div>
+              ) : null}
+              {cards.length > 0 && !timeline ? (
                 <div className="context-stream-masonry">
                   {cards.map((card) => (
                     <ContextCardRow

@@ -1294,6 +1294,14 @@
     background: var(--background);
   }
 
+  [data-mlh-native-conversation] > * {
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+  }
+
   html.desktop-shell-glass .app-shell-backdrop {
     background:
       linear-gradient(
