@@ -375,6 +375,7 @@ export class LongTermEngine {
     let prompt = ''
     let closed = false
     const take = () => {
+      if (unused <= 0) throw new Error('本轮没有剩余预留，不能占用其他任务的预算')
       this.store.charge(goalId)
       this.store.release(goalId, 1)
       unused -= 1
@@ -414,8 +415,12 @@ export class LongTermEngine {
           if (!(resume && sessionUnavailable(error))) throw error
           await model.abandon?.(resume)
           this.store.clearChat(claimed.attemptId)
-          if (this.store.callsLeft(goalId) <= 0) throw new Error('接续需要另一次调用，预算已用完')
-          take()
+          if (!this.store.reserve(goalId, 1)) throw new Error('接续需要另一次调用，不能占用验收或其他任务的预留')
+          try {
+            this.store.charge(goalId)
+          } finally {
+            this.store.release(goalId, 1)
+          }
           reply = await ask(undefined, `${prompt}\n原会话已确认不可用并已停止。在同一任务下接续，保留已有产物和合同，不要重跑已完成的副作用。`)
         }
       } catch (error) {
@@ -548,6 +553,7 @@ export class LongTermEngine {
     for (const task of this.store.tasks(goalId)) {
       if (room() <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
       if (!wave.has(task.id) || live.has(task.id) || task.status !== 'in_progress' || !this.store.needsRecovery(task.id)) continue
+      if (this.holdForContract(goalId, task.id)) { wave.delete(task.id); continue }
       if (!this.takeSlot(goalId, task.id, 2)) return
       const taskId = task.id
       const job = this.executeOnce(goalId, taskId, model).then(() => undefined, error => {
@@ -564,6 +570,7 @@ export class LongTermEngine {
     for (const task of this.store.ready(goalId)) {
       if (room() <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
       if (!wave.has(task.id) || live.has(task.id)) continue
+      if (this.holdForContract(goalId, task.id)) { wave.delete(task.id); continue }
       if (!this.takeSlot(goalId, task.id, 2)) return
       const taskId = task.id
       const job = this.executeOnce(goalId, taskId, model).then(() => undefined, error => {
@@ -577,6 +584,13 @@ export class LongTermEngine {
       })
       live.set(taskId, job)
     }
+  }
+
+  private holdForContract(goalId: string, taskId: string): boolean {
+    if (!this.store.contractView(taskId).conflict) return false
+    const inserted = this.store.enqueue(goalId, 'contract.confirm', { taskId }, `contract-confirm:${taskId}`)
+    if (inserted) this.store.onContractConfirm?.(goalId, taskId)
+    return true
   }
 
   private finishTask(goalId: string, taskId: string): void {
@@ -607,7 +621,8 @@ export class LongTermEngine {
     const claim = () => this.store.reserve(goalId, count)
     if (claim()) return true
     const live = this.running.get(goalId)?.size ?? 0
-    if (live === 0 && this.store.held(goalId) > 0) this.store.release(goalId, this.store.held(goalId))
+    const queued = this.waves.get(goalId)?.size ?? 0
+    if (live === 0 && queued === 0 && this.store.held(goalId) > 0) this.store.release(goalId, this.store.held(goalId))
     if (claim()) return true
     const callsLeft = this.store.callsLeft(goalId)
     const notified = this.store.enqueue(goalId, 'budget.short', { taskId, callsLeft, needed: count }, `budget-short:${goalId}:${count}`)
@@ -840,6 +855,7 @@ function executorPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, di
     `角色：${spec.role}`,
     spec.instruction,
     `执行目标：${contract.objective}`,
+    `合同版本：${String(meta['contract_version'])}`,
     `验收指标：${contract.conflict ? '指标未经 Owner 确认，不能按其中一套单独交付' : (contract.metrics ?? []).join('；') || '没有单独指标'}`,
     skillBlock(spec.skills),
     `输入材料：${resolveInputs(store, goalId, workspace, dir, spec.inputRefs ?? [])}`,
@@ -862,11 +878,15 @@ function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, bo
   const contract = store.contractView(taskId)
   const metrics = contract.metrics ?? []
   const plan = contract.plan ?? ''
+  const bound = store.db.prepare('SELECT contract_version FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1').get(taskId) as { contract_version?: number } | undefined
+  const boundVersion = Number(bound?.contract_version ?? meta['contract_version'])
+  const currentVersion = Number(meta['contract_version'])
   return [
     'Ask 模式只是模型通道。必须调用 longterm_review 提交 PASS、REVISE 或 REJECT。不要因为 Ask 模式停止。',
     `角色：${spec.role}`,
     spec.instruction,
     `执行目标：${contract.objective}`,
+    boundVersion === currentVersion ? `这份提交绑定合同 v${boundVersion}，按这一版验收。` : `这份提交绑定合同 v${boundVersion}，当前合同已是 v${currentVersion}。不要按新指标给 PASS。`,
     `验收指标：${contract.conflict ? '指标未经 Owner 确认' : metrics.join('；') || '没有单独指标'}`,
     contract.conflict ? '不要用任何一套旧指标判 PASS。要求 Owner 用 longterm_confirm_contract 确认同一份指标。' : '',
     plan ? `验收方案（只用于核验，不能变成新的指标，也不要在 REVISE 里复述完整方案）：${plan}` : '没有单独的验收方案。',

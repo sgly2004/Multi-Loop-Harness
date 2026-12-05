@@ -212,6 +212,7 @@ export class LongTermStore {
   onEvent: ((goalId: string) => void) | undefined
   onTasksCanceled: ((chatIds: string[]) => void) | undefined
   onBudgetShort: ((goalId: string, detail: { taskId: string, callsLeft: number, needed: number }) => void) | undefined
+  onContractConfirm: ((goalId: string, taskId: string) => void) | undefined
   activeGoalIds: () => readonly string[] = () => []
   private readonly reserved = new Map<string, number>()
   deliverNotice: ((goalId: string, milestoneId: string, body: string) => Promise<{ ok: boolean, channel: string }>) | undefined
@@ -680,6 +681,10 @@ export class LongTermStore {
     const meta = this.meta(taskId)
     if (String(meta['long_term_id']) !== id) throw new LoopError('AUTH', '不能改别的目标的合同')
     if (!metrics.length || metrics.some(item => !item.trim())) throw new LoopError('CONTRACT', '确认合同时至少要有一条验收指标')
+    const task = this.provider.getTask(taskId)
+    if (task.status === 'in_progress' || task.status === 'in_review' || task.status === 'done' || task.status === 'canceled') {
+      throw new LoopError('STATE', '任务正在执行、正在验收或已经结束，不能改合同。这一轮继续用提交绑定的版本。')
+    }
     this.db.prepare('UPDATE lt_task_meta SET metrics_json = ?, verification_plan = ?, metrics_conflict = 0, contract_version = contract_version + 1 WHERE task_id = ?').run(
       JSON.stringify(metrics), verificationPlan, taskId,
     )
@@ -1094,6 +1099,12 @@ export class LongTermStore {
     const verification = [...hostChecks, ...(input.verification ?? [])]
     const failedCheck = verification.some(item => item != null && typeof item === 'object' && (item as { ok?: boolean }).ok === false)
     if (drifted.length) defects.push(...drifted)
+    const submittedVersion = Number(submission['contract_version'])
+    const currentVersion = Number(meta['contract_version'])
+    if (submittedVersion !== currentVersion) {
+      verdict = 'REVISE'
+      defects.push(`提交绑定合同 v${submittedVersion}，当前合同是 v${currentVersion}。不能按新指标验收这份提交，需要同一任务按当前合同重新提交。`)
+    }
     if (verdict === 'PASS' && this.contractView(input.taskId).conflict) {
       verdict = 'REVISE'
       defects.push('执行和验收的指标不一致，Owner 还没有确认同一份指标，不能 PASS')

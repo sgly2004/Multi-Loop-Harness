@@ -116,6 +116,7 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
   store.activeGoalIds = () => [...jobs.keys()]
   store.onTasksCanceled = cancelRoleSessions
   store.onBudgetShort = (goalId, detail) => { void notifyBudget(goalId, detail) }
+  store.onContractConfirm = (goalId, taskId) => { void notifyContract(goalId, taskId) }
   store.onEvent = goalId => { for (const listener of loopWatchers) listener({ goalId, kind: 'note' }) }
   store.recover()
   const engine = new LongTermEngine(store, join(dirname(dataDir), 'loop.jsonl'))
@@ -608,6 +609,22 @@ async function revokeSession(sessionId: string): Promise<boolean> {
   const idle = agent.whenIdle?.().then(() => { settled = true }).catch(() => { settled = true })
   await Promise.race([idle ?? Promise.resolve(), new Promise(resolve => setTimeout(resolve, 400))])
   return settled || !app?.services?.agents?.get(sessionId)
+}
+
+async function notifyContract(id: string, taskId: string): Promise<void> {
+  const app = current
+  if (!app) return
+  if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(app.store.goal(id)['status']))) return
+  const sessionId = await ensureSession(id)
+  if (!sessionId) return
+  const agent = await liveAgent(sessionId)
+  if (!agent?.followup) return
+  agent.followup({
+    id: randomUUID(),
+    role: 'user',
+    content: [{ type: 'text', text: `[longterm-contract] goal=${id} task=${taskId}\n执行和验收还没有同一份指标。先调用 longterm_confirm_contract，再派发。不要按其中一套指标开工。` }],
+    source: { kind: 'longterm' },
+  })
 }
 
 async function notifyBudget(id: string, detail: { taskId: string, callsLeft: number, needed: number }): Promise<void> {

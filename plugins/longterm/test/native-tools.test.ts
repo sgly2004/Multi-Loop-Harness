@@ -3,9 +3,10 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from '
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { LongTermEngine, type RoleReply, type RoleTurn } from '../src/engine.ts'
 import { ownerBrief } from '../src/host.ts'
+import { LongTermStore, type RoleSpec } from '../src/store.ts'
 import { registerLongTermTools } from '../src/tools.ts'
-import type { RoleReply, RoleTurn } from '../src/engine.ts'
 
 test('真实工具能创建合同、改路线，并走到执行和验收', async () => {
   const root = mkdtempSync(join(tmpdir(), 'lt-native-'))
@@ -210,4 +211,65 @@ test('真实工具能创建合同、改路线，并走到执行和验收', async
   assert.equal(store.provider.getTask(store.tasks(resume.id)[0].id).status, 'done')
   const runs = store.db.prepare(`SELECT role, state, error FROM lt_runs WHERE long_term_id = ?`).all(resume.id)
   assert.equal(Number(store.goal(resume.id)['model_calls']), 4, JSON.stringify(runs))
+})
+
+test('接续不占用其他预留，旧合同不能按新指标通过', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-budget-'))
+  const db = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(db)
+  const created = db.createGoal({
+    actorId: 'user:ada', title: '预算', goal: '留下验收预留', workspace: join(root, 'ws'),
+    mandate: { scope: 'local', allowedTools: ['read', 'write'], maxModelCalls: 4, concurrency: 2, modelRoute: 'scripted-1' },
+  })
+  const owner = db.owner(created.id).sessionId
+  const spec = (name: string, skill: string): RoleSpec => ({
+    role: name, instruction: name, skills: [skill], inputRefs: ['workspace'],
+    outputContract: { requiredFields: ['result'], requiredArtifacts: ['submission.json'] }, modelRoute: 'scripted-1',
+  })
+  const task = db.createTask(created.id, owner, {
+    title: '接续', kind: 'execution', objective: '接上', rationale: '预算',
+    metrics: ['有结果'], verificationPlan: '',
+    executor: spec('executor', 'investigate'), reviewer: spec('reviewer', 'independent-review'),
+  })
+  assert.equal(db.reserve(created.id, 1), true)
+  let continued = false
+  engine.launch(created.id, {
+    async complete(turn: RoleTurn): Promise<RoleReply> {
+      if (turn.prompt.includes('原会话已确认不可用')) {
+        continued = true
+        return { text: 'ok', files: { 'submission.json': JSON.stringify({ summary: '接上', fields: { result: '1' } }) } }
+      }
+      if (turn.resumeSessionId) throw new Error('会话不存在')
+      return { text: '', source: 'tool', sessionId: 'dead-session' }
+    },
+  })
+  await engine.whenIdle(created.id)
+  assert.equal(continued, false)
+  assert.equal(db.held(created.id), 1)
+  assert.equal(Number(db.goal(created.id)['model_calls']), 2)
+  assert.notEqual(db.provider.getTask(task.taskId).status, 'done')
+  db.release(created.id, 1)
+
+  const versioned = db.createTask(created.id, owner, {
+    title: '版本', kind: 'execution', objective: '绑定版本', rationale: '合同',
+    metrics: ['旧指标'], verificationPlan: '旧方案',
+    executor: spec('executor', 'investigate'), reviewer: spec('reviewer', 'independent-review'),
+  })
+  const claimed = db.claimExecutor(created.id, versioned.taskId)
+  writeFileSync(join(claimed.dir, 'submission.json'), JSON.stringify({ summary: '旧', fields: { result: '1' } }))
+  const submitted = db.submit({ taskId: versioned.taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body: { summary: '旧', fields: { result: '1' } } })
+  assert.equal(submitted.accepted, true)
+  const version = db.db.prepare('SELECT contract_version FROM lt_submissions WHERE id = ?').get(submitted.submissionId) as { contract_version: number }
+  assert.equal(Number(version.contract_version), 1)
+  assert.throws(() => db.confirmContract(created.id, owner, versioned.taskId, ['新指标'], ''), /不能改合同/)
+  db.db.prepare('UPDATE lt_task_meta SET contract_version = contract_version + 1 WHERE task_id = ?').run(versioned.taskId)
+  const bound = db.beginReview(versioned.taskId, submitted.submissionId)
+  const reviewed = db.review({
+    taskId: versioned.taskId, submissionId: submitted.submissionId, reviewerSessionId: bound.sessionId,
+    verdict: 'PASS', defects: [], evidence: [],
+  })
+  assert.equal(reviewed.status, 'todo')
+  const defects = db.db.prepare('SELECT defects_json FROM lt_reviews WHERE submission_id = ?').get(submitted.submissionId) as { defects_json: string }
+  assert.match(defects.defects_json, /不能按新指标验收/)
+  db.close()
 })
