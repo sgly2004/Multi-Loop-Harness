@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { abortGoal, CursorRoleModel } from '../src/cursor-model.ts'
-import { modelRouteOptions, resultPrompt, schedulePrompt } from '../src/host.ts'
+import { modelRouteOptions, resultPrompt, schedulePrompt, terminalFailure } from '../src/host.ts'
 import { LongTermEngine } from '../src/engine.ts'
+import { sessionTelemetry } from '../src/session-telemetry.ts'
 import { LoopError } from '../src/errors.ts'
 import { LongTermStore, type Mandate, type RoleSpec } from '../src/store.ts'
 
@@ -786,4 +787,40 @@ test('configured model routes retain their actual provider and model', () => {
   assert.deepEqual(modelRouteOptions('step-5'), { provider: 'step', model: 'step-5' })
   assert.deepEqual(modelRouteOptions('step/deepseek-v4-flash'), { provider: 'bupt', model: 'deepseek-v4-flash' })
   assert.deepEqual(modelRouteOptions('other'), { model: 'other' })
+})
+
+
+test('session telemetry retains operational fields without message or tool content', () => {
+  const telemetry = sessionTelemetry([
+    { seq: 1, type: 'request/header', data: { header: { config: { provider: 'bupt', model: 'deepseek-v4-flash', reasoningEffort: 'high', maxTokens: 4096, apiKey: 'SECRET' }, system: 'SECRET' } } },
+    { seq: 2, type: 'assistant/message', data: { usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 8 }, message: 'SECRET' } },
+    { seq: 3, type: 'tool/call', data: { name: 'read', arguments: 'SECRET' } },
+    { seq: 4, type: 'assistant/chunk', data: { chunk: { type: 'finish', reason: { kind: 'error', failure: { message: 'SECRET' } } } } },
+    { seq: 5, type: 'compaction/summary', data: { shadowedTokenCount: 99, summary: 'SECRET' } },
+    { seq: 6, type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH', status: 401, message: 'SECRET' } } } },
+  ], 0)
+  assert.doesNotMatch(JSON.stringify(telemetry), /SECRET/)
+  assert.match(JSON.stringify(telemetry), /cacheReadTokens/)
+  assert.deepEqual(terminalFailure({ sessionId: 's', telemetry }), { failureKind: 'api_error', message: '模型请求失败：AUTH' })
+  assert.equal(terminalFailure({ sessionId: 's', telemetry: { events: [{ type: 'turn/end', kind: 'blocked' }] } })?.failureKind, 'blocked')
+})
+
+test('resumed session inherits last header and failed run persists its actual session trace', async () => {
+  const telemetry = sessionTelemetry([
+    { seq: 2, type: 'request/header', data: { header: { config: { provider: 'bupt', model: 'deepseek-v4-flash' } } } },
+    { seq: 4, type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'TIMEOUT' } } } },
+  ], 3)
+  assert.deepEqual((telemetry.events as Record<string, unknown>[])[0], { seq: 2, type: 'request/header', inherited: true, provider: 'bupt', model: 'deepseek-v4-flash' })
+  const root = mkdtempSync(join(tmpdir(), 'lt-error-trace-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: 'trace', goal: 'trace', workspace: join(root, 'ws'), mandate: mandate({ maxModelCalls: 4 }) })
+  const task = store.createTask(created.id, store.owner(created.id).sessionId, { title: 'trace', kind: 'execution', objective: 'x', rationale: 'x', executor: role('x'), reviewer: role('review') })
+  engine.launch(created.id, { async complete() { throw Object.assign(new Error('request failed'), { failureKind: 'api_error', trace: { sessionId: 'actual-session', fromSeq: 4, toSeq: 4, telemetry } }) } })
+  await engine.whenIdle(created.id)
+  const row = store.db.prepare('SELECT session_id, trace_json FROM lt_runs WHERE task_id = ? ORDER BY rowid DESC LIMIT 1').get(task.taskId) as { session_id: string, trace_json: string }
+  assert.equal(row.session_id, 'actual-session')
+  assert.match(row.trace_json, /TIMEOUT/)
+  assert.equal((store.db.prepare('SELECT status FROM lt_attempts WHERE task_id = ?').get(task.taskId) as { status: string }).status, 'api_error')
+  store.close()
 })
