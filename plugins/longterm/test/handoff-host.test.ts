@@ -9,7 +9,7 @@ test('native handoff installs its tool allowlist before sending and restores it 
   const root = mkdtempSync(join(tmpdir(), 'handoff-host-'))
   const events: string[] = []
   let failDelivery = false
-  const child = { id: 'child', session: { id: 'child', snapshotEvents: () => [], deriveMessages: () => [] }, async whenIdle() {}, ctx: { tools: { restrict(filter: { allow?: string[] }) { if (filter.allow) { assert.ok(filter.allow.includes('longterm_submit')); assert.ok(!filter.allow.includes('bash')); events.push('restricted'); return () => { events.push('restored') } } return () => {} } } } }
+  const child = { id: 'child', session: { id: 'child', snapshotEvents: () => [], deriveMessages: () => [] }, async whenIdle() {}, ctx: { tools: { getAll() { return [{ name: 'read' }, { name: 'bash' }, { name: 'longterm_submit' }] }, restrict(filter: { allow?: string[] }) { if (filter.allow) { assert.deepEqual(filter.allow, ['read', 'longterm_submit']); events.push('restricted'); return () => { events.push('restored') } } return () => {} } } } }
   const parent = { id: 'parent', session: { id: 'parent' }, inject() {} }
   const services = { sessionController: { async create() { return { sessionId: 'parent' } } }, agents: { get(id: string) { return id === 'parent' ? parent : id === 'child' ? child : undefined } }, subagents: { async sendMessage() { events.push('sent'); if (failDelivery) throw new Error('delivery failed') }, async startActivation() { throw new Error('must not spawn') } } }
   const { store } = runtime({ dataDir: join(root, 'db.sqlite') }, services as never)

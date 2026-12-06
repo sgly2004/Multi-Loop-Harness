@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -123,4 +124,44 @@ test('合同变更须由创建用户授权并保留版本，旧版本验收不�
   assert.equal(view.map.destination, revised.destination)
   assert.equal(store.goal(id).goal, contract.destination)
   store.close()
+})
+
+test('完成门禁拒绝空文件、不可读或缺失的必需产物证据，但允许内联结果', () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-49-evidence-'))
+  const store = new LongTermStore(join(root, 'db.sqlite'))
+  try {
+    const { id } = store.createGoal({ actorId: 'human', title: 'evidence', goal: contract.destination, workspace: join(root, 'ws'), mandate, contract })
+    const owner = store.owner(id).sessionId
+    const task = store.createTask(id, owner, { title: '报告', kind: 'execution', objective: '报告', rationale: '合同', executor: role('executor'), reviewer: role('reviewer') })
+    const attempt = store.claimExecutor(id, task.taskId)
+    writeFileSync(join(attempt.dir, 'report.md'), '')
+    const submission = store.submit({ taskId: task.taskId, attemptId: attempt.attemptId, sessionId: attempt.sessionId, body: { fields: { result: '结果' } } })
+    assert.equal(submission.accepted, true) // Historical behavior: the file can be readable but empty.
+    const reviewer = store.beginReview(task.taskId, submission.submissionId)
+    store.review({ taskId: task.taskId, submissionId: submission.submissionId, reviewerSessionId: reviewer.sessionId, verdict: 'PASS', defects: [], evidence: ['report.md'], verification: [{ criterionId: 'C1', contractVersion: 1, verdict: 'satisfied', evidenceRefs: [submission.submissionId], location: '报告' }] })
+    assert.equal(store.criterionEvidence(id, 'C1'), null)
+    assert.throws(() => store.finishGoal(id, owner, 'completed', '报告'), /C1/)
+    for (const evidence of [{ 'report.md': 'unreadable' }, {}]) {
+      store.db.prepare('UPDATE lt_submissions SET evidence_json = ? WHERE id = ?').run(JSON.stringify(evidence), submission.submissionId)
+      assert.equal(store.criterionEvidence(id, 'C1'), null)
+    }
+    writeFileSync(join(attempt.dir, 'report.md'), '真实结果')
+    const stamp = `file:${createHash('sha256').update('真实结果').digest('hex')}:${Buffer.byteLength('真实结果')}`
+    store.db.prepare('UPDATE lt_submissions SET evidence_json = ?, contract_ok = 0 WHERE id = ?').run(JSON.stringify({ 'report.md': stamp }), submission.submissionId)
+    assert.equal(store.criterionEvidence(id, 'C1'), null)
+    store.db.prepare('UPDATE lt_submissions SET contract_ok = 1 WHERE id = ?').run(submission.submissionId)
+    assert.ok(store.criterionEvidence(id, 'C1'))
+
+    const inlineContract = { ...contract, destination: '内联报告' }
+    const inline = store.createGoal({ actorId: 'human', title: 'inline', goal: inlineContract.destination, workspace: join(root, 'inline'), mandate, contract: inlineContract })
+    const inlineOwner = store.owner(inline.id).sessionId
+    const inlineRole = { ...role('executor'), outputContract: { requiredFields: ['result'], requiredArtifacts: ['submission.json'] } }
+    const inlineTask = store.createTask(inline.id, inlineOwner, { title: '报告', kind: 'decision', objective: '报告', rationale: '合同', executor: inlineRole, reviewer: { ...inlineRole, role: 'reviewer', skills: ['independent-review'] } })
+    const claim = store.claimExecutor(inline.id, inlineTask.taskId)
+    const saved = store.submit({ taskId: inlineTask.taskId, attemptId: claim.attemptId, sessionId: claim.sessionId, body: { fields: { result: '观察和限制' } } })
+    const check = store.beginReview(inlineTask.taskId, saved.submissionId)
+    store.review({ taskId: inlineTask.taskId, submissionId: saved.submissionId, reviewerSessionId: check.sessionId, verdict: 'PASS', defects: [], evidence: [saved.submissionId], verification: [{ criterionId: 'C1', contractVersion: 1, verdict: 'satisfied', evidenceRefs: [saved.submissionId], location: 'fields.result' }] })
+    assert.ok(store.criterionEvidence(inline.id, 'C1'))
+    store.finishGoal(inline.id, inlineOwner, 'completed', '内联报告')
+  } finally { store.close() }
 })

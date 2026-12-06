@@ -764,9 +764,22 @@ export class LongTermStore {
     for (const task of this.tasks(id)) {
         if (task.status !== 'done' || this.basisStale(task.id)) continue
         const row = this.db.prepare(`SELECT s.*, r.id AS review_id, r.verification_json FROM lt_submissions s JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.verdict = 'PASS' AND s.id = (SELECT id FROM lt_submissions WHERE task_id = s.task_id ORDER BY rowid DESC LIMIT 1)`).get(task.id) as Row | undefined
-        if (!row || Number(row['contract_version']) !== Number(this.meta(task.id)['contract_version']) || this.evidenceDrift(row, String(goal['workspace'])).length) continue
-        const checks = row['verification_json'] ? JSON.parse(String(row['verification_json'])) as Record<string, unknown>[] : []
-        const artifacts = row['evidence_json'] ? JSON.parse(String(row['evidence_json'])) as Record<string, string> : {}
+        if (!row || Number(row['contract_ok']) !== 1 || Number(row['contract_version']) !== Number(this.meta(task.id)['contract_version'])) continue
+        let checks: Record<string, unknown>[], artifacts: Record<string, string>
+        try {
+          checks = row['verification_json'] ? JSON.parse(String(row['verification_json'])) as Record<string, unknown>[] : []
+          artifacts = row['evidence_json'] ? JSON.parse(String(row['evidence_json'])) as Record<string, string> : {}
+          if (!Array.isArray(checks) || !artifacts || typeof artifacts !== 'object' || Array.isArray(artifacts)) continue
+          const executor = JSON.parse(String(this.meta(task.id)['executor_json'])) as RoleSpec
+          const required = (executor.outputContract.requiredArtifacts ?? []).filter(name => name !== 'submission.json')
+          // Historical records remain untouched; only usable nonempty stamped files can support completion.
+          if (required.some(name => {
+            const stamp = artifacts[name]
+            const match = typeof stamp === 'string' ? /^file:[a-f0-9]{64}:(\d+)$/.exec(stamp) : null
+            return !match || BigInt(match[1]) === 0n
+          })) continue
+          if (this.evidenceDrift(row, String(goal['workspace'])).length) continue
+        } catch { continue }
         const check = checks.find(check => check.criterionId === criterionId && check.contractVersion === contract.version && (check.verdict === 'satisfied' || (check.verdict === 'not_applicable' && criterion.allowNotApplicable === true)) && Array.isArray(check.evidenceRefs) && check.evidenceRefs.length > 0 && check.evidenceRefs.every(ref => typeof ref === 'string' && (ref === String(row['id']) || Object.hasOwn(artifacts, ref))) && typeof check.location === 'string' && check.location.trim())
         if (check) return { taskId: task.id, submissionId: String(row['id']), reviewId: String(row['review_id']), verdict: String(check.verdict), evidenceRefs: check.evidenceRefs as unknown[], location: String(check.location) }
     }

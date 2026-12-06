@@ -756,10 +756,12 @@ export class DshRoleModel implements RoleModel {
 }
 
 function restrictHandoff(agent: DshAgent): () => void {
-  const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { allow: string[] }) => () => void } } }).ctx?.tools
-  if (!tools?.restrict) throw new Error('交接会话不能收紧工具权限')
+  const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { allow: string[] }) => () => void, getAll?: () => readonly { name: string }[] } } }).ctx?.tools
+  if (!tools?.restrict || !tools.getAll) throw new Error('交接会话不能收紧工具权限')
   // Allowlist is scoped to this native agent and installed before delivery.
-  return tools.restrict({ allow: ['read', 'Read', 'glob', 'Glob', 'grep', 'Grep', 'longterm_submit'] })
+  const known = new Set(tools.getAll().map(tool => tool.name))
+  if (!known.has('longterm_submit')) throw new Error('交接会话缺少提交工具')
+  return tools.restrict({ allow: ['read', 'Read', 'glob', 'Glob', 'grep', 'Grep', 'longterm_submit'].filter(name => known.has(name)) })
 }
 
 async function revokeSession(sessionId: string): Promise<boolean> {
