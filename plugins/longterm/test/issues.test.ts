@@ -796,11 +796,14 @@ test('session telemetry retains operational fields without message or tool conte
     { seq: 2, type: 'assistant/message', data: { usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 8 }, message: 'SECRET' } },
     { seq: 3, type: 'tool/call', data: { name: 'read', arguments: 'SECRET' } },
     { seq: 4, type: 'assistant/chunk', data: { chunk: { type: 'finish', reason: { kind: 'error', failure: { message: 'SECRET' } } } } },
-    { seq: 5, type: 'compaction/summary', data: { shadowedTokenCount: 99, summary: 'SECRET' } },
+    { seq: 5, time: 1234, type: 'compaction/end', data: { shadowedTokenCount: 99, durationMs: 125, summary: 'SECRET' } },
     { seq: 6, type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH', status: 401, message: 'SECRET' } } } },
   ], 0)
   assert.doesNotMatch(JSON.stringify(telemetry), /SECRET/)
   assert.match(JSON.stringify(telemetry), /cacheReadTokens/)
+  assert.deepEqual((telemetry.events as Record<string, unknown>[]).find(event => event.type === 'compaction/end'), { seq: 5, time: 1234, type: 'compaction/end', shadowedTokenCount: 99, durationMs: 125 })
+  const nonfinite = sessionTelemetry([{ seq: 1, time: Infinity, type: 'compaction/end', data: { durationMs: NaN } }, { seq: NaN, time: 12, type: 'schedule/run', data: { operation: 'run' } }], 0)
+  assert.deepEqual(nonfinite.events, [{ seq: 1, type: 'compaction/end' }])
   assert.deepEqual(terminalFailure({ sessionId: 's', telemetry }), { failureKind: 'api_error', message: '模型请求失败：AUTH' })
   assert.equal(terminalFailure({ sessionId: 's', telemetry: { events: [{ type: 'turn/end', kind: 'blocked' }] } })?.failureKind, 'blocked')
 })

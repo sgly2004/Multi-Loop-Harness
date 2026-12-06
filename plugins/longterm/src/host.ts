@@ -28,7 +28,7 @@ interface DshAgent {
   session: {
     id?: string
     deriveMessages?: () => DshMessage[]
-    snapshotEvents?: () => { seq?: number, type?: string, data?: { content?: { text?: string }[], message?: { id?: string, role?: string, content?: { type?: string, text?: string }[] } } }[]
+    snapshotEvents?: () => { seq?: number, time?: number, type?: string, data?: { content?: { text?: string }[], message?: { id?: string, role?: string, content?: { type?: string, text?: string }[] } } }[]
   }
   inbox?: { nextTurn?: { id?: string }[], nextStep?: { id?: string }[] }
 }
