@@ -98,3 +98,27 @@ test('deterministic extraction checks exact bytes and uses real submission autho
     assert.equal(store.provider.getTask(task.taskId).status, 'in_review')
   } finally { store.close() }
 })
+
+test('opt-in B retries once in same native session with handoff restriction and a charged call', async () => {
+  const { LongTermStore } = await import('../src/store.ts')
+  const { submissionRetry } = await import('../experiments/resume-handoff.ts')
+  const root = dir(), store = new LongTermStore(join(root, 'db.sqlite'))
+  try {
+    const goal = store.createGoal({ actorId: 'user:test', title: 'fixture', goal: 'fixture', workspace: root, mandate: { scope: root, allowedTools: ['read'], maxModelCalls: 5, concurrency: 1, modelRoute: 'fixture' } })
+    const role = { role: 'fixture', instruction: 'fixture', skills: ['investigate'], inputRefs: [], outputContract: { requiredFields: ['result'] }, acceptanceCriteria: [], modelRoute: 'fixture' }
+    const task = store.createTask(goal.id, store.owner(goal.id).sessionId, { title: 'fixture', kind: 'decision', objective: 'fixture', rationale: 'fixture', executor: role, reviewer: { ...role, skills: ['independent-review'] } })
+    const attempt = store.claimExecutor(goal.id, task.taskId)
+    const turns: import('../src/engine.ts').RoleTurn[] = []
+    const model = submissionRetry({ async complete(turn) { turns.push(turn); return { text: '', source: 'tool', sessionId: 'native-session' } } }, store, 'B')
+    const turn = { role: 'executor' as const, prompt: 'work', cwd: root, tools: true, modelRoute: 'fixture', goalId: goal.id, attemptId: attempt.attemptId }
+    await model.complete(turn)
+    assert.equal(turns.length, 2)
+    assert.equal(turns[1].resumeSessionId, 'native-session')
+    assert.equal(turns[1].handoff, true)
+    assert.match(turns[1].prompt, /只读取/)
+    assert.equal(Number(store.goal(goal.id)['model_calls']), 1)
+    await model.complete(turn)
+    assert.equal(turns.length, 3)
+    assert.equal(Number(store.goal(goal.id)['model_calls']), 1)
+  } finally { store.close() }
+})

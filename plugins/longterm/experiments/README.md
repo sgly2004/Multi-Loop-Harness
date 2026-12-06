@@ -11,3 +11,13 @@ Run protocol checks with:
 ```sh
 node --test --experimental-strip-types plugins/longterm/test/handoff-experiment.test.ts
 ```
+
+## Native original-session hook
+
+An isolated host can explicitly wrap `new DshRoleModel()` with `submissionRetry(model, store, 'A' | 'B')` before passing it to the existing engine. It retries at most once per attempt only after an executor returns without a recorded submission, reserves and charges an additional model call, and resumes the returned native child ID. The host applies a scoped read/glob/grep/`longterm_submit` allowlist before delivering the handoff and removes that mask afterward. Missing sessions fail closed; there is no replacement session or automatic replay. The normal runtime does not enable the wrapper. New-session C/D and semantic independent review still require a separately implemented production adapter.
+
+## Offline E1 controls and checkpoint probe
+
+`e1-controls.ts E1_DIR OUTPUT_DIR control-07 control-08 control-10` reconstructs fresh isolated attempts from E1's recorded bodies and matching historical artifact bytes, then uses `LongTermStore.submit` and a distinct reviewer session to check required fields, exact hashes and nonempty files. It is an offline engineering control, not recovery from an original pre-submission checkpoint or a semantic assessment. Original submitted records are not modified. The verifier deliberately rejects zero-byte artifacts even when their hash matches.
+
+`checkpoint-probe.mjs DSH_ROOT LOG PROJECT_KEY SESSION_ID NEW_PROBE_ROOT` copies only the selected zstd session log to a new isolated `sdk-minimal` home and calls the native SDK `resumeSession` without sending a model turn. It uses an unreachable localhost provider and no real credentials. Its result records an actual restore response, not an assumption about session replay. Historical subagent sessions may require their original root session and additional state; do not treat a copied transcript as a restored session.

@@ -645,7 +645,7 @@ export function startRun(id: string): void {
   finish(runGoal())
 }
 
-class DshRoleModel implements RoleModel {
+export class DshRoleModel implements RoleModel {
   abandon(sessionId: string): void {
     cancelRoleSessions([sessionId])
   }
@@ -689,9 +689,13 @@ class DshRoleModel implements RoleModel {
       trackChild(goalId, turn.resumeSessionId)
       const beforeAgent = app.services.agents?.get(turn.resumeSessionId)
       const before = beforeAgent ? lastSeq(beforeAgent) : 0
+      const handoffChild = turn.handoff ? await residentChild(turn.resumeSessionId) : undefined
+      if (turn.handoff && !handoffChild) throw new Error('原执行会话不在线，不能安全执行只读交接')
+      const restoreHandoff = handoffChild ? restrictHandoff(handoffChild) : () => {}
       try {
         await app.services.subagents.sendMessage(parent, turn.resumeSessionId, [{ type: 'text', text: turn.prompt }], { signal })
       } catch (error) {
+        restoreHandoff()
         if (!sessionUnavailable(error)) throw Object.assign(error instanceof Error ? error : new Error(String(error)), { failureKind: 'resume_error' })
         const stopped = await revokeSession(turn.resumeSessionId)
         if (!stopped) throw new Error('原会话尚未停止，不能接续')
@@ -699,18 +703,20 @@ class DshRoleModel implements RoleModel {
         throw new Error(`原执行会话不可用：${error instanceof Error ? error.message : String(error)}`)
       }
       const child = await residentChild(turn.resumeSessionId)
-      if (!child?.whenIdle) throw new Error('原执行会话不能继续')
+      if (!child?.whenIdle) { restoreHandoff(); throw new Error('原执行会话不能继续') }
       const stop = releaseAfterCommit(turn, turn.resumeSessionId)
       try {
         restrictRole(child, turn.role)
         await child.whenIdle()
       } finally {
         stop()
+        restoreHandoff()
       }
       const trace = traceAfter(child, turn.resumeSessionId, before)
       if (!roleCommitted(turn)) assertSuccessfulTurn(trace)
       return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, source: 'tool', trace }
     }
+    if (turn.handoff) throw new Error('只读交接要求可恢复的原执行会话')
     const activation = await app.services.subagents.startActivation({
       provider: 'spawn',
       parent,
@@ -747,6 +753,13 @@ class DshRoleModel implements RoleModel {
       await activation.dispose()
     }
   }
+}
+
+function restrictHandoff(agent: DshAgent): () => void {
+  const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { allow: string[] }) => () => void } } }).ctx?.tools
+  if (!tools?.restrict) throw new Error('交接会话不能收紧工具权限')
+  // Allowlist is scoped to this native agent and installed before delivery.
+  return tools.restrict({ allow: ['read', 'Read', 'glob', 'Glob', 'grep', 'Grep', 'longterm_submit'] })
 }
 
 async function revokeSession(sessionId: string): Promise<boolean> {

@@ -16,6 +16,8 @@ export interface RoleTurn {
   resumeSessionId?: string
   signal?: AbortSignal
   allowedTools?: string[]
+  /** Explicit experimental submission handoff; host must enforce read-only tools. */
+  handoff?: boolean
 }
 
 export interface RoleReply {
