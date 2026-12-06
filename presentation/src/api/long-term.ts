@@ -120,7 +120,7 @@ export const longTermApi = {
     return boardToDetail(goal);
   },
 
-  async create(_orgId: string, data: CreateLongTerm): Promise<LongTermWork> {
+  async create(_orgId: string, data: CreateLongTerm & { contract?: { version: number; destination: string; background: string; constraints: string; deliverables: string; allowedConclusions: string; criteria: { id: string; text: string }[] } }): Promise<LongTermWork> {
     const response = await fetch("/api/longterm/goals", {
       method: "POST",
       credentials: "same-origin",
@@ -129,6 +129,7 @@ export const longTermApi = {
         title: data.title,
         goal: data.goal,
         workspace: data.workspaceRelativePath,
+        contract: data.contract,
       }),
     });
     if (!response.ok) {

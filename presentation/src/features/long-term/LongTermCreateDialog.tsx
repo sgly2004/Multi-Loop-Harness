@@ -44,6 +44,10 @@ export function LongTermCreateDialog({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [goal, setGoal] = useState("");
+  const [criteria, setCriteria] = useState("");
+  const [constraints, setConstraints] = useState("");
+  const [deliverables, setDeliverables] = useState("");
+  const [allowedConclusions, setAllowedConclusions] = useState("");
   const [agentInstruction, setAgentInstruction] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -53,6 +57,7 @@ export function LongTermCreateDialog({
         title: title.trim(),
         description: description.trim() || null,
         goal: goal.trim() || null,
+        contract: { version: 1, destination: goal.trim(), background: description, constraints, deliverables, allowedConclusions, criteria: criteria.split("\n").filter(line => line.trim()).map((text, index) => ({ id: `C${index + 1}`, text })) },
       }),
     onSuccess: async (created) => {
       await queryClient.invalidateQueries({ queryKey: ["long-term", orgId] });
@@ -69,6 +74,7 @@ export function LongTermCreateDialog({
     setTitle("");
     setDescription("");
     setGoal("");
+    setCriteria(""); setConstraints(""); setDeliverables(""); setAllowedConclusions("");
     setAgentInstruction("");
     setError(null);
     setMode("manual");
@@ -144,6 +150,10 @@ export function LongTermCreateDialog({
                 maxLength={500}
               />
             </label>
+            <label className="block space-y-1.5"><span className="text-xs font-medium text-muted-foreground">{zh ? "整体必需验收标准（每行一条）" : "Required overall acceptance criteria (one per line)"}</span><textarea value={criteria} onChange={event => setCriteria(event.target.value)} rows={4} className="w-full rounded-[var(--radius-sm)] border border-[color:var(--border-soft)] bg-background px-3 py-2 text-sm" /></label>
+            <label className="block space-y-1.5"><span className="text-xs font-medium text-muted-foreground">{zh ? "约束" : "Constraints"}</span><textarea value={constraints} onChange={event => setConstraints(event.target.value)} rows={2} className="w-full rounded-[var(--radius-sm)] border border-[color:var(--border-soft)] bg-background px-3 py-2 text-sm" /></label>
+            <label className="block space-y-1.5"><span className="text-xs font-medium text-muted-foreground">{zh ? "预期交付物" : "Deliverables"}</span><textarea value={deliverables} onChange={event => setDeliverables(event.target.value)} rows={2} className="w-full rounded-[var(--radius-sm)] border border-[color:var(--border-soft)] bg-background px-3 py-2 text-sm" /></label>
+            <label className="block space-y-1.5"><span className="text-xs font-medium text-muted-foreground">{zh ? "允许的结论或替代交付" : "Allowed conclusions or alternatives"}</span><textarea value={allowedConclusions} onChange={event => setAllowedConclusions(event.target.value)} rows={2} className="w-full rounded-[var(--radius-sm)] border border-[color:var(--border-soft)] bg-background px-3 py-2 text-sm" /></label>
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-muted-foreground">Description</span>
               <input
@@ -179,7 +189,7 @@ export function LongTermCreateDialog({
           ) : (
             <Button
               type="button"
-              disabled={!title.trim() || createMutation.isPending}
+              disabled={!title.trim() || !goal.trim() || !criteria.trim() || createMutation.isPending}
               onClick={() => createMutation.mutate()}
             >
               {zh ? "创建" : "Create"}

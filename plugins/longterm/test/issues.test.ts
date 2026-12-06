@@ -27,7 +27,7 @@ test('并行任务重叠，先完成的结果先被 Owner 吸收', async () => {
   const root = mkdtempSync(join(tmpdir(), 'lt-par-'))
   const store = new LongTermStore(join(root, 'lt.sqlite'))
   const engine = new LongTermEngine(store)
-  const created = store.createGoal({ actorId: 'user:ada', title: '并行', goal: '两个独立探针', workspace: join(root, 'ws'), mandate: mandate() })
+  const created = store.createGoal({ actorId: 'user:ada', title: '并行', goal: '两个独立探针', workspace: join(root, 'ws'), mandate: mandate(), contract: { version: 1, destination: '两个独立探针', background: '', constraints: '', deliverables: '探针结果', allowedConclusions: '', criteria: [{ id: 'C1', text: '两个探针有结果' }] } })
   const seen: string[] = []
   const spans: { title: string, start: number, end: number }[] = []
   await engine.run(created.id, {
@@ -48,7 +48,8 @@ test('并行任务重叠，先完成的结果先被 Owner 吸收', async () => {
         return { text: JSON.stringify({ actions: [{ type: 'dispatch_ready' }] }), sessionId: 'owner' }
       }
       if (turn.role === 'reviewer') {
-        return { text: JSON.stringify({ verdict: 'PASS', score: 1, defects: [], evidence: ['submission'], verification: ['host excerpt'] }), sessionId: 'reviewer' }
+        const row = store.db.prepare('SELECT submission_id FROM lt_attempts WHERE id = ?').get(turn.attemptId) as { submission_id: string }
+        return { text: JSON.stringify({ verdict: 'PASS', score: 1, defects: [], evidence: ['submission'], verification: [{ criterionId: 'C1', contractVersion: 1, verdict: 'satisfied', evidenceRefs: [row.submission_id], location: '提交结果' }] }), sessionId: 'reviewer' }
       }
       const title = turn.prompt.includes('slow') ? 'slow' : 'fast'
       const start = Date.now()
@@ -75,13 +76,13 @@ test('脚本引擎里的等待状态可以在第二次 run 后结束', async () 
     async complete(turn: { prompt: string }) {
       runs += 1
       if (!turn.prompt.includes('timer.fallback')) return { text: JSON.stringify({ actions: [{ type: 'wait', minutes: 0.01, reason: '等' }] }), sessionId: 'owner' }
-      return { text: JSON.stringify({ actions: [{ type: 'finish', status: 'completed', report: '定时到了' }] }), sessionId: 'owner' }
+      return { text: JSON.stringify({ actions: [{ type: 'finish', status: 'exhausted', report: '定时到了，未形成整体验收。' }] }), sessionId: 'owner' }
     },
   }
   await engine.run(created.id, model)
   await new Promise(resolve => setTimeout(resolve, 800))
   await engine.run(created.id, model)
-  assert.equal(store.goal(created.id)['status'], 'completed')
+  assert.equal(store.goal(created.id)['status'], 'exhausted')
   assert.ok(runs >= 2)
   store.close()
 })
@@ -152,7 +153,7 @@ test('决定变更后，间接下游不再被当作当前依据', async () => {
   assert.equal(byTitle('任务 C').routeValid, false)
   assert.equal(byTitle('任务 B').phase, 'accepted')
   assert.ok(view.decisionHistory.some(item => item.superseded))
-  assert.ok(view.tasks.every(task => task.evaluation))
+  assert.ok(view.tasks.every(task => task.evaluation === null), '没有 Owner 评价时不生成虚构评价')
   store.close()
 })
 

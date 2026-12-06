@@ -1,4 +1,5 @@
 import { longTermApi } from "@/api/long-term";
+import { getBoardGoal } from "@/adapters/longterm-board";
 import { ApiError } from "@/api/client";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { Button } from "@/components/ui/button";
@@ -408,6 +409,10 @@ export function LongTermRoadmapTab({ detail, orgId, focusNodeRef }: LongTermRoad
 
   const selectedNode: RoadmapNode | null =
     nodes.find((n) => n.id === selectedNodeId) ?? nodes[0] ?? null;
+  const boardGoal = getBoardGoal(detail.id);
+  const taskRecord = boardGoal?.id === detail.id ? boardGoal.tasks?.find(task => task.id === selectedNode?.id) : undefined;
+  const linkedKnown = boardGoal?.id === detail.id ? (boardGoal.map?.known ?? []).filter(item => item.sourceNodeIds.includes(selectedNode?.id ?? "")) : [];
+  const linkedFog = boardGoal?.id === detail.id ? (boardGoal.map?.fog ?? []).filter(item => item && typeof item === "object" && ([...((item as { sourceNodeIds?: string[] }).sourceNodeIds ?? []), ...((item as { relatedNodeIds?: string[] }).relatedNodeIds ?? [])].includes(selectedNode?.id ?? ""))) : [];
 
   const selectedStage: RoadmapStage | null =
     selectedNode?.stageId ? stages.find((s) => s.id === selectedNode.stageId) ?? null : null;
@@ -744,6 +749,7 @@ export function LongTermRoadmapTab({ detail, orgId, focusNodeRef }: LongTermRoad
             </div>
           ) : selectedNode ? (
             <div className="space-y-3">
+              {taskRecord && <section className="rounded-[var(--radius-sm)] border border-[color:var(--border-soft)] p-3 text-sm"><h3 className="font-semibold">真实任务记录</h3><p>状态：{taskRecord.status} · 阶段：{taskRecord.phase}</p><p className="whitespace-pre-wrap">合同：{taskRecord.metrics?.join("；") || "未记录"}</p>{taskRecord.verificationPlan && <p className="whitespace-pre-wrap">验收方案：{taskRecord.verificationPlan}</p>}<p>正式提交：{taskRecord.submissions?.map(item => item.id).join("、") || "未记录"}</p><p>独立评审：{taskRecord.reviews?.map(item => `${item.verdict}（${item.id}）`).join("、") || "未记录"}</p><p>产物：{taskRecord.artifacts?.map(item => `${item.name}（${item.present ? "文件存在" : "未找到"}）`).join("、") || "未记录"}</p><p>Owner 评价：{taskRecord.evaluation?.contribution || "未记录"}</p><p>关联认知：{linkedKnown.map(item => item.title).join("、") || "无"}</p><p>关联迷雾：{linkedFog.map(item => String((item as { title?: string }).title ?? "")).join("、") || "无"}</p></section>}
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 flex-1">
                   <h2 className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-lg font-semibold">

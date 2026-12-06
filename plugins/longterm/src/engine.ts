@@ -100,7 +100,7 @@ export class LongTermEngine {
       const calls = Number(this.store.goal(goalId)['model_calls'])
       if (calls === 0 || pending.length > 0) {
         const tick = await this.ownerTick(goalId, model)
-        if (tick === 'busy') return this.store.view(goalId)
+        if (tick === 'busy' || tick === 'rejected') return this.store.view(goalId)
       }
       if (TERMINAL.has(String(this.store.goal(goalId)['status']))) return this.store.view(goalId)
       await this.drain(goalId, model)
@@ -139,7 +139,7 @@ export class LongTermEngine {
     this.store.setStatus(goalId, 'active')
   }
 
-  private async ownerTick(goalId: string, model: RoleModel): Promise<'busy' | 'done'> {
+  private async ownerTick(goalId: string, model: RoleModel): Promise<'busy' | 'done' | 'rejected'> {
     const goal = this.store.goal(goalId)
     if (String(goal['status']) === 'paused' || TERMINAL.has(String(goal['status']))) return 'done'
     const session = String(goal['owner_session_id'])
@@ -189,6 +189,7 @@ export class LongTermEngine {
       this.store.enqueue(goalId, 'owner.retry', { error: message }, `owner-retry:${this.store.now()}`)
       this.log(goalId, { ownerError: message })
       console.error(`longterm owner tick failed: ${message}`)
+      if (error instanceof LoopError && error.code === 'CONTRACT') return 'rejected'
     } finally {
       this.store.releaseLease(goalId, session)
     }
@@ -210,10 +211,6 @@ export class LongTermEngine {
     if (decision.map) this.store.updateMap(goalId, decision.map, session)
     for (const item of decision.evaluations ?? []) {
       this.store.evaluate(goalId, session, item)
-    }
-    const terminalTasks = (this.store.view(goalId) as { tasks: { id: string, phase: string, evaluation: unknown }[] }).tasks
-    for (const task of terminalTasks) {
-      if (['accepted', 'cancelled', 'blocked'].includes(task.phase) && !task.evaluation) this.store.ensureEvaluation(task.id)
     }
     let acted = false
     for (const action of decision.actions ?? []) {
@@ -240,7 +237,7 @@ export class LongTermEngine {
         })
         acted = true
       } else if (type === 'cancel_task') {
-        this.store.cancelTask(goalId, session, resolveRef(this.store, goalId, String(action['taskId'])), String(action['reason'] ?? 'owner 取消'))
+        this.store.cancelTask(goalId, session, resolveRef(this.store, goalId, String(action['taskId'])), String(action['reason'] ?? ''))
         acted = true
       } else if (type === 'relate') {
         this.store.linkRoute(
@@ -755,15 +752,8 @@ export class LongTermEngine {
 
   private finish(goalId: string, status: string, report: string): void {
     const allowed = status === 'completed' || status === 'exhausted' || status === 'failed' ? status : 'exhausted'
-    this.store.setStatus(goalId, allowed, report)
     const owner = this.store.owner(goalId)
-    for (const task of this.store.tasks(goalId)) {
-      if (task.status === 'done' || task.status === 'canceled') continue
-      try { this.store.provider.cancel(task.id, this.store.provider.getTask(task.id).version, owner) } catch { /* already terminal */ }
-    }
-    for (const task of this.store.tasks(goalId)) this.store.ensureEvaluation(task.id)
-    this.store.releaseLease(goalId, owner.sessionId)
-    this.store.note('goal.finished', { goalId, status: allowed, report })
+    this.store.finishGoal(goalId, owner.sessionId, allowed, report)
     this.log(goalId, { finish: { status: allowed, report } })
   }
 
@@ -839,14 +829,16 @@ export function ownerPrompt(store: LongTermStore, goalId: string, events: unknow
   const workspace = String(store.goal(goalId)['workspace'])
   return [
     '你是该长程目标的唯一维护者，不是一次性规划者。先确定 Destination。只给已经清楚的问题建 ticket。Fog 保持未说清的未知。',
+    '你不生产正式成果，不代替执行者或验收者；读取证据并维护路线、认识和汇报。每次吸收结果检查 Known、Fog 和里程碑，只有变化时更新。必须遵守创建时的目标合同和整体验收标准。',
+    '新增 fog 使用 {id,title,description,sourceNodeIds,relatedNodeIds,status,resolvedByKnownIds} 结构，不要新增字符串；已有字符串保留为历史记录。用 selectedTaskIds 选择正在推进的真实任务。',
     '每个任务共用一份验收指标 metrics，另给 Reviewer 一份 verificationPlan。执行依赖才放 dependsOn。只是认识来源用 {"type":"relate","from":"上游","to":"下游","reason":"为什么可以走","blocks":false}，不要为此阻塞。真实根节点可以没有前置。',
     '任务结束后根据实际提交改地图和依赖。通过不等于继续原路线。routeValid 为 false 表示交付曾经通过，但决定已变，不能再当作当前依据。看到 decision.invalidated 要改依赖或新开任务，不要把失效结果写成仍然有效。证据不够就结束，不要编造正结果。',
-    '只输出一个 JSON 对象。示例：{"map":{"destination":"...","fog":["还不知道的一点"],"outOfScope":["不做的事"]},"actions":[{"type":"create_task","title":"...","kind":"decision","objective":"...","rationale":"...","dependsOn":[],"executor":{"role":"...","instruction":"...","skills":["investigate"],"inputRefs":["workspace"],"outputContract":{"requiredFields":["result"],"requiredArtifacts":["submission.json"]},"acceptanceCriteria":["有 result"],"modelRoute":"执行模型"},"reviewer":{"role":"...","instruction":"只检查提交，不要补结果","skills":["independent-review"],"inputRefs":["submission"],"outputContract":{"requiredFields":["verdict"]},"acceptanceCriteria":["证据和结论一致"],"modelRoute":"验收模型"}},{"type":"dispatch_ready"}]}',
+    '只输出一个 JSON 对象。示例：{"map":{"fog":[{"id":"F1","title":"未知","description":"为何影响目标","sourceNodeIds":[],"relatedNodeIds":[],"status":"open","resolvedByKnownIds":[]}],"outOfScope":["不做的事"]},"actions":[{"type":"create_task","title":"...","kind":"decision","objective":"...","rationale":"...","dependsOn":[],"executor":{"role":"...","instruction":"...","skills":["investigate"],"inputRefs":["workspace"],"outputContract":{"requiredFields":["result"],"requiredArtifacts":["submission.json"]},"acceptanceCriteria":["有 result"],"modelRoute":"执行模型"},"reviewer":{"role":"...","instruction":"只检查提交，不要补结果","skills":["independent-review"],"inputRefs":["submission"],"outputContract":{"requiredFields":["verdict"]},"acceptanceCriteria":["证据和结论一致"],"modelRoute":"验收模型"}},{"type":"dispatch_ready"}]}',
     '等待用 {"type":"wait","minutes":1,"reason":"为什么现在不能继续"}，minutes 至少为 1，宿主到点自己继续。阶段汇报用 {"type":"milestone","title":"...","body":"..."}。结束用 {"type":"finish","status":"completed","report":"..."}。',
     `授权模型：${view.budget.modelRoute}。剩余调用：${view.callsLeft}。`,
     `工作区文件：${listWorkspace(workspace).join(', ') || '（空）'}`,
     skillBlock(['longterm-owner']),
-    `STATE=${JSON.stringify({ goal: view.goal, map: view.map, events, frontier: view.frontier, tasks: compactTasks(view.tasks) })}`,
+    `STATE=${JSON.stringify({ goal: view.goal, contract: (store.view(goalId) as { contract?: unknown }).contract, map: view.map, events, frontier: view.frontier, tasks: compactTasks(view.tasks) })}`,
   ].join('\n')
 }
 
@@ -901,7 +893,8 @@ function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, bo
     `宿主只核对自己能安全读取的合同产物。ok 为 false 时不能 PASS。宿主不会执行提交者自己写的命令。`,
     `核对过程：${JSON.stringify(verification)}`,
     `原始产物摘录：${artifacts || '没有读到合同要求之外的文件'}`,
-    `调用 longterm_review 给出 {"verdict":"PASS|REVISE|REJECT","score":0,"defects":[],"evidence":[]}。不要补造缺失结果，不要改执行者的文件。`,
+    `目标合同：${JSON.stringify((store.view(String(meta['long_term_id'])) as { contract?: unknown }).contract ?? null)}。只有实际检查了对应整体条款及其交付时，才在 verification 中写 {"criterionId":"C1","contractVersion":1,"verdict":"satisfied","evidenceRefs":["正式提交ID或合同产物名"],"location":"具体位置、页码或时间码与观察"}；能力不足或未检查不能写 satisfied。技术参数不能替代内容质量检查。`,
+    `调用 longterm_review 给出 {"verdict":"PASS|REVISE|REJECT","score":0,"defects":[],"evidence":[],"verification":[]}。不要补造缺失结果，不要改执行者的文件。`,
     'longterm_review 成功后立即结束这个回合。',
     `SUBMISSION=${JSON.stringify(body)}`,
   ].join('\n')

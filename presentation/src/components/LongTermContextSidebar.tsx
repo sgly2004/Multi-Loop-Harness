@@ -221,7 +221,7 @@ export function LongTermContextSidebar() {
               onArchive={(item) => archiveMutation.mutate(item)}
             />
             <LongTermListGroup
-              label={zh ? "已完成" : "Completed"}
+              label={zh ? "运行已结束" : "Run ended"}
               items={grouped.completed}
               activeRef={activeRouteRef}
               buildHref={buildItemHref}

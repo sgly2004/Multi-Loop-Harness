@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { abortGoal } from './cursor-model.ts'
 import { LongTermEngine, sessionUnavailable, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
 import { LoopError } from './errors.ts'
-import { LongTermStore, type Mandate } from './store.ts'
+import { LongTermStore, type GoalContract, type Mandate } from './store.ts'
 
 interface JobHandle {
   id: string
@@ -156,7 +156,11 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     }
   }
   events.on?.('tools/pre-execute', async (exec, next) => {
-    if (exec.name === 'wait_agent' && exec.agent?.id && ownerSessionIds(app.store).has(exec.agent.id)) {
+    const isOwner = !!exec.agent?.id && ownerSessionIds(app.store).has(exec.agent.id)
+    if (isOwner && ['write', 'edit', 'apply_patch', 'bash', 'shell', 'shell_command', 'exec_command'].includes(exec.name ?? '')) {
+      return { kind: 'deny', reason: 'Long Term Owner 只读取证据和维护路线；正式成果由 Executor 生产。请用只读工具或派发任务。' }
+    }
+    if (exec.name === 'wait_agent' && isOwner) {
       return { kind: 'deny', reason: '长程 Owner 的等待由 longterm_wait 登记原生日程。不要 wait_agent。结束本回合，等日程或任务结果唤醒。' }
     }
     return next()
@@ -172,7 +176,10 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     requestBody: 'buffered',
     fetch(request) {
       const url = new URL(request.url)
-      const goals = app.store.db.prepare('SELECT id, title, status, updated_at, pinned_at, archived_at FROM lt_goals ORDER BY created_at').all()
+      const goals = (app.store.db.prepare('SELECT id, title, status, updated_at, pinned_at, archived_at FROM lt_goals ORDER BY created_at').all() as { id: string }[]).map(row => {
+        const view = app.store.view(row.id) as { map: { fog?: unknown[] }, inProgress: unknown[] }
+        return { ...row, fogCount: (view.map.fog ?? []).filter(item => typeof item === 'string' || (item && typeof item === 'object' && ['open', 'partial'].includes(String((item as { status?: string }).status)))).length, inProgressCount: view.inProgress.length }
+      })
       const id = url.searchParams.get('id') || (goals[0] as { id?: string } | undefined)?.id
       return json({
         revision: app.store.provider.globalRevision(),
@@ -188,7 +195,8 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     requestBody: 'buffered',
     fetch: async request => {
       try {
-        const body = await request.json() as { title?: string, goal?: string, workspace?: string, actorId?: string }
+        const body = await request.json() as { title?: string, goal?: string, workspace?: string, actorId?: string, contract?: GoalContract }
+        if (!body.goal?.trim() || !body.contract || !Array.isArray(body.contract.criteria) || !body.contract.criteria.length) throw new LoopError('CONTRACT', '创建目标前请明确目标和整体验收标准')
         const model = app.config.model || 'step-5'
         const mandate: Mandate = {
           scope: '用户启动时授权的工作区',
@@ -203,6 +211,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
           goal: String(body.goal || '').trim(),
           workspace: String(body.workspace || process.cwd()),
           mandate,
+          contract: body.contract,
         })
         if (!created) return json({ error: '没有创建' }, 400)
         return json(created)
@@ -432,7 +441,8 @@ export function schedulePrompt(id: string, reason: string): string {
 }
 
 export function ownerBrief(id: string): string {
-  return `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_relate、longterm_confirm_contract、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。longterm_create_task 必须带同一份 metrics，以及 verificationPlan；没有单独验收方案时 verificationPlan 传空字符串，不要留空让两套角色指标各说各话。执行依赖写 dependsOn，或用 longterm_relate 且 blocks 为 true。只是认识来源用 longterm_relate，blocks 为 false。不要把 links 写进 longterm_map。旧任务指标冲突时用 longterm_confirm_contract 确认唯一指标后再继续。longterm_dispatch 派出任务后立即返回，不要等任务结束。任务进入终态后，宿主会另起一条消息把结果送回这个会话。预算不够继续时也会另起一条消息，健康任务不会因此被取消。收到结果后先调用 longterm_state，再决定是否改路线或继续派发。不要取消仍有子会话、正在健康执行的任务。提交失败、验收中断和执行退出由任务循环在同一个任务里恢复；blocked 只表示这个任务自己已经无法继续，吸收原因后再决定路线，不要为了重试去取消并新建。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。inputRefs 可以是文件或目录。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。longterm_wait 只登记一次未来的原生日程，然后结束本回合；不要调用 wait_agent，也不要重复改同一条等待。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。验收 PASS 只说明这次交付过关，科学结论仍由 longterm_evaluate 记录。`
+  const responsibilities = '你只负责理解结果、维护 Known/Fog 和路线、派发任务与汇报，不得制作正式成果或充当 Reviewer。每次唤醒检查新证据及局限、认识、路线和里程碑，无变化不重复写入。遵守创建时合同，不能降低标准。\n'
+  return responsibilities + `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_relate、longterm_confirm_contract、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。longterm_create_task 必须带同一份 metrics，以及 verificationPlan；没有单独验收方案时 verificationPlan 传空字符串，不要留空让两套角色指标各说各话。执行依赖写 dependsOn，或用 longterm_relate 且 blocks 为 true。只是认识来源用 longterm_relate，blocks 为 false。不要把 links 写进 longterm_map。旧任务指标冲突时用 longterm_confirm_contract 确认唯一指标后再继续。longterm_dispatch 派出任务后立即返回，不要等任务结束。任务进入终态后，宿主会另起一条消息把结果送回这个会话。预算不够继续时也会另起一条消息，健康任务不会因此被取消。收到结果后先调用 longterm_state，再决定是否改路线或继续派发。不要取消仍有子会话、正在健康执行的任务。提交失败、验收中断和执行退出由任务循环在同一个任务里恢复；blocked 只表示这个任务自己已经无法继续，吸收原因后再决定路线，不要为了重试去取消并新建。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。inputRefs 可以是文件或目录。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。longterm_wait 只登记一次未来的原生日程，然后结束本回合；不要调用 wait_agent，也不要重复改同一条等待。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。验收 PASS 只说明这次交付过关，科学结论仍由 longterm_evaluate 记录。`
 }
 
 export function resultPrompt(id: string, taskId: string, status: string): string {

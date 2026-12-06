@@ -190,10 +190,10 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   ctx.tools.register(defineTool({
     name: 'longterm_milestone',
     description: '记录或达成一个里程碑，并送进当前会话。',
-    parameters: { id: { type: 'string', required: true }, title: { type: 'string', required: true }, objective: { type: 'string', required: true }, body: { type: 'string', required: true }, milestoneId: { type: 'string' }, status: { type: 'string' } },
+    parameters: { id: { type: 'string', required: true }, title: { type: 'string', required: true }, objective: { type: 'string', required: true }, body: { type: 'string', required: true }, criteria: { type: 'string' }, taskIds: { type: 'array' }, milestoneId: { type: 'string' }, status: { type: 'string' } },
     output,
     execute: (args, exec) => guard(exec, String(args.id), () => app.store.milestone(String(args.id), {
-      title: String(args.title), objective: String(args.objective), criteria: '', body: String(args.body), taskIds: [],
+      title: String(args.title), objective: String(args.objective), criteria: String(args.criteria ?? ''), body: String(args.body), taskIds: Array.isArray(args.taskIds) ? args.taskIds.map(String) : [],
       status: args.status === 'planned' || args.status === 'superseded' || args.status === 'cancelled' ? args.status : 'reached',
       milestoneId: args.milestoneId ? String(args.milestoneId) : undefined,
     })),
@@ -233,7 +233,7 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   ctx.tools.register(defineTool({
     name: 'longterm_review',
     description: '验收者提交 PASS、REVISE 或 REJECT。执行者不能调用。',
-    parameters: { verdict: { type: 'string', required: true }, defects: { type: 'array' }, evidence: { type: 'array' }, score: { type: 'number' } },
+    parameters: { verdict: { type: 'string', required: true }, defects: { type: 'array' }, evidence: { type: 'array' }, verification: { type: 'array' }, score: { type: 'number' } },
     output,
     execute(args, exec) {
       const session = caller(exec)
@@ -245,6 +245,7 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
           verdict, score: typeof args.score === 'number' ? args.score : undefined,
           defects: Array.isArray(args.defects) ? args.defects.map(String) : [],
           evidence: Array.isArray(args.evidence) ? args.evidence.map(String) : [],
+          verification: Array.isArray(args.verification) ? args.verification : [],
         }))
       } catch (error) {
         return Promise.resolve({ code: error instanceof LoopError ? error.code : 'ERROR', error: error instanceof Error ? error.message : String(error) })

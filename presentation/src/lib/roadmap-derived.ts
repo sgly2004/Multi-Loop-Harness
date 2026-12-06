@@ -42,7 +42,7 @@ export function computeDerivedRoadmapNodeStates(
   const derived = new Map<string, DerivedRoadmapNodeState>();
   for (const node of nodes) {
     const preds = predecessors.get(node.id) ?? [];
-    const unresolvedPreds = preds.filter((predId) => nodeById.get(predId)?.resolution === "unresolved");
+    const unresolvedPreds = preds.filter((predId) => nodeById.get(predId)?.resolution !== "resolved");
     const discardedPreds = preds.filter((predId) => nodeById.get(predId)?.resolution === "discarded");
     const blocks = (successors.get(node.id) ?? []).filter(
       (succId) => nodeById.get(succId)?.resolution === "unresolved",

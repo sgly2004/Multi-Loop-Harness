@@ -26,11 +26,23 @@ export interface Mandate {
   modelRoute: string
 }
 
+export interface GoalContract {
+  version: number
+  destination: string
+  background: string
+  constraints: string
+  deliverables: string
+  allowedConclusions: string
+  criteria: { id: string, text: string, allowNotApplicable?: boolean }[]
+}
+
 export interface GoalMap {
   destination: string
   notes: string
   constraints: string[]
-  fog: string[]
+  fog: (string | { id: string, title: string, description: string, sourceNodeIds: string[], relatedNodeIds: string[], status: 'open' | 'partial' | 'resolved' | 'abandoned', resolvedByKnownIds: string[] })[]
+  known?: { id: string, title: string, content: string, sourceNodeIds: string[], evidenceRefs: string[], status: 'active' | 'revised' | 'obsolete', revisionOf?: string }[]
+  selectedTaskIds?: string[]
   outOfScope: string[]
   decisions: { taskId: string, title: string, answer: string }[]
   links?: { fromId: string, toId: string, reason: string, blocks: boolean }[]
@@ -139,6 +151,20 @@ CREATE TABLE IF NOT EXISTS lt_evaluations (
   contribution TEXT NOT NULL,
   issues TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lt_task_cancellations (
+  task_id TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lt_goal_contract_versions (
+  long_term_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  contract_json TEXT NOT NULL,
+  authorized_by TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (long_term_id, version)
 );
 CREATE TABLE IF NOT EXISTS lt_milestones (
   id TEXT PRIMARY KEY,
@@ -267,6 +293,8 @@ export class LongTermStore {
       'ALTER TABLE lt_goals ADD COLUMN pause_json TEXT',
       'ALTER TABLE lt_goals ADD COLUMN pinned_at INTEGER',
       'ALTER TABLE lt_goals ADD COLUMN archived_at INTEGER',
+      'ALTER TABLE lt_goals ADD COLUMN contract_json TEXT',
+      'ALTER TABLE lt_goals ADD COLUMN finish_reason TEXT',
     ]) {
       try { this.db.exec(sql) } catch { /* column already exists */ }
     }
@@ -281,7 +309,8 @@ export class LongTermStore {
     this.trace.push({ at: this.now(), type, detail })
   }
 
-  createGoal(input: { actorId: string, title: string, goal: string, workspace: string, mandate: Mandate }): { id: string, projectId: string } {
+  createGoal(input: { actorId: string, title: string, goal: string, workspace: string, mandate: Mandate, contract?: GoalContract }): { id: string, projectId: string } {
+    if (input.contract && (input.contract.version !== 1 || input.contract.destination !== input.goal || !Array.isArray(input.contract.criteria) || !input.contract.criteria.length || input.contract.criteria.some(c => !c || typeof c.id !== 'string' || !c.id.trim() || typeof c.text !== 'string' || !c.text.trim()) || new Set(input.contract.criteria.map(c => c.id)).size !== input.contract.criteria.length)) throw new LoopError('CONTRACT', '目标合同必须包含原始目标及唯一、非空的整体验收条款')
     const id = this.nid('LT-', 'lt')
     const key = `L${String(this.count('lt_key')).padStart(2, '0')}`.slice(0, 10)
     const project = this.provider.createProject(
@@ -294,6 +323,11 @@ export class LongTermStore {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, 1, 1, ?, 0, 0, ?, ?)`).run(
       id, project.id, project.key, input.title, input.goal, input.workspace, input.actorId, JSON.stringify(input.mandate), owner, JSON.stringify(map), this.now(), this.now(),
     )
+    if (input.contract) {
+      const serialized = JSON.stringify(input.contract)
+      this.db.prepare('UPDATE lt_goals SET contract_json = ? WHERE id = ?').run(serialized, id)
+      this.db.prepare('INSERT INTO lt_goal_contract_versions(long_term_id, version, contract_json, authorized_by, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, input.contract.version, serialized, input.actorId, '创建时用户授权', this.now())
+    }
     this.note('goal.created', { id, by: input.actorId })
     return { id, projectId: project.id }
   }
@@ -306,6 +340,31 @@ export class LongTermStore {
 
   mandate(id: string): Mandate {
     return JSON.parse(String(this.goal(id)['mandate_json'])) as Mandate
+  }
+
+  reviseGoalContract(id: string, actorId: string, expectedVersion: number, next: GoalContract, reason: string): void {
+    const goal = this.goal(id)
+    if (actorId !== String(goal['created_by']) || actorId === String(goal['owner_session_id']) || actorId === String(goal['dsh_session_id'])) throw new LoopError('AUTH', '只有创建目标的用户可以授权修改合同')
+    this.requireActive(id)
+    const current = goal['contract_json'] ? JSON.parse(String(goal['contract_json'])) as GoalContract : null
+    if (!current || current.version !== expectedVersion) throw new LoopError('STALE', '合同版本已变化或历史合同未结构化')
+    if (!reason.trim() || next.version !== current.version + 1 || !next.destination?.trim() || !Array.isArray(next.criteria) || !next.criteria.length || next.criteria.some(item => !item || typeof item.id !== 'string' || !item.id.trim() || typeof item.text !== 'string' || !item.text.trim()) || new Set(next.criteria.map(item => item.id)).size !== next.criteria.length) throw new LoopError('CONTRACT', '新合同须有授权原因、递增版本、目标和唯一非空条款')
+    const serialized = JSON.stringify(next)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare('INSERT OR IGNORE INTO lt_goal_contract_versions(long_term_id, version, contract_json, authorized_by, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, current.version, JSON.stringify(current), String(goal['created_by']), '原合同', this.now())
+      this.db.prepare('INSERT INTO lt_goal_contract_versions(long_term_id, version, contract_json, authorized_by, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, next.version, serialized, actorId, reason, this.now())
+      this.db.prepare('UPDATE lt_goals SET contract_json = ?, updated_at = ? WHERE id = ?').run(serialized, this.now(), id)
+      const map = this.mapOf(id)
+      if (map.destination !== next.destination) {
+        const revision = Number(goal['map_revision']) + 1
+        const updated = { ...map, destination: next.destination }
+        this.db.prepare('UPDATE lt_goals SET map_json = ?, map_revision = ? WHERE id = ?').run(JSON.stringify(updated), revision, id)
+        this.db.prepare('INSERT INTO lt_map_revisions(long_term_id, revision, patch_json, map_json, created_at) VALUES (?, ?, ?, ?, ?)').run(id, revision, JSON.stringify({ destination: next.destination, contractVersion: next.version }), JSON.stringify(updated), this.now())
+      }
+      this.db.exec('COMMIT')
+    } catch (error) { this.db.exec('ROLLBACK'); throw error }
+    this.enqueue(id, 'goal.contract_changed', { version: next.version, reason }, `goal-contract:${next.version}`)
   }
 
   mapOf(id: string): GoalMap {
@@ -328,16 +387,38 @@ export class LongTermStore {
       }
     }
     const current = this.mapOf(id)
+    if (patch.destination !== undefined && this.goal(id)['contract_json'] && patch.destination !== current.destination) throw new LoopError('CONTRACT', '原目标合同不可由 Owner 改写')
+    const taskIds = new Set(this.tasks(id).map(task => task.id))
+    if (patch.selectedTaskIds && (new Set(patch.selectedTaskIds).size !== patch.selectedTaskIds.length || patch.selectedTaskIds.some(ref => !taskIds.has(ref)))) throw new LoopError('CONTRACT', '选定路线只能引用本目标真实节点')
+    if (patch.known && new Set(patch.known.map(item => item.id)).size !== patch.known.length) throw new LoopError('CONTRACT', 'Known ID 必须唯一')
+    for (const item of patch.known ?? []) {
+      if (!item.id?.trim() || !item.title?.trim() || !item.content?.trim() || !['active', 'revised', 'obsolete'].includes(item.status) || !Array.isArray(item.sourceNodeIds) || !item.sourceNodeIds.length || item.sourceNodeIds.some(ref => !taskIds.has(ref)) || !Array.isArray(item.evidenceRefs) || !item.evidenceRefs.length) throw new LoopError('CONTRACT', 'Known 需要稳定 ID、内容、本目标来源节点及证据引用')
+      const records = item.sourceNodeIds.flatMap(taskId => this.db.prepare('SELECT id, evidence_json FROM lt_submissions WHERE task_id = ?').all(taskId) as Row[])
+      const reviews = item.sourceNodeIds.flatMap(taskId => this.db.prepare('SELECT id FROM lt_reviews WHERE task_id = ?').all(taskId) as Row[])
+      const refs = new Set([...records.flatMap(row => [String(row['id']), ...Object.keys(row['evidence_json'] ? JSON.parse(String(row['evidence_json'])) as Record<string, string> : {})]), ...reviews.map(row => String(row['id']))])
+      if (item.evidenceRefs.some(ref => !refs.has(ref))) throw new LoopError('CONTRACT', 'Known 引用了不存在的正式提交或产物')
+      if (item.status === 'active' && !item.sourceNodeIds.some(taskId => this.provider.getTask(taskId).status === 'done')) throw new LoopError('CONTRACT', '未通过验收的结果不能写成有效认知')
+      if (item.revisionOf && !(patch.known ?? current.known ?? []).some(known => known.id === item.revisionOf && known.id !== item.id)) throw new LoopError('CONTRACT', '修订引用的认知不存在')
+    }
+    const fogIds = (patch.fog ?? []).filter(item => typeof item !== 'string').map(item => item.id)
+    if (new Set(fogIds).size !== fogIds.length) throw new LoopError('CONTRACT', 'Fog ID 必须唯一')
+    for (const item of patch.fog ?? []) {
+      if (typeof item === 'string') {
+        if (!current.fog.includes(item)) throw new LoopError('CONTRACT', '新增 Fog 必须使用结构化记录')
+        continue
+      }
+      if (!item.id?.trim() || !item.title?.trim() || !item.description?.trim() || !['open', 'partial', 'resolved', 'abandoned'].includes(item.status) || !Array.isArray(item.sourceNodeIds) || !Array.isArray(item.relatedNodeIds) || [...item.sourceNodeIds, ...item.relatedNodeIds].some(ref => !taskIds.has(ref)) || !Array.isArray(item.resolvedByKnownIds) || item.resolvedByKnownIds.some(ref => !(patch.known ?? current.known ?? []).some(known => known.id === ref))) throw new LoopError('CONTRACT', 'Fog 字段或关联无效')
+    }
     const decisionsChanged = patch.decisions !== undefined && patch.decisions.some(item => {
       const prev = current.decisions.find(decision => decision.taskId === item.taskId)
       return prev === undefined || prev.title !== item.title || prev.answer !== item.answer
     })
-    const sameList = (key: 'constraints' | 'fog' | 'outOfScope') => patch[key] === undefined || JSON.stringify(patch[key]) === JSON.stringify(current[key])
+    const sameList = (key: 'constraints' | 'fog' | 'outOfScope' | 'known' | 'selectedTaskIds') => patch[key] === undefined || JSON.stringify(patch[key]) === JSON.stringify(current[key] ?? [])
     const linksSame = patch.links === undefined || JSON.stringify(patch.links) === JSON.stringify(current.links ?? [])
     if (!decisionsChanged
       && (patch.destination === undefined || patch.destination === current.destination)
       && (patch.notes === undefined || patch.notes === current.notes)
-      && sameList('constraints') && sameList('fog') && sameList('outOfScope') && linksSame) return false
+      && sameList('constraints') && sameList('fog') && sameList('known') && sameList('selectedTaskIds') && sameList('outOfScope') && linksSame) return false
     const decisions = decisionsChanged && patch.decisions ? this.mergeDecisions(id, current.decisions, patch.decisions) : current.decisions
     const next = { ...current, ...patch, decisions }
     const revision = Number(this.goal(id)['map_revision']) + 1
@@ -454,11 +535,11 @@ export class LongTermStore {
     return Number(row?.n ?? 0)
   }
 
-  setStatus(id: string, status: string, report?: string): void {
+  setStatus(id: string, status: string, report?: string, finishReason?: string): void {
     const current = String(this.goal(id)['status'])
     if (['completed', 'exhausted', 'failed', 'cancelled'].includes(current)) return
-    this.db.prepare('UPDATE lt_goals SET status = ?, final_report = COALESCE(?, final_report), wait_json = CASE WHEN ? IN (\'completed\',\'exhausted\',\'failed\',\'cancelled\') THEN NULL ELSE wait_json END, updated_at = ? WHERE id = ?').run(
-      status, report ?? null, status, this.now(), id,
+    this.db.prepare('UPDATE lt_goals SET status = ?, final_report = COALESCE(?, final_report), finish_reason = COALESCE(?, finish_reason), wait_json = CASE WHEN ? IN (\'completed\',\'exhausted\',\'failed\',\'cancelled\') THEN NULL ELSE wait_json END, updated_at = ? WHERE id = ?').run(
+      status, report ?? null, finishReason ?? null, status, this.now(), id,
     )
   }
 
@@ -618,17 +699,53 @@ export class LongTermStore {
   finishGoal(id: string, sessionId: string, status: string, report: string): void {
     this.assertOwner(id, sessionId)
     const allowed = status === 'completed' || status === 'failed' || status === 'exhausted' ? status : 'exhausted'
-    this.setStatus(id, allowed, report)
-    const chats: string[] = []
-    for (const task of this.tasks(id)) {
-      chats.push(...this.taskChats(task.id))
-      if (task.status === 'done' || task.status === 'canceled') continue
-      try { this.provider.cancel(task.id, task.version, this.owner(id)) } catch { /* already terminal */ }
-      this.db.prepare(`UPDATE lt_attempts SET status = 'canceled', ended_at = ? WHERE task_id = ? AND ended_at IS NULL`).run(this.now(), task.id)
+    const current = String(this.goal(id)['status'])
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(current)) {
+      if (current === allowed) return
+      throw new LoopError('STOPPED', `目标已结束：${current}`)
     }
-    this.onTasksCanceled?.(chats)
+    if (allowed === 'completed') {
+      const missing = this.completionProblems(id, report)
+      if (missing.length) throw new LoopError('CONTRACT', `不能成功结束：${missing.join('；')}`)
+    }
+    this.setStatus(id, allowed, report, allowed === 'completed' ? '整体合同验收通过' : report || allowed)
     this.releaseLease(id, sessionId)
     this.note('goal.finished', { id, status: allowed, report })
+  }
+
+  completionProblems(id: string, report: string): string[] {
+    const problems: string[] = []
+    if (!report.trim()) problems.push('最终结果为空')
+    const goal = this.goal(id)
+    const contract = goal['contract_json'] ? JSON.parse(String(goal['contract_json'])) as GoalContract : null
+    if (!contract?.criteria?.length) problems.push('未记录原始整体验收标准')
+    const tasks = this.tasks(id)
+    const pending = tasks.filter(task => !['done', 'canceled'].includes(task.status))
+    if (pending.length) problems.push(`仍有未完成工作：${pending.map(task => task.identifier).join(', ')}`)
+    const unexplained = tasks.filter(task => task.status === 'canceled' && !this.db.prepare('SELECT 1 FROM lt_task_cancellations WHERE task_id = ? AND length(trim(reason)) > 0').get(task.id))
+    if (unexplained.length) problems.push(`取消任务缺少明确原因：${unexplained.map(task => task.identifier).join(', ')}`)
+    if (!tasks.some(task => task.status === 'done')) problems.push('没有经独立验收的正式任务交付')
+    for (const criterion of contract?.criteria ?? []) {
+      if (!this.criterionEvidence(id, criterion.id)) problems.push(`条款 ${criterion.id} 缺少有效独立验收及证据`)
+    }
+    return problems
+  }
+
+  criterionEvidence(id: string, criterionId: string): { taskId: string, submissionId: string, reviewId: string, verdict: string, evidenceRefs: unknown[], location: string } | null {
+    const goal = this.goal(id)
+    const contract = goal['contract_json'] ? JSON.parse(String(goal['contract_json'])) as GoalContract : null
+    const criterion = contract?.criteria.find(item => item.id === criterionId)
+    if (!contract || !criterion) return null
+    for (const task of this.tasks(id)) {
+        if (task.status !== 'done' || this.basisStale(task.id)) continue
+        const row = this.db.prepare(`SELECT s.*, r.id AS review_id, r.verification_json FROM lt_submissions s JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.verdict = 'PASS' AND s.id = (SELECT id FROM lt_submissions WHERE task_id = s.task_id ORDER BY rowid DESC LIMIT 1)`).get(task.id) as Row | undefined
+        if (!row || Number(row['contract_version']) !== Number(this.meta(task.id)['contract_version']) || this.evidenceDrift(row, String(goal['workspace'])).length) continue
+        const checks = row['verification_json'] ? JSON.parse(String(row['verification_json'])) as Record<string, unknown>[] : []
+        const artifacts = row['evidence_json'] ? JSON.parse(String(row['evidence_json'])) as Record<string, string> : {}
+        const check = checks.find(check => check.criterionId === criterionId && check.contractVersion === contract.version && (check.verdict === 'satisfied' || (check.verdict === 'not_applicable' && criterion.allowNotApplicable === true)) && Array.isArray(check.evidenceRefs) && check.evidenceRefs.length > 0 && check.evidenceRefs.every(ref => typeof ref === 'string' && (ref === String(row['id']) || Object.hasOwn(artifacts, ref))) && typeof check.location === 'string' && check.location.trim())
+        if (check) return { taskId: task.id, submissionId: String(row['id']), reviewId: String(row['review_id']), verdict: String(check.verdict), evidenceRefs: check.evidenceRefs as unknown[], location: String(check.location) }
+    }
+    return null
   }
 
   submitFromCaller(chatId: string, body: unknown): { submissionId: string, recovered: boolean, accepted: boolean, violations: string[] } {
@@ -642,7 +759,7 @@ export class LongTermStore {
     if (task.status === 'canceled' || task.status === 'done') throw new LoopError('STATE', '已结束的任务不能再提交')
     if (String(attempt['status']) !== 'running') throw new LoopError('STATE', '这一轮执行已经结束，不能再提交')
     if (Number(goal['execution_epoch']) !== Number(meta['execution_epoch'])) throw new LoopError('EPOCH', '停止后的提交无效')
-    if (String(goal['status']) === 'cancelled') throw new LoopError('STOPPED', '目标已停止')
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) throw new LoopError('STOPPED', '目标已结束')
     const workspace = String(goal['workspace'])
     if (body && typeof body === 'object' && !Array.isArray(body)) {
       const files = (body as { files?: unknown }).files
@@ -669,7 +786,7 @@ export class LongTermStore {
     }
   }
 
-  reviewFromCaller(chatId: string, input: { verdict: 'PASS' | 'REVISE' | 'REJECT', score?: number, defects: string[], evidence: string[] }): { status: string } {
+  reviewFromCaller(chatId: string, input: { verdict: 'PASS' | 'REVISE' | 'REJECT', score?: number, defects: string[], evidence: string[], verification?: unknown[] }): { status: string } {
     const ids = [chatId, chatId.replace(/^session-/, ''), chatId.startsWith('session-') ? chatId : `session-${chatId}`]
     const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id IN (${ids.map(() => '?').join(',')}) AND role = 'reviewer' AND status = 'running'`).get(...ids) as Row | undefined
     if (!attempt) throw new LoopError('AUTH', '当前会话不是正在验收的任务')
@@ -681,6 +798,7 @@ export class LongTermStore {
       score: input.score,
       defects: input.defects,
       evidence: input.evidence,
+      verification: input.verification,
     })
   }
 
@@ -758,12 +876,19 @@ export class LongTermStore {
 
   cancelTask(id: string, sessionId: string, taskId: string, reason: string): void {
     this.requireOwner(id, sessionId)
+    if (!reason.trim()) throw new LoopError('CONTRACT', '取消任务必须说明原因')
+    if (String(this.meta(taskId)['long_term_id']) !== id) throw new LoopError('AUTH', '不能取消其他目标的任务')
     const task = this.provider.getTask(taskId)
-    if (task.status === 'canceled') return
+    if (task.status === 'canceled') {
+      this.db.prepare('INSERT OR REPLACE INTO lt_task_cancellations(task_id, reason, created_at) VALUES (?, ?, ?)').run(taskId, reason, this.now())
+      this.provider.comment(task.id, task.version, `路线排除原因：${reason}`, this.owner(id))
+      return
+    }
     const chats = this.taskChats(taskId)
     this.provider.cancel(task.id, task.version, this.owner(id))
     this.db.prepare(`UPDATE lt_attempts SET status = 'canceled', ended_at = ? WHERE task_id = ? AND ended_at IS NULL`).run(this.now(), taskId)
     this.provider.comment(this.provider.getTask(taskId).id, this.provider.getTask(taskId).version, reason, this.owner(id))
+    this.db.prepare('INSERT OR REPLACE INTO lt_task_cancellations(task_id, reason, created_at) VALUES (?, ?, ?)').run(taskId, reason, this.now())
     this.note('task.canceled', { taskId, reason })
     this.onTasksCanceled?.(chats)
   }
@@ -1043,7 +1168,7 @@ export class LongTermStore {
     const meta = this.meta(input.taskId)
     const goal = this.goal(String(meta['long_term_id']))
     if (Number(goal['execution_epoch']) !== Number(meta['execution_epoch'])) throw new LoopError('EPOCH', '停止后的提交无效')
-    if (String(goal['status']) === 'cancelled') throw new LoopError('STOPPED', '目标已停止')
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) throw new LoopError('STOPPED', '目标已结束')
     const contract = (JSON.parse(String(meta['executor_json'])) as RoleSpec).outputContract
     const workspace = String(goal['workspace'])
     const attemptDir = this.attemptDir(workspace, input.attemptId)
@@ -1208,7 +1333,7 @@ export class LongTermStore {
     if (String(submission['task_id']) !== input.taskId) throw new LoopError('AUTH', '不能跨任务验收')
     const meta = this.meta(input.taskId)
     const goal = this.goal(String(meta['long_term_id']))
-    if (String(goal['status']) === 'cancelled' || Number(goal['execution_epoch']) !== Number(submission['execution_epoch'])) {
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status'])) || Number(goal['execution_epoch']) !== Number(submission['execution_epoch'])) {
       throw new LoopError('EPOCH', '旧提交或已停止的目标不能再验收')
     }
     const latest = this.db.prepare('SELECT id FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1').get(input.taskId) as Row
@@ -1303,6 +1428,8 @@ export class LongTermStore {
   }
 
   async milestone(id: string, input: { title: string, objective: string, criteria: string, body: string, taskIds: string[], status?: 'planned' | 'reached' | 'superseded' | 'cancelled', milestoneId?: string }): Promise<{ id: string, duplicate: boolean, notified: boolean }> {
+    const taskIds = new Set(this.tasks(id).map(task => task.id))
+    if (input.taskIds.some(taskId => !taskIds.has(taskId))) throw new LoopError('CONTRACT', '里程碑不能引用其他目标或不存在的任务')
     const status = input.status ?? 'reached'
     if (input.milestoneId && status === 'reached') {
       const prior = this.db.prepare('SELECT id, notified FROM lt_milestones WHERE id = ? AND long_term_id = ?').get(input.milestoneId, id) as Row | undefined
@@ -1460,6 +1587,7 @@ export class LongTermStore {
     const map = this.mapOf(id)
     const tasks = this.tasks(id).map(task => this.taskView(task))
     const frontier = tasks.filter(task => task.phase === 'ready' || (task.phase === 'backlog' && task.blockers.length === 0 && !task.skillBlock))
+    const inProgress = ['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status'])) ? [] : tasks.filter(task => !['accepted', 'cancelled'].includes(String(task.phase)) && (['executing', 'revising', 'reviewing'].includes(String(task.phase)) || (map.selectedTaskIds ?? []).includes(String(task.id))))
     const runs = this.db.prepare('SELECT * FROM lt_runs WHERE long_term_id = ? ORDER BY started_at').all(id) as Row[]
     const milestones = this.db.prepare('SELECT * FROM lt_milestones WHERE long_term_id = ? ORDER BY created_at').all(id) as Row[]
     const mapHistory = this.db.prepare('SELECT revision, patch_json, created_at FROM lt_map_revisions WHERE long_term_id = ? ORDER BY revision').all(id) as Row[]
@@ -1488,16 +1616,22 @@ export class LongTermStore {
       reserved: this.reserved.get(id) ?? 0,
       wait,
       finalReport: goal['final_report'],
+      finishReason: goal['finish_reason'] ?? null,
+      contract: goal['contract_json'] ? JSON.parse(String(goal['contract_json'])) : null,
+      contractHistory: (this.db.prepare('SELECT version, contract_json, authorized_by, reason, created_at FROM lt_goal_contract_versions WHERE long_term_id = ? ORDER BY version').all(id) as Row[]).map(row => ({ version: row['version'], contract: JSON.parse(String(row['contract_json'])), authorizedBy: row['authorized_by'], reason: row['reason'], createdAt: row['created_at'] })),
+      acceptanceProblems: this.completionProblems(id, String(goal['final_report'] ?? '')),
+      criterionEvidence: goal['contract_json'] ? Object.fromEntries((JSON.parse(String(goal['contract_json'])) as GoalContract).criteria.map(criterion => [criterion.id, this.criterionEvidence(id, criterion.id)])) : {},
       map,
       mapHistory: mapHistory.map(row => ({ revision: row['revision'], at: row['created_at'], patch: JSON.parse(String(row['patch_json'])) })),
       decisionHistory: decisionHistory.map(row => ({
         taskId: row['task_id'], title: row['title'], answer: row['answer'], superseded: Number(row['superseded']) === 1, revision: row['revision'], at: row['created_at'],
       })),
       frontier: frontier.map(task => ({ id: task.id, identifier: task.identifier, title: task.title })),
+      inProgress: inProgress.map(task => ({ id: task.id, identifier: task.identifier, title: task.title, phase: task.phase })),
       milestones: milestones.map(row => ({
         id: row['id'], title: row['title'], status: row['status'], criteria: row['criteria'],
         objective: row['reporting_objective'], report: row['report_json'] ? JSON.parse(String(row['report_json'])) : null,
-        notified: Number(row['notified']) === 1, delivery: row['delivery'] ?? null,
+        notified: Number(row['notified']) === 1, delivery: row['delivery'] ?? null, createdAt: row['created_at'], updatedAt: row['updated_at'],
         trace: row['trace_json'] ? JSON.parse(String(row['trace_json'])) : null,
       })),
       runs: runs.map(row => ({
@@ -1581,9 +1715,14 @@ export class LongTermStore {
         modelRoute: row['model_route'], skills: JSON.parse(String(row['skills_json'])), submissionId: row['submission_id'],
         cursorChatId: row['cursor_chat_id'] ?? null, recoveryCount: Number(row['recovery_count'] ?? 0),
       })),
-      submissions: submissions.map(row => ({ id: row['id'], attemptId: row['attempt_id'], body: JSON.parse(String(row['body_json'])), epoch: row['execution_epoch'], contractOk: Number(row['contract_ok'] ?? 1) === 1 })),
+      submissions: submissions.map(row => {
+        const body = JSON.parse(String(row['body_json'])) as Record<string, unknown>
+        const stamps = row['evidence_json'] ? JSON.parse(String(row['evidence_json'])) as Record<string, string> : {}
+        const attemptDir = this.attemptDir(workspace, String(row['attempt_id']))
+        return { id: row['id'], attemptId: row['attempt_id'], body, epoch: row['execution_epoch'], contractOk: Number(row['contract_ok'] ?? 1) === 1, drift: this.evidenceDrift(row, workspace), artifacts: Object.keys(stamps).map(name => ({ name, path: this.locateArtifact(workspace, attemptDir, name, body).path ?? null })) }
+      }),
       reviews: reviews.map(row => ({
-        submissionId: row['submission_id'], verdict: row['verdict'], score: row['score'],
+        id: row['id'], submissionId: row['submission_id'], verdict: row['verdict'], score: row['score'],
         defects: JSON.parse(String(row['defects_json'])), evidence: JSON.parse(String(row['evidence_json'])),
         verification: row['verification_json'] ? JSON.parse(String(row['verification_json'])) : [],
         sessionId: row['reviewer_session_id'],

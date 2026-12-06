@@ -42,10 +42,11 @@ test('场景 A：脚本化模型自主改路线并完成', async () => {
     actorId: 'user:ada',
     title: '把 f(4) 算出来',
     goal: '在本地两个方案里找出能算 f(n)=n*n+1 的实现，并交付 f(4)。',
+    contract: { version: 1, destination: '在本地两个方案里找出能算 f(n)=n*n+1 的实现，并交付 f(4)。', background: '', constraints: '', deliverables: 'f(4)', allowedConclusions: '', criteria: [{ id: 'C1', text: '交付经检验的 f(4)' }] },
     workspace: join(path, '..', 'ws'),
     mandate: mandate(),
   })
-  const view = await engine.run(created.id, scenarioA()) as View
+  const view = await engine.run(created.id, scenarioA(store)) as View
   assert.equal(view.status, 'completed')
   assert.match(String(view.finalReport), /17/)
   assert.ok(view.map.fog.length > 0)
@@ -184,17 +185,17 @@ test('场景 C：权限、幂等、预算、重启和停止', async () => {
     async complete(turn) {
       if (turn.role !== 'owner') return { text: '{}', sessionId: 'x' }
       if (!turn.prompt.includes('timer.fallback')) return { text: JSON.stringify({ actions: [{ type: 'wait', minutes: 1, reason: '等材料' }] }), sessionId: 'owner' }
-      return { text: JSON.stringify({ actions: [{ type: 'finish', status: 'completed', report: '等到了。' }] }), sessionId: 'owner' }
+      return { text: JSON.stringify({ actions: [{ type: 'finish', status: 'exhausted', report: '等到了，但无正式成果。' }] }), sessionId: 'owner' }
     },
   }) as View
   assert.equal(firstRun.status, 'waiting')
   waitClock.t += 61_000
   const secondRun = await waiting.engine.run(goal.id, {
     async complete() {
-      return { text: JSON.stringify({ actions: [{ type: 'finish', status: 'completed', report: '等到了。' }] }), sessionId: 'owner' }
+      return { text: JSON.stringify({ actions: [{ type: 'finish', status: 'exhausted', report: '等到了，但无正式成果。' }] }), sessionId: 'owner' }
     },
   }) as View
-  assert.equal(secondRun.status, 'completed')
+  assert.equal(secondRun.status, 'exhausted')
   waiting.store.close()
 
   const budgetPath = temp()
@@ -219,11 +220,20 @@ test('场景 C：权限、幂等、预算、重启和停止', async () => {
   assert.equal(reviewerArgs.includes('ask'), true)
 })
 
-function scenarioA(): { complete(turn: { role: string, prompt: string }): Promise<{ text: string, sessionId: string, files?: Record<string, string> }> } {
+function scenarioA(store: LongTermStore): { complete(turn: { role: string, prompt: string, attemptId?: string }): Promise<{ text: string, sessionId: string, files?: Record<string, string> }> } {
   return {
     async complete(turn) {
       if (turn.role === 'executor') return executor(turn.prompt)
-      if (turn.role === 'reviewer') return reviewer(turn.prompt)
+      if (turn.role === 'reviewer') {
+        const result = reviewer(turn.prompt)
+        if (turn.prompt.includes('汇总')) {
+          const row = store.db.prepare('SELECT submission_id FROM lt_attempts WHERE id = ?').get(turn.attemptId) as { submission_id: string }
+          const body = JSON.parse(result.text)
+          body.verification = [{ criterionId: 'C1', contractVersion: 1, verdict: 'satisfied', evidenceRefs: [row.submission_id], location: '汇总结果' }]
+          result.text = JSON.stringify(body)
+        }
+        return result
+      }
       return { text: JSON.stringify(ownerA(JSON.parse(turn.prompt.slice(turn.prompt.indexOf('STATE=') + 6)))), sessionId: 'owner' }
     },
   }
@@ -238,7 +248,7 @@ function ownerA(state: { tasks: TaskView[] }) {
   })
   if (!find('方案 A 探针')) {
     return {
-      map: { destination: '交付 f(4)', fog: ['方案 A 如果不可用，替代实现的边界还不清'], outOfScope: ['重写运行时'], notes: '' },
+      map: { fog: [{ id: 'F1', title: '替代实现边界', description: '方案 A 如果不可用，替代实现的边界还不清', sourceNodeIds: [], relatedNodeIds: [], status: 'open', resolvedByKnownIds: [] }], outOfScope: ['重写运行时'], notes: '' },
       actions: [
         make('方案 A 探针', 'decision'),
         make('方案 B 探针', 'decision'),
@@ -290,7 +300,7 @@ function scenarioB(): { complete(turn: { role: string, prompt: string }): Promis
       if (state.tasks.length === 0) {
         return {
           text: JSON.stringify({
-            map: { fog: ['材料是否存在还不知道'], outOfScope: ['编造候选'] },
+            map: { fog: [{ id: 'F1', title: '材料是否存在', description: '材料是否存在还不知道', sourceNodeIds: [], relatedNodeIds: [], status: 'open', resolvedByKnownIds: [] }], outOfScope: ['编造候选'] },
             actions: [{
               type: 'create_task', title: '查找材料', kind: 'decision', objective: '查找材料', rationale: '没有材料就不能交付',
               executor: role('调查员', 'investigate', '查找材料'), reviewer: role('验收', 'independent-review', '核对提交'),

@@ -23,6 +23,8 @@ export type BoardGoalRow = {
   updated_at?: number;
   pinned_at?: number | null;
   archived_at?: number | null;
+  fogCount?: number;
+  inProgressCount?: number;
 };
 
 export type BoardTask = {
@@ -36,9 +38,14 @@ export type BoardTask = {
   rationale?: string;
   routeValid?: boolean | null;
   upstream?: { id: string; identifier?: string; title?: string; status?: string }[];
+  blockers?: { id: string; status?: string }[];
   sources?: { id: string; reason?: string; blocks?: boolean }[];
   evaluation?: { outcome?: string; contribution?: string } | null;
   metrics?: string[] | null;
+  verificationPlan?: string | null;
+  artifacts?: { name: string; path: string; present: boolean }[];
+  submissions?: { id: string; attemptId: string; contractOk: boolean; drift?: string[]; artifacts?: { name: string; path: string | null }[] }[];
+  reviews?: { id: string; submissionId: string; verdict: string; evidence: string[]; verification: unknown[] }[];
 };
 
 export type BoardGoalView = {
@@ -57,12 +64,17 @@ export type BoardGoalView = {
     notes?: string;
     constraints?: string[];
     fog?: unknown[];
+    known?: { id: string; title: string; content: string; status: string; sourceNodeIds: string[]; evidenceRefs: string[] }[];
     outOfScope?: string[];
     decisions?: { taskId: string; title: string; answer: string }[];
   };
   frontier?: { id: string; identifier?: string; title?: string }[];
+  inProgress?: { id: string; identifier?: string; title?: string; phase?: string }[];
   tasks?: BoardTask[];
-  milestones?: unknown[];
+  milestones?: { id: string; title: string; status: string; criteria?: string; objective?: string; report?: { body?: string; taskIds?: string[] }; createdAt?: number; updatedAt?: number }[];
+  contract?: { version: number; destination: string; background: string; constraints: string; deliverables: string; allowedConclusions: string; criteria: { id: string; text: string }[] } | null;
+  acceptanceProblems?: string[];
+  criterionEvidence?: Record<string, { taskId: string; submissionId: string; reviewId: string; verdict: string; evidenceRefs: string[]; location: string } | null>;
   runs?: unknown[];
   budget?: { scope?: string; modelRoute?: string };
   modelRoute?: string;
@@ -70,6 +82,7 @@ export type BoardGoalView = {
   callsLeft?: number;
   wait?: { at: number; reason: string } | null;
   finalReport?: string | null;
+  finishReason?: string | null;
   counts?: { running?: number; reviewing?: number; blocked?: number };
 };
 
@@ -81,10 +94,14 @@ export type BoardResponse = {
 };
 
 let boardSnapshot: BoardResponse | null = null;
+const boardGoals = new Map<string, BoardGoalView>();
 
 export function publishBoardSnapshot(next: BoardResponse) {
   boardSnapshot = next;
+  if (next.goal) boardGoals.set(next.goal.id, next.goal);
 }
+
+export function getBoardGoal(id: string): BoardGoalView | null { return boardGoals.get(id) ?? null; }
 
 export function getBoardSnapshot(): BoardResponse | null {
   return boardSnapshot;
@@ -132,6 +149,8 @@ function fogItems(goalId: string, fog: unknown[]): LongTermKnowledgeItem[] {
     const title =
       typeof entry === "string"
         ? entry
+        : entry && typeof entry === "object" && "title" in entry
+          ? String((entry as { title?: string }).title ?? "")
         : entry && typeof entry === "object" && "text" in entry
           ? String((entry as { text?: string }).text ?? "")
           : String(entry ?? "");
@@ -253,7 +272,7 @@ export function boardToRoadmap(goal: BoardGoalView): RoadmapSnapshot {
       });
     }
   }
-  const stages: RoadmapStage[] = [];
+  const stages: RoadmapStage[] = (goal.milestones ?? []).map((milestone, index) => ({ id: milestone.id, orgId: LOCAL_LONGTERM_ORG_ID, longTermId: goal.id, title: `${milestone.title} (${milestone.status})`, goal: milestone.objective ?? null, constraints: milestone.criteria ?? null, expectedOutput: milestone.report?.body ?? null, timeRangeStart: null, timeRangeEnd: null, completion: milestone.status === "reached" ? "completed" : "open", completionApprovalId: null, completedAt: milestone.status === "reached" && milestone.updatedAt ? nowDate(milestone.updatedAt) : null, sortOrder: index, layout: null, createdAt: nowDate(milestone.createdAt), updatedAt: nowDate(milestone.updatedAt) }));
   const nodes: RoadmapNode[] = tasks.map((task, index) => {
     const state = derived.get(task.id);
     const stamp = nowDate();
@@ -271,16 +290,16 @@ export function boardToRoadmap(goal: BoardGoalView): RoadmapSnapshot {
       priority: null,
       importance: null,
       expectedCompletionAt: null,
-      stageId: null,
+      stageId: (goal.milestones ?? []).find(item => item.report?.taskIds?.includes(task.id))?.id ?? null,
       resolution: taskResolution(task),
       resolutionNote: task.evaluation?.contribution || task.rationale || (task.status === "done" ? "执行已通过，节点结论还没有 Owner 记录" : null),
       resolvedAt: task.status === "done" ? stamp : null,
       discardReason: null,
       discardedAt: task.status === "canceled" || task.status === "cancelled" ? stamp : null,
       layout: null,
-      isFrontier: state?.isFrontier ?? false,
-      isBlocked: state?.isBlocked ?? false,
-      blockedBy: state?.blockedBy ?? [],
+      isFrontier: (goal.frontier ?? []).some((item) => item.id === task.id),
+      isBlocked: (task.blockers?.length ?? 0) > 0 || task.phase === "blocked",
+      blockedBy: (task.blockers ?? []).map((item) => item.id),
       blocks: state?.blocks ?? [],
       hasDiscardedPrerequisite: state?.hasDiscardedPrerequisite ?? false,
       createdByActorType: null,
@@ -298,9 +317,7 @@ export function boardToDetail(goal: BoardGoalView): LongTermDetail {
   const fogRaw = Array.isArray(map.fog) ? map.fog : [];
   const tasks = goal.tasks ?? [];
   const roadmap = boardToRoadmap(goal);
-  const frontierIds = new Set(
-    roadmap.nodes.filter((node) => node.isFrontier).map((node) => node.id),
-  );
+  const frontierIds = new Set((goal.inProgress ?? []).map((node) => node.id));
   const constraintsText =
     Array.isArray(map.constraints) && map.constraints.length > 0 ? map.constraints.join("\n") : null;
 
@@ -339,14 +356,14 @@ export function boardToListItems(board: BoardResponse, activeGoal?: BoardGoalVie
   return board.goals.map((row, index) => {
     const stamp = nowDate(row.updated_at);
     const isActive = detail?.id === row.id;
-    const fogCount = isActive && detail?.map?.fog ? detail.map.fog.length : 0;
-    const frontierCount = isActive && detail ? boardToRoadmap(detail).nodes.filter((n) => n.isFrontier).length : 0;
+    const fogCount = row.fogCount ?? 0;
+    const frontierCount = row.inProgressCount ?? 0;
     return {
       id: row.id,
       number: index + 1,
       shortRef: shortRefForGoal(row),
       title: row.title,
-      description: isActive ? detail?.map?.notes ?? null : null,
+      description: `运行状态：${row.status}`,
       lifecycle: goalLifecycle(row.status),
       archivedAt: row.archived_at ? nowDate(row.archived_at) : null,
       pinnedAt: row.pinned_at ? nowDate(row.pinned_at) : null,
