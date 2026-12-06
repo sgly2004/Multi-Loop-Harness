@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { existsSync, statSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -42,8 +42,12 @@ type SurfaceHost = {
   }
   workspaceRegistry?: {
     list: () => { id: string, title: string, path: string, createdAt: string, updatedAt: string, getSessionHeaders: () => { id: string, createdAt: number, cwd?: string, origin?: string }[] }[]
+    create?: (path: string, title?: string) => Promise<{ id: string, title: string, path: string, attachSession: (sessionId: string) => Promise<void> }>
   }
-  sessions?: { get: (id: string) => { id: string, snapshotEvents?: () => { type?: string, data?: unknown }[] } | undefined }
+  sessions?: {
+    get: (id: string) => { id: string, snapshotEvents?: () => { type?: string, data?: unknown }[] } | undefined
+    list?: () => { id: string, header?: { cwd?: string } }[]
+  }
   sessionTitle?: { get: (session: { id: string }) => { title?: string } | undefined }
   sessionPersistence?: {
     stat: (id: string) => Promise<{ eventCount?: number, header?: { cwd?: string, createdAt?: number } } | undefined>
@@ -71,6 +75,49 @@ function textOf(value: Localized | undefined): string {
   if (!value) return ''
   if (typeof value === 'string') return value
   return value['zh-cn'] || value.zh || value.en || ''
+}
+
+function chooseFolder(): Promise<string | null> {
+  if (process.platform !== 'darwin') return Promise.reject(new Error('当前系统还不能弹出文件夹选择框'))
+  return new Promise((resolve, reject) => {
+    const child = spawn('osascript', ['-e', 'POSIX path of (choose folder with prompt "选择工作区文件夹")'])
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    child.stdout.on('data', (chunk: Buffer) => out.push(chunk))
+    child.stderr.on('data', (chunk: Buffer) => err.push(chunk))
+    child.on('error', reject)
+    child.on('close', code => {
+      const errorText = Buffer.concat(err).toString()
+      if (code === 0) {
+        resolve(Buffer.concat(out).toString().trim().replace(/\/$/, '') || null)
+        return
+      }
+      if (errorText.includes('-128') || /cancel/i.test(errorText)) {
+        resolve(null)
+        return
+      }
+      reject(new Error(errorText.trim() || '无法选择文件夹'))
+    })
+  })
+}
+
+async function adoptMatchingSessions(ctx: SurfaceHost, workspace: { path: string, attachSession: (sessionId: string) => Promise<void> }): Promise<void> {
+  let sessions: { id: string, header?: { cwd?: string } }[] = []
+  try {
+    sessions = ctx.sessions?.list?.() ?? []
+  } catch {
+    return
+  }
+  let canonical = workspace.path
+  try { canonical = realpathSync(workspace.path) } catch { /* the registry path is already canonical */ }
+  for (const session of sessions) {
+    const cwd = session.header?.cwd
+    if (!cwd) continue
+    let resolved = ''
+    try { resolved = realpathSync(cwd) } catch { continue }
+    if (resolved !== canonical) continue
+    try { await workspace.attachSession(String(session.id)) } catch { /* already accounted, or the header cannot be attached */ }
+  }
 }
 
 function accountClient(): AccountClient {
@@ -130,6 +177,25 @@ export function registerSurface(ctx: SurfaceHost): void {
   })
 
   ctx.connection.fetch.register({
+    path: '/api/dsh/timeline',
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: async () => {
+      const plugins = await readPlugins(ctx)
+      const items = Array.isArray(plugins.items) ? plugins.items as { name?: string, version?: string, enabled?: boolean }[] : []
+      const timeline = items.find(item => String(item.name).includes('timeline'))
+      return json({
+        packageVersion: '0.2.3-alpha.3',
+        installedName: timeline?.name ?? null,
+        installedVersion: timeline?.version ?? null,
+        enabled: Boolean(timeline?.enabled),
+        guidanceScope: 'nearest-installation',
+        limitation: '固定版本的 Timeline 若从根插件启用，规划提示会进入该作用域下没有更近安装的 Agent，包括 Long Term Owner。它的暂停和继续只是给 Agent 的检查点请求，不是 Harness 停止。本接口不启用插件。Context 的本机时间线不是这个插件。',
+      })
+    },
+  })
+
+  ctx.connection.fetch.register({
     path: '/api/dsh/models',
     methods: ['GET'],
     requestBody: 'buffered',
@@ -185,6 +251,34 @@ export function registerSurface(ctx: SurfaceHost): void {
     },
   })
 
+  ctx.connection.fetch.register({
+    path: '/api/dsh/workspaces',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async request => {
+      if (!ctx.workspaceRegistry?.create) return json({ error: '宿主没有工作区' }, 503)
+      const body = await request.json() as { path?: string, pick?: boolean }
+      let target = String(body.path || '')
+      if (body.pick) {
+        try {
+          const picked = await chooseFolder()
+          if (!picked) return json({ cancelled: true })
+          target = picked
+        } catch (error) {
+          return json({ error: error instanceof Error ? error.message : String(error) }, 400)
+        }
+      }
+      if (!target) return json({ error: '需要文件夹路径' }, 400)
+      try {
+        const workspace = await ctx.workspaceRegistry.create(target)
+        await adoptMatchingSessions(ctx, workspace)
+        return json({ id: String(workspace.id), title: workspace.title, path: workspace.path })
+      } catch (error) {
+        return json({ error: error instanceof Error ? error.message : String(error) }, 400)
+      }
+    },
+  })
+
   const clientDir = join(dirname(fileURLToPath(import.meta.url)), '../../../presentation/dist-client')
   for (const file of ['mount.js', 'presentation.css']) {
     ctx.connection.fetch.register({
@@ -195,7 +289,7 @@ export function registerSurface(ctx: SurfaceHost): void {
         try {
           const body = readFileSync(join(clientDir, file))
           const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8'
-          return new Response(body, { headers: { 'content-type': type, 'cache-control': 'no-cache' } })
+          return new Response(body, { headers: { 'content-type': type, 'cache-control': 'no-store' } })
         } catch (error) {
           return new Response(error instanceof Error ? error.message : String(error), { status: 404 })
         }
