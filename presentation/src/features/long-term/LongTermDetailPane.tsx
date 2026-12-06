@@ -1,12 +1,15 @@
 import { longTermApi } from "@/api/long-term";
-import { LOCAL_LONGTERM_ORG_ID } from "@/adapters/longterm-board";
+import { fetchBoard, LOCAL_LONGTERM_ORG_ID, resolveBoardGoal } from "@/adapters/longterm-board";
+import { nativeHost } from "@/host/native";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { LongTermOverviewTab } from "@/features/long-term/LongTermOverviewTab";
 import { LongTermRoadmapTab } from "@/features/long-term/LongTermRoadmapTab";
 import { queryKeys } from "@/lib/queryKeys";
 import { useSearchParams } from "@/lib/router";
 import { cn } from "@/lib/utils";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useI18n } from "@/context/I18nContext";
 
 type LongTermTab = "overview" | "roadmap";
@@ -23,6 +26,15 @@ export function LongTermDetailPane({ longTermId }: { longTermId: string }) {
   const focusNodeRef = searchParams.get("node");
   const orgId = LOCAL_LONGTERM_ORG_ID;
 
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const [runtimeMessage, setRuntimeMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const boardQuery = useQuery({
+    queryKey: ["longterm-board", longTermId],
+    queryFn: () => fetchBoard(longTermId),
+    enabled: Boolean(longTermId),
+  });
   const detailQuery = useQuery({
     queryKey: queryKeys.longTerm.detail(longTermId, orgId),
     queryFn: () => longTermApi.get(longTermId, orgId),
@@ -54,6 +66,49 @@ export function LongTermDetailPane({ longTermId }: { longTermId: string }) {
   }
 
   const detail = detailQuery.data;
+  const goal = boardQuery.data ? resolveBoardGoal(boardQuery.data, longTermId) : null;
+  const sessionId = goal?.dshSessionId || "";
+  const paused = goal?.status === "paused";
+  const terminal = ["completed", "exhausted", "failed", "cancelled"].includes(goal?.status || "");
+
+  async function control(path: "/api/longterm/pause" | "/api/longterm/resume") {
+    setBusy(true);
+    setRuntimeMessage("");
+    try {
+      const response = await fetch(path, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: goal?.id || longTermId, actorId: "user:local" }),
+      });
+      const body = await response.json() as { error?: string };
+      if (!response.ok) throw new Error(body.error || "操作失败");
+      setRuntimeMessage(path.endsWith("pause") ? "已暂停 Owner、新派发和这次影响的在途工作。原先主动暂停的任务保持暂停。" : "已恢复这次暂停影响的工作。");
+      await queryClient.invalidateQueries({ queryKey: ["longterm-board", longTermId] });
+    } catch (reason) {
+      setRuntimeMessage(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function openOwner() {
+    if (!sessionId) {
+      setRuntimeMessage(goal?.ownerSessionId ? "Owner 还没有宿主会话。不会新建空白会话。" : "没有 Owner 会话记录。");
+      return;
+    }
+    const host = nativeHost();
+    const workspaces = host?.sessionBrowser().items ?? [];
+    const match = workspaces.find(workspace => workspace.sessions.some(session => session.id === sessionId))
+      ?? workspaces.find(workspace => goal?.workspace && workspace.path === goal.workspace);
+    if (!match) {
+      setRuntimeMessage(`会话 ${sessionId} 不在当前工作区列表里。`);
+      return;
+    }
+    const back = `${window.location.pathname}${window.location.search}`;
+    sessionStorage.setItem("mlh-longterm-return", back);
+    navigate(`/cowork/${match.id}/${sessionId}`);
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col" data-testid="long-term-workspace-detail">
@@ -83,6 +138,12 @@ export function LongTermDetailPane({ longTermId }: { longTermId: string }) {
         <p className="mt-0.5 text-sm text-muted-foreground">
           {detail.description?.trim() || detail.goal?.trim() || (zh ? "暂无描述" : "No description yet")}
         </p>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" disabled={busy || terminal || paused} onClick={() => { void control("/api/longterm/pause"); }}>暂停</button>
+          <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" disabled={busy || !paused} onClick={() => { void control("/api/longterm/resume"); }}>继续</button>
+          <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" onClick={openOwner}>Owner 会话</button>
+          <span className="text-xs text-muted-foreground">{paused ? "已暂停" : goal?.status || ""}{sessionId ? ` · ${sessionId}` : ""}{runtimeMessage ? ` · ${runtimeMessage}` : ""}</span>
+        </div>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {tab === "roadmap" ? (

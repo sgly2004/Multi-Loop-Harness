@@ -21,6 +21,8 @@ export type BoardGoalRow = {
   title: string;
   status: string;
   updated_at?: number;
+  pinned_at?: number | null;
+  archived_at?: number | null;
 };
 
 export type BoardTask = {
@@ -44,6 +46,10 @@ export type BoardGoalView = {
   title?: string;
   goal?: string;
   status?: string;
+  workspace?: string;
+  pinnedAt?: number | null;
+  archivedAt?: number | null;
+  pause?: { tasks?: string[], held?: string[] } | null;
   ownerSessionId?: string;
   dshSessionId?: string | null;
   map?: {
@@ -342,8 +348,8 @@ export function boardToListItems(board: BoardResponse, activeGoal?: BoardGoalVie
       title: row.title,
       description: isActive ? detail?.map?.notes ?? null : null,
       lifecycle: goalLifecycle(row.status),
-      archivedAt: null,
-      pinnedAt: null,
+      archivedAt: row.archived_at ? nowDate(row.archived_at) : null,
+      pinnedAt: row.pinned_at ? nowDate(row.pinned_at) : null,
       frontierCount,
       openFogCount: fogCount,
       updatedAt: stamp,

@@ -4,12 +4,14 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { Button } from "@/components/ui/button";
 import { nativeHost, type BrowserSession, type BrowserWorkspace, type LayoutSnapshot } from "@/host/native";
+import { relativeTime } from "@/lib/utils";
 import { AppShell, ColumnTitle } from "@/shell/AppShell";
 import { ContextItem, SlidingContextNav } from "@/shell/ContextNav";
-import { Archive, ArchiveRestore, ChevronDown, ChevronRight, ExternalLink, Folder, FolderOpen, MessageSquare, MoreHorizontal, Pencil, Pin, PinOff, Plus } from "lucide-react";
+import { Archive, ArchiveRestore, ChevronDown, ChevronRight, ExternalLink, Folder, FolderOpen, MessageSquare, MoreHorizontal, Pause, Pencil, Pin, PinOff, Play, Plus } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 
 const FOLDER_KEY = "mlh-cowork-folders";
 const WIDTH_KEY = "mlh-rightbar-width";
@@ -29,8 +31,24 @@ function readFolders(): Record<string, boolean> {
 function sessionLabel(session: BrowserSession): string {
   if (session.title) return session.title;
   if (session.blank) return "新会话";
-  const when = session.updatedAt ? new Date(session.updatedAt).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
-  return when ? `未命名 · ${when}` : "未命名";
+  return "未命名";
+}
+
+function sessionWhen(session: BrowserSession): string {
+  if (!session.updatedAt || session.blank) return "";
+  return relativeTime(new Date(session.updatedAt));
+}
+
+function sessionWhenTitle(session: BrowserSession): string {
+  if (!session.updatedAt || session.blank) return sessionLabel(session);
+  const absolute = new Date(session.updatedAt).toLocaleString("zh-CN", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `${sessionLabel(session)} · ${absolute}`;
+}
+
+function byRecency(left: BrowserSession, right: BrowserSession): number {
+  const pin = Number(right.pinned && !right.archived) - Number(left.pinned && !left.archived);
+  if (pin) return pin;
+  return right.updatedAt - left.updatedAt;
 }
 
 function visibleSession(session: BrowserSession, activeId: string, showArchived: boolean, newestBlankId: string): boolean {
@@ -49,6 +67,9 @@ export function CoworkPage() {
   const [error, setError] = useState("");
   const [folders, setFolders] = useState(readFolders);
   const [showArchived, setShowArchived] = useState(false);
+  const [addingWorkspace, setAddingWorkspace] = useState(false);
+  const [query, setQuery] = useState("");
+  const [reloadTick, setReloadTick] = useState(0);
   const [secretaryId, setSecretaryId] = useState("");
   const [actionError, setActionError] = useState("");
 
@@ -79,7 +100,7 @@ export function CoworkPage() {
     return () => {
       stop = true;
     };
-  }, []);
+  }, [reloadTick]);
 
   useEffect(() => {
     let stop = false;
@@ -101,6 +122,28 @@ export function CoworkPage() {
     ? workspaces.flatMap(workspace => workspace.sessions.map(session => ({ workspace, session }))).find(item => item.session.id === secretaryId) ?? null
     : null;
 
+  async function addWorkspace() {
+    setAddingWorkspace(true);
+    setActionError("");
+    try {
+      const response = await fetch("/api/dsh/workspaces", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pick: true }),
+      });
+      const body = await response.json() as { id?: string, error?: string, cancelled?: boolean };
+      if (body.cancelled) return;
+      if (!response.ok || !body.id) throw new Error(body.error || "添加工作区失败");
+      setReloadTick(value => value + 1);
+      navigate(`/cowork/${body.id}`);
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setAddingWorkspace(false);
+    }
+  }
+
   function toggleFolder(id: string, open: boolean) {
     setFolders(current => {
       const next = { ...current, [id]: open };
@@ -114,54 +157,93 @@ export function CoworkPage() {
       flush={Boolean(sessionId)}
       sidebar={
         <>
-          <ColumnTitle title="协作" description="按工作区文件夹组织的会话" />
-          <div className="flex items-center justify-between px-3 pb-1">
-            <button type="button" className="text-xs text-muted-foreground" onClick={() => setShowArchived(value => !value)}>
-              {showArchived ? "隐藏已归档" : "显示已归档"}
-            </button>
+          <ColumnTitle title="协作" description={showArchived ? "已归档的会话" : "按工作区文件夹组织的会话"} />
+          <div className="flex items-center gap-2 px-3 pb-2">
+            <input
+              className="h-8 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-border/60 bg-background px-2.5 text-xs"
+              placeholder="搜索会话或工作区"
+              aria-label="搜索会话或工作区"
+              value={query}
+              onChange={event => setQuery(event.target.value)}
+            />
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              className="h-8 w-8 shrink-0"
+              disabled={addingWorkspace}
+              title={addingWorkspace ? "正在选择文件夹" : "选择文件夹，添加工作区"}
+              aria-label="添加工作区"
+              onClick={() => { void addWorkspace(); }}
+            >
+              <Plus className="h-4 w-4" />
+            </Button>
+            <Button
+              type="button"
+              size="icon-sm"
+              variant={showArchived ? "secondary" : "outline"}
+              className="h-8 w-8 shrink-0"
+              title={showArchived ? "返回进行中" : "已归档"}
+              aria-label={showArchived ? "返回进行中" : "已归档"}
+              aria-pressed={showArchived}
+              onClick={() => setShowArchived(value => !value)}
+            >
+              <Archive className="h-4 w-4" />
+            </Button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto py-1">
-            {secretary ? (
-              <div className="pb-2">
-                <p className="px-3 pb-1 text-xs text-muted-foreground">秘书</p>
-                <ContextItem
-                  to={`/cowork/${secretary.workspace.id}/${secretary.session.id}`}
-                  icon={Pin}
-                  label={sessionLabel(secretary.session)}
-                  active={sessionId === secretary.session.id}
-                />
-              </div>
-            ) : secretaryId ? (
-              <p className="px-3 pb-2 text-xs text-muted-foreground">秘书会话 {secretaryId} 不在当前工作区列表里。</p>
-            ) : null}
-            {workspaces.map(workspace => {
-              const open = folders[workspace.id] ?? true;
-              const newestBlankId = workspace.sessions.filter(session => session.blank).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? "";
-              const rows = workspace.sessions.filter(session => visibleSession(session, sessionId, showArchived, newestBlankId));
-              const activeIndex = rows.findIndex(session => session.id === sessionId);
-              return (
-                <section key={workspace.id} className="pb-2">
-                  <WorkspaceFolder
-                    workspace={workspace}
-                    open={open}
-                    active={workspaceId === workspace.id && !sessionId}
-                    onToggle={() => toggleFolder(workspace.id, !open)}
-                    onOpen={() => navigate(`/cowork/${workspace.id}`)}
-                    onError={setActionError}
-                  />
-                  {open ? (
-                    <div className="pl-3">
-                      <SlidingContextNav activeIndex={activeIndex} ariaLabel={workspace.title || "工作区会话"}>
-                        {rows.map(session => (
-                          <SessionRow key={session.id} workspaceId={workspace.id} session={session} active={session.id === sessionId} onError={setActionError} />
-                        ))}
-                      </SlidingContextNav>
-                      {rows.length === 0 ? <p className="px-3 py-1 text-xs text-muted-foreground">这个文件夹里没有可显示的会话</p> : null}
-                    </div>
-                  ) : null}
-                </section>
-              );
-            })}
+            {showArchived ? (
+              <ArchivedSessions workspaces={workspaces} sessionId={sessionId} query={query} onError={setActionError} />
+            ) : (
+              <>
+                {secretary && !secretary.session.archived ? (
+                  <div className="pb-2">
+                    <p className="px-3 pb-1 text-xs text-muted-foreground">秘书</p>
+                    <ContextItem
+                      to={`/cowork/${secretary.workspace.id}/${secretary.session.id}`}
+                      icon={Pin}
+                      label={sessionLabel(secretary.session)}
+                      meta={sessionWhen(secretary.session)}
+                      title={sessionWhenTitle(secretary.session)}
+                      active={sessionId === secretary.session.id}
+                    />
+                  </div>
+                ) : !secretary && secretaryId ? (
+                  <p className="px-3 pb-2 text-xs text-muted-foreground">秘书会话 {secretaryId} 不在当前工作区列表里。</p>
+                ) : null}
+                {workspaces.map(workspace => {
+                  const open = folders[workspace.id] ?? true;
+                  const newestBlankId = workspace.sessions.filter(session => session.blank).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? "";
+                  const visible = workspace.sessions.filter(session => visibleSession(session, sessionId, false, newestBlankId)).sort(byRecency);
+                  const matched = filterSessions(workspace, visible, query);
+                  if (!matched) return null;
+                  const rows = matched;
+                  const activeIndex = rows.findIndex(session => session.id === sessionId);
+                  return (
+                    <section key={workspace.id} className="pb-2">
+                      <WorkspaceFolder
+                        workspace={workspace}
+                        open={open}
+                        active={workspaceId === workspace.id && !sessionId}
+                        onToggle={() => toggleFolder(workspace.id, !open)}
+                        onOpen={() => navigate(`/cowork/${workspace.id}`)}
+                        onError={setActionError}
+                      />
+                      {open ? (
+                        <div className="pl-3">
+                          <SlidingContextNav activeIndex={activeIndex} ariaLabel={workspace.title || "工作区会话"}>
+                            {rows.map(session => (
+                              <SessionRow key={session.id} workspaceId={workspace.id} session={session} active={session.id === sessionId} onError={setActionError} />
+                            ))}
+                          </SlidingContextNav>
+                          {rows.length === 0 ? <p className="px-3 py-1 text-xs text-muted-foreground">这个文件夹里没有可显示的会话</p> : null}
+                        </div>
+                      ) : null}
+                    </section>
+                  );
+                })}
+              </>
+            )}
           </div>
           {actionError ? <p className="px-3 py-2 text-xs text-destructive">{actionError}</p> : null}
         </>
@@ -184,8 +266,6 @@ function WorkspaceFolder({ workspace, open, active, onToggle, onOpen, onError }:
   onOpen: () => void;
   onError: (message: string) => void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const navigate = useNavigate();
   const Icon = open ? FolderOpen : Folder;
   return (
     <div className={`mx-1.5 flex items-center gap-1 rounded-md px-1 py-1 text-sm ${active ? "bg-accent text-foreground" : "text-foreground/80"}`}>
@@ -195,34 +275,6 @@ function WorkspaceFolder({ workspace, open, active, onToggle, onOpen, onError }:
       <button type="button" className="flex min-w-0 flex-1 items-center gap-2 text-left" onClick={onOpen}>
         <Icon className="h-4 w-4 shrink-0" />
         <span className="truncate">{workspace.title || "未命名工作区"}</span>
-      </button>
-      <button
-        type="button"
-        className="rounded p-1 hover:bg-accent"
-        aria-label="在这个工作区新建会话"
-        disabled={busy || workspace.id === "loose"}
-        onClick={() => {
-          const host = nativeHost();
-          if (!host) {
-            onError("当前页面没有接上宿主会话服务。");
-            return;
-          }
-          setBusy(true);
-          host.createSession(workspace.id).then(id => {
-            setBusy(false);
-            if (!id) {
-              onError("宿主没有返回新会话。");
-              return;
-            }
-            onError("");
-            navigate(`/cowork/${workspace.id}/${id}`);
-          }).catch(reason => {
-            setBusy(false);
-            onError(reason instanceof Error ? reason.message : String(reason));
-          });
-        }}
-      >
-        <Plus className="h-3.5 w-3.5" />
       </button>
       <button
         type="button"
@@ -260,6 +312,8 @@ function SessionRow({ workspaceId, session, active, onError }: {
           to={`/cowork/${workspaceId}/${session.id}`}
           icon={session.pinned ? Pin : MessageSquare}
           label={`${session.running ? "● " : ""}${sessionLabel(session)}`}
+          meta={sessionWhen(session)}
+          title={sessionWhenTitle(session)}
           active={active}
           slidingActiveIndicator
         />
@@ -290,7 +344,7 @@ function SessionMenu({ session, onRename, onError }: { session: BrowserSession; 
   if (!host?.pinSession) return null;
   const fail = (reason: unknown) => onError(reason instanceof Error ? reason.message : String(reason));
   return (
-    <div className="absolute right-1.5 top-1/2 z-10 -translate-y-1/2">
+    <div className="absolute right-1.5 top-1/2 z-10 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus-within:opacity-100">
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
@@ -330,13 +384,80 @@ function SessionMenu({ session, onRename, onError }: { session: BrowserSession; 
   );
 }
 
+function filterSessions(workspace: BrowserWorkspace, sessions: BrowserSession[], query: string): BrowserSession[] | null {
+  const text = query.trim().toLowerCase();
+  if (!text) return sessions;
+  if ((workspace.title || "").toLowerCase().includes(text)) return sessions;
+  const matched = sessions.filter(session => sessionLabel(session).toLowerCase().includes(text));
+  return matched.length > 0 ? matched : null;
+}
+
+function ArchivedSessions({ workspaces, sessionId, query, onError }: {
+  workspaces: BrowserWorkspace[];
+  sessionId: string;
+  query: string;
+  onError: (message: string) => void;
+}) {
+  const groups = workspaces.flatMap(workspace => {
+    const newestBlankId = workspace.sessions.filter(session => session.blank).sort((a, b) => b.updatedAt - a.updatedAt)[0]?.id ?? "";
+    const visible = workspace.sessions.filter(session => session.archived && visibleSession(session, sessionId, true, newestBlankId));
+    const matched = filterSessions(workspace, visible, query);
+    return matched ? [{ workspace, sessions: matched }] : [];
+  });
+  return (
+    <>
+      {groups.map(group => (
+        <section key={group.workspace.id} className="pb-2">
+          <p className="px-3 pb-1 text-xs text-muted-foreground">{group.workspace.title || "未命名工作区"}</p>
+          <SlidingContextNav activeIndex={group.sessions.findIndex(session => session.id === sessionId)} ariaLabel={`${group.workspace.title || "工作区"}的已归档会话`}>
+            {group.sessions.map(session => (
+              <SessionRow key={session.id} workspaceId={group.workspace.id} session={session} active={session.id === sessionId} onError={onError} />
+            ))}
+          </SlidingContextNav>
+        </section>
+      ))}
+      {groups.length === 0 ? <p className="px-3 py-2 text-xs text-muted-foreground">没有已归档会话。</p> : null}
+    </>
+  );
+}
+
 function WorkspaceHome({ workspace }: { workspace: BrowserWorkspace | null }) {
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   if (!workspace) return <p className="text-sm text-muted-foreground">正在读取这个工作区。</p>;
   return (
     <div className="space-y-3">
       <h1 className="text-xl font-semibold">{workspace.title || "未命名工作区"}</h1>
       <p className="text-sm text-muted-foreground">{workspace.path || "没有文件夹路径"}</p>
       <p className="text-sm">{workspace.sessions.filter(session => !session.archived).length} 个会话</p>
+      <Button
+        type="button"
+        disabled={busy || workspace.id === "loose"}
+        onClick={() => {
+          const host = nativeHost();
+          if (!host) {
+            setError("当前页面没有接上宿主会话服务。");
+            return;
+          }
+          setBusy(true);
+          host.createSession(workspace.id).then(id => {
+            setBusy(false);
+            if (!id) {
+              setError("宿主没有返回新会话。");
+              return;
+            }
+            setError("");
+            navigate(`/cowork/${workspace.id}/${id}`);
+          }).catch(reason => {
+            setBusy(false);
+            setError(reason instanceof Error ? reason.message : String(reason));
+          });
+        }}
+      >
+        {busy ? "正在新建…" : "新建会话"}
+      </Button>
+      {error ? <p className="text-sm text-destructive">{error}</p> : null}
     </div>
   );
 }
@@ -344,6 +465,9 @@ function WorkspaceHome({ workspace }: { workspace: BrowserWorkspace | null }) {
 function NativeSession({ sessionId }: { sessionId: string }) {
   const host = nativeHost();
   const [openError, setOpenError] = useState("");
+  const [controlMessage, setControlMessage] = useState("");
+  const [controlling, setControlling] = useState(false);
+  const back = sessionStorage.getItem("mlh-longterm-return") || "";
   const [layout, setLayout] = useState<LayoutSnapshot | null>(null);
   const [width, setWidth] = useState(() => {
     const saved = Number(localStorage.getItem(WIDTH_KEY) || 0);
@@ -408,6 +532,26 @@ function NativeSession({ sessionId }: { sessionId: string }) {
   return (
     <div ref={rowRef} className="flex h-full min-h-0 w-full flex-1">
       <div data-mlh-native-conversation className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
+          <Button type="button" size="sm" variant="outline" disabled={controlling || !host.stopSession} title={host.stopSession ? "停止当前回合，保留这个会话" : "宿主没有暴露停止"} onClick={() => {
+            if (!host.stopSession) { setControlMessage("宿主没有暴露会话停止。"); return; }
+            setControlling(true);
+            host.stopSession(sessionId).then(result => setControlMessage(result.detail || "已停止当前回合，会话还在。")).catch(reason => setControlMessage(reason instanceof Error ? reason.message : String(reason))).finally(() => setControlling(false));
+          }}>
+            <Pause className="h-3.5 w-3.5" />
+            暂停
+          </Button>
+          <Button type="button" size="sm" variant="outline" disabled={controlling || !host.continueSession} title="在原会话里继续" onClick={() => {
+            if (!host.continueSession) { setControlMessage("宿主没有暴露续行。"); return; }
+            setControlling(true);
+            host.continueSession(sessionId).then(result => setControlMessage(result.detail || "已在原会话继续。")).catch(reason => setControlMessage(reason instanceof Error ? reason.message : String(reason))).finally(() => setControlling(false));
+          }}>
+            <Play className="h-3.5 w-3.5" />
+            继续
+          </Button>
+          {back.startsWith("/long-term/") ? <Link className="text-xs text-primary" to={back} onClick={() => sessionStorage.removeItem("mlh-longterm-return")}>返回 Long Term</Link> : null}
+          {controlMessage ? <span className="min-w-0 truncate text-xs text-muted-foreground">{controlMessage}</span> : null}
+        </div>
         {host.renderMain("main", {}, { entryKey: "conversation" })}
       </div>
       <div

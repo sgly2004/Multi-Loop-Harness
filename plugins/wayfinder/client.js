@@ -168,6 +168,26 @@ window.__ModuleLoader__.load({
         releaseRetain(retain)
       }
     }
+    function safeSlot(renderSlot, key, props, options) {
+      try {
+        return renderSlot(key, props || {}, options)
+      } catch (error) {
+        return h('p', { style: { padding: 24 } }, '这一块视图没有接上：' + (error && error.message || error))
+      }
+    }
+    class ShellBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { error: '' }
+      }
+      static getDerivedStateFromError(error) {
+        return { error: error && error.message || String(error) }
+      }
+      render() {
+        if (this.state.error) return h('p', { style: { padding: 24 } }, '页面渲染失败：' + this.state.error)
+        return this.props.children
+      }
+    }
     function PresentationMount() {
       const [mod, setMod] = React.useState(null)
       const [failure, setFailure] = React.useState('')
@@ -207,7 +227,7 @@ window.__ModuleLoader__.load({
           'shell.overlay': { kind: 'list', scope: 'root' },
           'shell.leading': { kind: 'single', scope: 'root' },
         },
-      }, function ProductShell({ renderSlot }) {
+      }, function ProductShell({ renderSlot, renderFactorySlot }) {
         window.__MLH_REQUIRE__ = require
         window.__MLH_HOST__ = {
           openSession(id) { ctx.uiWorkspace.openSession(id) },
@@ -231,6 +251,26 @@ window.__ModuleLoader__.load({
           archiveSession(id) { return ctx.uiWorkspace.archiveSession(id) },
           unarchiveSession(id) { return ctx.uiWorkspace.unarchiveSession(id) },
           renameSession(id, title) { return renameSession(ctx, id, title) },
+          stopSession(id) {
+            const scoped = ctx.sessions && ctx.sessions.scope ? ctx.sessions.scope(id) : null
+            const conversation = scoped && scoped.get ? scoped.get('conversation') : null
+            if (!conversation || !conversation.cancel) return Promise.reject(new Error('这个会话没有可停止的对话'))
+            return conversation.cancel().then(() => ({ stopped: true, detail: '已停止当前回合，会话还在。' }))
+          },
+          continueSession(id) {
+            const scoped = ctx.sessions && ctx.sessions.scope ? ctx.sessions.scope(id) : null
+            const conversation = scoped && scoped.get ? scoped.get('conversation') : null
+            if (!conversation || !conversation.send) return Promise.reject(new Error('这个会话不能继续'))
+            return conversation.send('继续刚才停下的工作。沿用这个会话已有的上下文，不要新开会话。').then(() => ({ continued: true, detail: '已在原会话发送继续。' }))
+          },
+          renderSettings(id) {
+            if (!renderFactorySlot) return h('p', { className: 'p-6 text-sm' }, '当前宿主没有设置工厂。')
+            try {
+              return renderFactorySlot('settings.section.view', { id, close() {} })
+            } catch (error) {
+              return h('p', { className: 'p-6 text-sm' }, '原生设置没有接上：' + (error && error.message || error))
+            }
+          },
           revealPath(path) {
             return fetch('/api/dsh/reveal', {
               method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
@@ -251,25 +291,66 @@ window.__ModuleLoader__.load({
           setRightbarWidth(px) {
             if (ctx.layout && ctx.layout.setRightbarWidth) ctx.layout.setRightbarWidth(px)
           },
-          renderMain(name, props, options) { return renderSlot(name, props, options) },
-          renderRightbar(props) { return renderSlot('rightbar', props) },
-          renderOverlay() { return renderSlot('shell.overlay', {}) },
-          renderBottom() { return renderSlot('shell.bottom', {}) },
-          renderLeading() { return renderSlot('shell.leading', {}) },
+          renderMain(name, props, options) { return safeSlot(renderSlot, name, props, options) },
+          renderPanel(id) { return safeSlot(renderSlot, 'main', {}, { entryKey: id }) },
+          mountSlot(container, key, props, options) {
+            const ReactDOM = require('react-dom/client')
+            const entries = ctx.slots.entriesOfSlot(key)
+            const only = options && options.only
+            const entry = only
+              ? entries.find(item => String((item.options && (item.options.id || item.options.key)) || '') === only)
+              : entries[0]
+            const root = ReactDOM.createRoot(container)
+            root.render(entry && entry.component ? h(entry.component, props || {}) : null)
+            return () => root.unmount()
+          },
+          renderRightbar(props) { return safeSlot(renderSlot, 'rightbar', props) },
+          renderOverlay() { return safeSlot(renderSlot, 'shell.overlay', {}) },
+          renderBottom() { return safeSlot(renderSlot, 'shell.bottom', {}) },
+          renderLeading() { return safeSlot(renderSlot, 'shell.leading', {}) },
         }
         return h('div', {
           'data-mlh-product-shell': 'true',
           style: { position: 'fixed', inset: 0, zIndex: 2, display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', minWidth: 0, minHeight: 0, background: 'Canvas' },
         }, [
-          h(PresentationMount),
-          h('div', { 'data-shell-overlay': 'true', style: { position: 'absolute', inset: 0, zIndex: 40, pointerEvents: 'none' } }, renderSlot('shell.overlay', {})),
-          h('div', { 'data-shell-bottom': 'true', style: { position: 'relative', zIndex: 25, flex: '0 0 auto' } }, renderSlot('shell.bottom', {})),
+          h(ShellBoundary, null, h(PresentationMount)),
+          h('div', { 'data-shell-overlay': 'true', style: { position: 'absolute', inset: 0, zIndex: 40, pointerEvents: 'none' } }, safeSlot(renderSlot, 'shell.overlay', {})),
+          h('div', { 'data-shell-bottom': 'true', style: { position: 'relative', zIndex: 25, flex: '0 0 auto' } }, safeSlot(renderSlot, 'shell.bottom', {})),
         ])
       })
     }
     return {
       inject: ['slots', 'uiWorkspace', 'sessions', 'workspaces', 'layout', 'sidebarRight'],
       apply(ctx) {
+        let cachedPanels = []
+        let cachedKey = ''
+        function pluginPanels() {
+          let panels = []
+          let mains = []
+          try { panels = ctx.slots.entriesOfSlot('sidebar.panellist') } catch (error) { panels = [] }
+          try { mains = ctx.slots.entries('main') } catch (error) { mains = [] }
+          const mainKeys = new Set(mains.map(entry => entry.options && entry.options.key).filter(Boolean))
+          const next = panels.map(entry => {
+            const options = entry.options || {}
+            const id = String(options.id || '')
+            let label = id
+            try { label = String(typeof options.label === 'function' ? options.label() : (options.label || id)) } catch (error) { label = id }
+            return { id, label, order: Number(options.order || 0), hasMain: mainKeys.has(id) }
+          }).filter(item => item.id && item.hasMain).sort((left, right) => left.order - right.order || left.id.localeCompare(right.id))
+          const key = next.map(item => `${item.id}\u0000${item.label}\u0000${item.order}`).join('\n')
+          if (key === cachedKey) return cachedPanels
+          cachedPanels = next
+          cachedKey = key
+          return cachedPanels
+        }
+        window.__MLH_PLUGIN_PANELS__ = {
+          snapshot: pluginPanels,
+          subscribe(listener) {
+            const stopPanels = ctx.slots.subscribe('sidebar.panellist', listener)
+            const stopMain = ctx.slots.subscribe('main', listener)
+            return () => { stopPanels(); stopMain() }
+          },
+        }
         openSession = id => ctx.uiWorkspace.openSession(id)
         openSchedule = () => ctx.layout.selectPanel('schedules')
         openFile = (sessionId, path) => ctx.sidebarRight.openResource(fileAddress(sessionId, path))
@@ -391,8 +472,7 @@ window.__ModuleLoader__.load({
             h('p', { style: meta }, 'Skills ' + (task.reviewer.skills || []).join(', ')),
           ]),
           block(h, 'Attempts', task.attempts.length ? task.attempts.map(attempt => h('div', { key: attempt.id, style: { marginBottom: '8px' } }, [
-            h('div', null, ['#' + attempt.n + ' ' + attempt.role + ' · ' + attempt.status + ' · ', sessionLink(h, attempt.cursorChatId || attempt.sessionId, attempt.cursorChatId || attempt.sessionId)]),
-            attempt.cursorChatId ? h('div', { style: meta }, 'Cursor ' + attempt.cursorChatId) : null,
+            h('div', null, ['#' + attempt.n + ' ' + attempt.role + ' · ' + attempt.status + ' · ', attempt.cursorChatId ? sessionLink(h, attempt.cursorChatId, attempt.role === 'reviewer' ? '打开评审会话' : '打开执行会话') : '会话还没建立']),
             h('div', { style: meta }, (task.reviews.find(review => review.sessionId === attempt.sessionId) || {}).verdict || ''),
           ])) : [h('p', { style: meta }, '还没有尝试')]),
           block(h, '产物', (task.artifacts || []).length ? task.artifacts.map(item => h('div', { key: item.path }, item.present && sessionId ? h('button', { type: 'button', style: linkButton, onClick: () => openFile(sessionId, item.path) }, item.name) : h('span', null, item.name + (item.present ? '' : ' · 不存在')))) : [h('p', { style: meta }, '合同没有工作区产物')]),

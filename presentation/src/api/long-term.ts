@@ -77,9 +77,21 @@ function notWritable(): never {
   throw new Error(READONLY);
 }
 
+async function organizeLongTerm(routeRef: string, patch: { pinned?: boolean; archived?: boolean }): Promise<void> {
+  const response = await fetch("/api/longterm/organize", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: routeRef, ...patch }),
+  });
+  const body = (await response.json().catch(() => ({}))) as { error?: string };
+  if (!response.ok) throw new Error(body.error ?? "整理失败");
+  await fetchBoard(routeRef);
+}
+
 export const longTermApi = {
   async list(_orgId: string, query: Partial<LongTermListQuery> = {}): Promise<LongTermListItem[]> {
-    const board = await ensureBoard();
+    const board = await fetchBoard();
     let items = boardToListItems(board, board.goal);
     const q = query.q?.trim().toLowerCase();
     if (q) {
@@ -153,10 +165,10 @@ export const longTermApi = {
     return notWritable();
   },
 
-  pin: async () => ({ ok: true as const }),
-  unpin: async () => ({ ok: true as const }),
-  archive: async (routeRef: string) => longTermApi.get(routeRef),
-  unarchive: async (routeRef: string) => longTermApi.get(routeRef),
+  pin: (routeRef: string, _orgId?: string) => organizeLongTerm(routeRef, { pinned: true }),
+  unpin: (routeRef: string, _orgId?: string) => organizeLongTerm(routeRef, { pinned: false }),
+  archive: (routeRef: string, _orgId?: string) => organizeLongTerm(routeRef, { archived: true }).then(() => longTermApi.get(routeRef)),
+  unarchive: (routeRef: string, _orgId?: string) => organizeLongTerm(routeRef, { archived: false }).then(() => longTermApi.get(routeRef)),
 
   listKnowledge: async (_routeRef: string, _orgId?: string, _query?: Partial<LongTermKnowledgeListQuery>) =>
     [] as LongTermKnowledgeItem[],
