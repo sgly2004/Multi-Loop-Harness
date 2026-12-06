@@ -1231,7 +1231,7 @@ export class LongTermStore {
     return { submissionId, recovered: false, accepted: true, violations: [] }
   }
 
-  markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交'): 'recover' | 'blocked' {
+  markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交', failureKind: 'exit_without_submission' | 'execution_error' | 'submission_rejected' = 'exit_without_submission'): 'recover' | 'blocked' {
     const attempt = this.attempt(attemptId)
     if (String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '会话不匹配')
     const goalId = String(this.meta(taskId)['long_term_id'])
@@ -1243,15 +1243,15 @@ export class LongTermStore {
       this.note('task.recover', { taskId, attemptId, reason, recovery: used + 1 })
       return 'recover'
     }
-    this.db.prepare(`UPDATE lt_attempts SET status = 'exit_without_submission', ended_at = ? WHERE id = ?`).run(this.now(), attemptId)
+    this.db.prepare(`UPDATE lt_attempts SET status = ?, ended_at = ? WHERE id = ?`).run(failureKind, this.now(), attemptId)
     const task = this.provider.getTask(taskId)
     if (task.status === 'in_progress') {
       const actor = { kind: 'agent' as const, actorId: sessionId, sessionId, agentId: sessionId }
       this.provider.block(task.id, task.version, reason, actor)
     }
     const meta = this.meta(taskId)
-    this.enqueue(String(meta['long_term_id']), 'task.failed', { taskId, reason }, `fail:${attemptId}`)
-    this.note('task.exit_without_submission', { taskId, attemptId, reason })
+    this.enqueue(String(meta['long_term_id']), 'task.failed', { taskId, reason, failureKind }, `fail:${attemptId}`)
+    this.note('task.exit_without_submission', { taskId, attemptId, reason, failureKind })
     return 'blocked'
   }
 

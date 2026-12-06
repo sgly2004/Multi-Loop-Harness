@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { abortGoal, CursorRoleModel } from '../src/cursor-model.ts'
-import { resultPrompt, schedulePrompt } from '../src/host.ts'
+import { modelRouteOptions, resultPrompt, schedulePrompt } from '../src/host.ts'
 import { LongTermEngine } from '../src/engine.ts'
 import { LoopError } from '../src/errors.ts'
 import { LongTermStore, type Mandate, type RoleSpec } from '../src/store.ts'
@@ -382,7 +382,7 @@ test('模型启动前抛错不会留下 running 尝试', async () => {
   await engine.whenIdle(created.id)
   const attempts = store.db.prepare('SELECT status FROM lt_attempts WHERE task_id = ?').all(task.taskId) as { status: string }[]
   assert.equal(attempts.length, 1)
-  assert.equal(attempts[0]?.status, 'exit_without_submission')
+  assert.equal(attempts[0]?.status, 'execution_error')
   assert.equal(store.provider.getTask(task.taskId).status, 'blocked')
   assert.equal((store.view(created.id) as { reserved: number }).reserved, 0)
   assert.equal((store.view(created.id) as { modelCalls: number }).modelCalls, 3)
@@ -762,3 +762,28 @@ function waitFor(ready: () => boolean): Promise<void> {
     poll()
   })
 }
+
+
+test('exhausted executor claim leaves ready queue and emits one failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-claim-loop-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: 'claim', goal: 'claim', workspace: join(root, 'ws'), mandate: mandate() })
+  const task = store.createTask(created.id, store.owner(created.id).sessionId, {
+    title: 'exhausted', kind: 'execution', objective: 'x', rationale: 'x', executor: role('x'), reviewer: role('review'),
+  })
+  store.db.prepare('UPDATE lt_task_meta SET attempt_budget = 0 WHERE task_id = ?').run(task.taskId)
+  engine.launch(created.id, { async complete() { throw new Error('unexpected model call') } })
+  await engine.whenIdle(created.id)
+  assert.equal(store.ready(created.id).length, 0)
+  assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM lt_events WHERE long_term_id = ? AND type = 'task.failed'").get(created.id) as { n: number }).n, 1)
+  assert.equal((store.view(created.id) as { reserved: number }).reserved, 0)
+  store.close()
+})
+
+
+test('configured model routes retain their actual provider and model', () => {
+  assert.deepEqual(modelRouteOptions('step-5'), { provider: 'step', model: 'step-5' })
+  assert.deepEqual(modelRouteOptions('step/deepseek-v4-flash'), { provider: 'bupt', model: 'deepseek-v4-flash' })
+  assert.deepEqual(modelRouteOptions('other'), { model: 'other' })
+})

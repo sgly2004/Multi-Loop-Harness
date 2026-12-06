@@ -358,7 +358,9 @@ export class LongTermEngine {
     } catch (error) {
       this.store.release(goalId, 2)
       const message = error instanceof Error ? error.message : String(error)
-      this.store.enqueue(goalId, 'task.failed', { taskId, error: message }, `claim:${taskId}:${this.store.now()}`)
+      // A failed claim must leave the ready queue, or the asynchronous pump
+      // immediately repeats it without consuming any model-call budget.
+      if (String(this.store.goal(goalId)['status']) === 'active') this.store.failBeforeClaim(goalId, taskId, message)
       return
     }
     const mandate = this.store.mandate(goalId)
@@ -379,7 +381,7 @@ export class LongTermEngine {
       if (closed) return
       closed = true
       if (runId) this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
-      this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
+      this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, message, 'execution_error')
     }
     try {
       take()
@@ -449,9 +451,9 @@ export class LongTermEngine {
         return
       }
       const submitted = this.store.submit({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
-      this.store.finishRun(runId, 'finished', submitted.rejected ? submitted.violations.join('；') : undefined, runTrace(reply, prompt))
+      this.store.finishRun(runId, submitted.rejected ? 'failed' : 'finished', submitted.rejected ? submitted.violations.join('；') : undefined, runTrace(reply, prompt))
       if (submitted.rejected) {
-        this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, submitted.violations.join('；'))
+        this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, submitted.violations.join('；'), 'submission_rejected')
         closed = true
         return
       }
@@ -505,6 +507,7 @@ export class LongTermEngine {
   }
 
   private pump(goalId: string, model: RoleModel): void {
+    if (String(this.store.goal(goalId)['status']) === 'paused') return
     for (const task of this.store.tasks(goalId)) {
       if (task.status === 'in_review') this.store.repairReviewed(task.id)
     }
@@ -548,7 +551,7 @@ export class LongTermEngine {
     }
     for (const task of this.store.tasks(goalId)) {
       if (room() <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
-      if (!wave.has(task.id) || live.has(task.id) || task.status !== 'in_progress' || !this.store.needsRecovery(task.id)) continue
+      if (!wave.has(task.id) || live.has(task.id) || task.status !== 'in_progress' || !(this.store.needsRecovery(task.id) || this.store.needsPauseResume(task.id))) continue
       if (this.holdForContract(goalId, task.id)) { wave.delete(task.id); continue }
       if (!this.takeSlot(goalId, task.id, 2)) return
       const taskId = task.id
@@ -557,7 +560,7 @@ export class LongTermEngine {
       }).finally(() => {
         live.delete(taskId)
         const next = this.store.provider.getTask(taskId).status
-        if (next !== 'todo' && next !== 'backlog' && !this.store.needsRecovery(taskId) && !this.store.canRetryReview(taskId)) wave.delete(taskId)
+        if (next !== 'todo' && next !== 'backlog' && !this.store.needsRecovery(taskId) && !this.store.needsPauseResume(taskId) && !this.store.canRetryReview(taskId)) wave.delete(taskId)
         this.finishTask(goalId, taskId)
         this.pump(goalId, model)
       })
@@ -574,7 +577,7 @@ export class LongTermEngine {
       }).finally(() => {
         live.delete(taskId)
         const next = this.store.provider.getTask(taskId).status
-        if (next !== 'todo' && next !== 'backlog' && !this.store.needsRecovery(taskId) && !this.store.canRetryReview(taskId)) wave.delete(taskId)
+        if (next !== 'todo' && next !== 'backlog' && !this.store.needsRecovery(taskId) && !this.store.needsPauseResume(taskId) && !this.store.canRetryReview(taskId)) wave.delete(taskId)
         this.finishTask(goalId, taskId)
         this.pump(goalId, model)
       })
