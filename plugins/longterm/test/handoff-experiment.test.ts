@@ -120,5 +120,9 @@ test('opt-in B retries once in same native session with handoff restriction and 
     await model.complete(turn)
     assert.equal(turns.length, 3)
     assert.equal(Number(store.goal(goal.id)['model_calls']), 1)
+    store.submit({ taskId: task.taskId, attemptId: attempt.attemptId, sessionId: attempt.sessionId, body: { fields: { result: 'done' } } })
+    const afterCommit = submissionRetry({ async complete(next) { turns.push(next); return { text: '', source: 'tool', sessionId: 'native-session' } } }, store, 'B')
+    await afterCommit.complete(turn)
+    assert.equal(turns.length, 4)
   } finally { store.close() }
 })
