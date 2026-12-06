@@ -1135,8 +1135,8 @@ export class LongTermStore {
     this.db.prepare(`UPDATE lt_runs SET state = 'failed', ended_at = ?, last_event = 'failed', error = ? WHERE long_term_id = ? AND state = 'running'`).run(this.now(), error, longTermId)
   }
 
-  finishRun(runId: string, state: string, error?: string, trace?: { prompt?: string, output?: string, tools?: unknown[], sessionId?: string, fromSeq?: number, toSeq?: number, unavailable?: string }): void {
-    const span = trace ? { sessionId: trace.sessionId ?? null, fromSeq: trace.fromSeq ?? null, toSeq: trace.toSeq ?? null, unavailable: trace.unavailable ?? null } : null
+  finishRun(runId: string, state: string, error?: string, trace?: { prompt?: string, output?: string, tools?: unknown[], sessionId?: string, fromSeq?: number, toSeq?: number, unavailable?: string, telemetry?: Record<string, unknown> }): void {
+    const span = trace ? { sessionId: trace.sessionId ?? null, fromSeq: trace.fromSeq ?? null, toSeq: trace.toSeq ?? null, unavailable: trace.unavailable ?? null, telemetry: trace.telemetry ?? null } : null
     this.db.prepare("UPDATE lt_runs SET state = ?, ended_at = ?, last_event = ?, error = ?, prompt_sha = ?, output_excerpt = ?, tool_json = ?, trace_json = ?, session_id = COALESCE(?, session_id) WHERE id = ? AND state = 'running'").run(
       state, this.now(), state, error ?? null,
       trace?.prompt ? createHash('sha256').update(trace.prompt).digest('hex').slice(0, 16) : null,
@@ -1231,14 +1231,14 @@ export class LongTermStore {
     return { submissionId, recovered: false, accepted: true, violations: [] }
   }
 
-  markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交', failureKind: 'exit_without_submission' | 'execution_error' | 'submission_rejected' = 'exit_without_submission'): 'recover' | 'blocked' {
+  markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交', failureKind: 'exit_without_submission' | 'execution_error' | 'submission_rejected' | 'startup_error' | 'resume_error' | 'api_error' | 'blocked' = 'exit_without_submission'): 'recover' | 'blocked' {
     const attempt = this.attempt(attemptId)
     if (String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '会话不匹配')
     const goalId = String(this.meta(taskId)['long_term_id'])
     if (String(this.goal(goalId)['status']) === 'paused' || this.userPaused(taskId) || ['paused', 'pause_resume'].includes(String(attempt['status']))) return 'recover'
     if (this.db.prepare('SELECT id FROM lt_submissions WHERE attempt_id = ?').get(attemptId)) return 'blocked'
     const used = Number(attempt['recovery_count'] ?? 0)
-    if (used < 2 && this.provider.getTask(taskId).status === 'in_progress') {
+    if (failureKind !== 'blocked' && used < 2 && this.provider.getTask(taskId).status === 'in_progress') {
       this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', recovery_count = ?, ended_at = NULL WHERE id = ?`).run(used + 1, attemptId)
       this.note('task.recover', { taskId, attemptId, reason, recovery: used + 1 })
       return 'recover'

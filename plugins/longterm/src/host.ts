@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { abortGoal } from './cursor-model.ts'
 import { LongTermEngine, sessionUnavailable, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
 import { LoopError } from './errors.ts'
+import { sessionTelemetry } from './session-telemetry.ts'
 import { LongTermStore, type GoalContract, type Mandate } from './store.ts'
 
 interface JobHandle {
@@ -566,10 +567,23 @@ function lastSeq(agent: DshAgent): number {
   return seqs.length ? Math.max(...seqs) : 0
 }
 
-function traceAfter(agent: DshAgent, sessionId: string, before: number): { sessionId: string, fromSeq?: number, toSeq?: number, unavailable?: string } {
+function traceAfter(agent: DshAgent, sessionId: string, before: number): NonNullable<RoleReply['trace']> {
   const after = lastSeq(agent)
   if (after <= before) return { sessionId, unavailable: '这次回合没有新的 session 事件' }
-  return { sessionId, fromSeq: before + 1, toSeq: after }
+  return { sessionId, fromSeq: before + 1, toSeq: after, telemetry: sessionTelemetry(agent.session.snapshotEvents?.() ?? [], before) }
+}
+
+export function terminalFailure(trace: RoleReply['trace']): { failureKind: 'api_error' | 'blocked', message: string } | undefined {
+  const events = trace?.telemetry?.events as { type?: string, kind?: string, code?: string }[] | undefined
+  const terminal = events?.filter(event => event.type === 'turn/end').at(-1)
+  if (terminal?.kind === 'error') return { failureKind: 'api_error', message: `模型请求失败${terminal.code ? `：${terminal.code}` : ''}` }
+  if (terminal?.kind === 'blocked') return { failureKind: 'blocked', message: '会话被阻塞' }
+  return undefined
+}
+
+function assertSuccessfulTurn(trace: RoleReply['trace']): void {
+  const failure = terminalFailure(trace)
+  if (failure) throw Object.assign(new Error(failure.message), { failureKind: failure.failureKind, trace })
 }
 
 function messageVisible(agent: DshAgent, id: string): boolean {
@@ -678,7 +692,7 @@ class DshRoleModel implements RoleModel {
       try {
         await app.services.subagents.sendMessage(parent, turn.resumeSessionId, [{ type: 'text', text: turn.prompt }], { signal })
       } catch (error) {
-        if (!sessionUnavailable(error)) throw error
+        if (!sessionUnavailable(error)) throw Object.assign(error instanceof Error ? error : new Error(String(error)), { failureKind: 'resume_error' })
         const stopped = await revokeSession(turn.resumeSessionId)
         if (!stopped) throw new Error('原会话尚未停止，不能接续')
         for (const set of liveChildren.values()) set.delete(turn.resumeSessionId)
@@ -693,7 +707,9 @@ class DshRoleModel implements RoleModel {
       } finally {
         stop()
       }
-      return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, source: 'tool', trace: traceAfter(child, turn.resumeSessionId, before) }
+      const trace = traceAfter(child, turn.resumeSessionId, before)
+      if (!roleCommitted(turn)) assertSuccessfulTurn(trace)
+      return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, source: 'tool', trace }
     }
     const activation = await app.services.subagents.startActivation({
       provider: 'spawn',
@@ -704,7 +720,7 @@ class DshRoleModel implements RoleModel {
       signal,
       delivery: 'caller',
       agentOptions: modelRouteOptions(turn.modelRoute),
-    })
+    }).catch(error => { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { failureKind: 'startup_error' }) })
     let stop = (): void => {}
     try {
       if (turn.attemptId) app.store.rememberChat(turn.attemptId, activation.childId)
@@ -713,12 +729,18 @@ class DshRoleModel implements RoleModel {
       if (!spawned) throw new Error('子会话没有挂上，不能在未收紧权限时继续')
       restrictRole(spawned, turn.role)
       stop = releaseAfterCommit(turn, activation.childId)
-      const result = await activation.result
+      const result = await activation.result.catch(error => {
+        const child = app.services?.agents?.get(activation.childId)
+        const trace = child ? traceAfter(child, activation.childId, 0) : { sessionId: activation.childId, unavailable: '子会话日志还不能读取' }
+        const failure = terminalFailure(trace)
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { failureKind: failure?.failureKind ?? 'execution_error', trace })
+      })
       const text = (result.output ?? []).map(block => block.text ?? '').filter(Boolean).join('\n')
       const child = app.services.agents?.get(activation.childId)
       const trace = child ? traceAfter(child, activation.childId, 0) : { sessionId: activation.childId, unavailable: '子会话日志还不能读取' }
-      if (roleCommitted(turn) || text) return { text, sessionId: activation.childId, source: 'tool', trace }
-      if (result.stopReason && result.stopReason !== 'completed') throw new Error(result.diagnostic || `子会话结束：${result.stopReason}`)
+      if (roleCommitted(turn)) return { text, sessionId: activation.childId, source: 'tool', trace }
+      assertSuccessfulTurn(trace)
+      if (result.stopReason && result.stopReason !== 'completed') throw Object.assign(new Error(result.diagnostic || `子会话结束：${result.stopReason}`), { failureKind: result.stopReason === 'blocked' ? 'blocked' : 'execution_error', trace })
       return { text, sessionId: activation.childId, source: 'tool', trace }
     } finally {
       stop()

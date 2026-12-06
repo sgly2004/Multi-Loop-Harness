@@ -377,11 +377,12 @@ export class LongTermEngine {
       this.store.release(goalId, 1)
       unused -= 1
     }
-    const closeAttempt = (message: string) => {
+    const closeAttempt = (message: string, error?: unknown) => {
       if (closed) return
       closed = true
-      if (runId) this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
-      this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, message, 'execution_error')
+      if (runId) this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '', trace: (error as { trace?: RoleReply['trace'] } | undefined)?.trace }, prompt))
+      const kind = (error as { failureKind?: 'startup_error' | 'resume_error' | 'api_error' | 'blocked' } | undefined)?.failureKind ?? 'execution_error'
+      this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, message, kind)
     }
     try {
       take()
@@ -427,7 +428,7 @@ export class LongTermEngine {
           return
         }
         const message = error instanceof Error ? error.message : String(error)
-        closeAttempt(message)
+        closeAttempt(message, error)
         return
       }
       if (reply.sessionId) this.store.rememberChat(claimed.attemptId, reply.sessionId)
@@ -766,7 +767,7 @@ function dirnameSafe(path: string): string {
   return path.slice(0, path.lastIndexOf('/')) || '.'
 }
 
-function runTrace(reply: RoleReply, prompt?: string): { prompt?: string, output: string, sessionId?: string, fromSeq?: number, toSeq?: number, unavailable?: string } {
+function runTrace(reply: RoleReply, prompt?: string): { prompt?: string, output: string, sessionId?: string, fromSeq?: number, toSeq?: number, unavailable?: string, telemetry?: Record<string, unknown> } {
   return {
     prompt,
     output: reply.text,
@@ -774,6 +775,7 @@ function runTrace(reply: RoleReply, prompt?: string): { prompt?: string, output:
     fromSeq: reply.trace?.fromSeq,
     toSeq: reply.trace?.toSeq,
     unavailable: reply.trace?.unavailable,
+    telemetry: reply.trace?.telemetry,
   }
 }
 
