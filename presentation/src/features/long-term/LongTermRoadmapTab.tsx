@@ -508,12 +508,12 @@ export function LongTermRoadmapTab({ detail, orgId, focusNodeRef }: LongTermRoad
         </PopoverTrigger>
         <PopoverContent align="end" className="w-56 space-y-3 p-3">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span>{zh ? "只看 Frontier" : "Only Frontier"}</span>
+            <span>{zh ? "只看可执行" : "Only ready"}</span>
             <ToggleSwitch
               size="sm"
               checked={frontierOnly}
               onClick={() => setFrontierOnly((v) => !v)}
-              aria-label={zh ? "只看 Frontier" : "Only Frontier"}
+              aria-label={zh ? "只看可执行" : "Only ready"}
             />
           </div>
           <div className="flex items-center justify-between gap-2 text-xs">
@@ -545,7 +545,7 @@ export function LongTermRoadmapTab({ detail, orgId, focusNodeRef }: LongTermRoad
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <span className="text-sm font-semibold">{zh ? "路线图" : "Roadmap"}</span>
           <span className="text-[11px] text-muted-foreground">
-            Frontier {frontierOptions.length}
+            {zh ? "可执行" : "Ready"} {frontierOptions.length}
             {blockedCount > 0 ? ` · Blocked ${blockedCount}` : ""}
           </span>
           <Button type="button" size="sm" className="h-8 text-xs" onClick={() => setNodeModalOpen(true)}>

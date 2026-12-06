@@ -16,7 +16,7 @@ export function roadmapNodeTypeLabel(type: RoadmapNodeType, zh: boolean): string
 export function roadmapResolutionLabel(resolution: string, zh: boolean): string {
   if (resolution === "resolved") return zh ? "已完成" : "Resolved";
   if (resolution === "discarded") return zh ? "已废弃" : "Discarded";
-  return zh ? "进行中" : "Open";
+  return zh ? "未决" : "Open";
 }
 
 export function roadmapNodeMetaLine(node: RoadmapNode, zh: boolean): string {
@@ -25,7 +25,7 @@ export function roadmapNodeMetaLine(node: RoadmapNode, zh: boolean): string {
   if (node.expectedCompletionAt) {
     parts.push(new Date(node.expectedCompletionAt).toLocaleDateString());
   }
-  if (node.isFrontier) parts.push(zh ? "前沿" : "Frontier");
+  if (node.isFrontier) parts.push(zh ? "可执行" : "Ready");
   if (node.resolution === "resolved") parts.push(zh ? "已完成" : "Resolved");
   if (node.isBlocked) parts.push(zh ? "阻塞" : "Blocked");
   return parts.join(" · ");
@@ -34,7 +34,7 @@ export function roadmapNodeMetaLine(node: RoadmapNode, zh: boolean): string {
 export function roadmapNodeStatusChip(node: RoadmapNode, zh: boolean): string {
   if (node.resolution === "discarded") return zh ? "已废弃" : "Discarded";
   if (node.isBlocked) return zh ? "阻塞" : "Blocked";
-  if (node.isFrontier) return zh ? "前沿" : "Frontier";
+  if (node.isFrontier) return zh ? "可执行" : "Ready";
   if (node.resolution === "resolved") return zh ? "已完成" : "Resolved";
   return roadmapResolutionLabel(node.resolution, zh);
 }
