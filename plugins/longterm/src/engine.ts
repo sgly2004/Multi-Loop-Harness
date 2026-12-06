@@ -110,15 +110,10 @@ export class LongTermEngine {
       const quiet = this.store.pendingEvents(goalId).length === 0 && this.store.ready(goalId).length === 0
       if (quiet && this.waitingForFuture(goalId)) return this.store.view(goalId)
       if (quiet) {
-        const streak = this.store.bumpEmpty(goalId)
-        if (streak >= 2) {
-          this.finish(goalId, 'exhausted', '没有可执行的后继，也没有新的路线决定。循环停止，不编造成果。')
-          return this.store.view(goalId)
-        }
+        if (this.store.bumpEmpty(goalId) >= 2) return this.store.view(goalId)
         this.store.enqueue(goalId, 'owner.continue', { reason: 'no successor' }, `continue:${tick}`)
       }
     }
-    this.finish(goalId, 'exhausted', '达到本轮调度上限，停止派发。')
     return this.store.view(goalId)
   }
 
@@ -150,7 +145,7 @@ export class LongTermEngine {
     const events = this.store.pendingEvents(goalId)
     try {
       if (this.store.callsLeft(goalId) <= 0) {
-        this.finish(goalId, 'exhausted', '模型预算用完。保持原模型，不再派发。')
+        this.finish(goalId, 'exhausted', '', '模型预算用完。保持原模型，不再派发。')
         return
       }
       const mandate = this.store.mandate(goalId)
@@ -216,7 +211,7 @@ export class LongTermEngine {
     for (const action of decision.actions ?? []) {
       const type = String(action['type'] ?? '')
       if (type === 'finish') {
-        this.finish(goalId, String(action['status'] ?? 'completed'), String(action['report'] ?? ''))
+        this.finish(goalId, String(action['status'] ?? 'completed'), String(action['report'] ?? ''), action['reason'] ? String(action['reason']) : undefined)
         acted = true
         return
       }
@@ -461,7 +456,7 @@ export class LongTermEngine {
         return
       }
       if (this.store.callsLeft(goalId) <= 0) {
-        this.finish(goalId, 'exhausted', '预算在验收前用完。提交已保留，任务未自动通过。')
+        this.finish(goalId, 'exhausted', '', '预算在验收前用完。提交已保留，任务未自动通过。')
         return
       }
       take()
@@ -629,7 +624,7 @@ export class LongTermEngine {
     const notified = this.store.enqueue(goalId, 'budget.short', { taskId, callsLeft, needed: count }, `budget-short:${goalId}:${count}`)
     if (notified) this.store.onBudgetShort?.(goalId, { taskId, callsLeft, needed: count })
     const reviewWaiting = this.store.tasks(goalId).some(task => task.status === 'in_review')
-    if (live === 0 && callsLeft <= 0) this.finish(goalId, 'exhausted', '模型调用预算已用完。已有提交保留，没有自动通过。')
+    if (live === 0 && callsLeft <= 0) this.finish(goalId, 'exhausted', '', '模型调用预算已用完。已有提交保留，没有自动通过。')
     else if (live === 0 && callsLeft < count && !(reviewWaiting && callsLeft >= 1)) {
       this.store.enqueue(goalId, 'budget.short', { taskId, callsLeft, needed: count, blocked: true }, `budget-blocked:${goalId}`)
     }
@@ -728,7 +723,7 @@ export class LongTermEngine {
     this.store.finishRun(runId, 'finished', undefined, runTrace(reply ?? { text: '', sessionId: '' }, prompt))
     if (recorded.status === 'contract_invalid') return true
     if (this.store.callsLeft(goalId) <= 0) {
-      this.finish(goalId, 'exhausted', '预算在验收前用完。提交已保留，任务未自动通过。')
+      this.finish(goalId, 'exhausted', '', '预算在验收前用完。提交已保留，任务未自动通过。')
       return true
     }
     take()
@@ -750,10 +745,10 @@ export class LongTermEngine {
     await this.executeOnce(goalId, taskId, model)
   }
 
-  private finish(goalId: string, status: string, report: string): void {
+  private finish(goalId: string, status: string, report: string, reason?: string): void {
     const allowed = status === 'completed' || status === 'exhausted' || status === 'failed' ? status : 'exhausted'
     const owner = this.store.owner(goalId)
-    this.store.finishGoal(goalId, owner.sessionId, allowed, report)
+    this.store.finishGoal(goalId, owner.sessionId, allowed, report, reason)
     this.log(goalId, { finish: { status: allowed, report } })
   }
 

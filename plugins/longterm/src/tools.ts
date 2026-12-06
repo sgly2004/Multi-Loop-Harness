@@ -211,10 +211,10 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   ctx.tools.register(defineTool({
     name: 'longterm_finish',
     description: '结束目标。完成后不能再派发任务。',
-    parameters: { id: { type: 'string', required: true }, status: { type: 'string', required: true }, report: { type: 'string', required: true } },
+    parameters: { id: { type: 'string', required: true }, status: { type: 'string', required: true }, report: { type: 'string', required: true }, reason: { type: 'string' } },
     output,
     execute: (args, exec) => guard(exec, String(args.id), session => {
-      app.store.finishGoal(String(args.id), session, String(args.status), String(args.report))
+      app.store.finishGoal(String(args.id), session, String(args.status), String(args.report), args.reason ? String(args.reason) : undefined)
       return { status: args.status }
     }),
   }))

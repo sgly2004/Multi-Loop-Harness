@@ -54,6 +54,7 @@ export type BoardGoalView = {
   goal?: string;
   createdBy?: string;
   status?: string;
+  outcome?: 'not_formed' | 'achieved' | 'partial' | 'not_achieved' | 'historical_unknown';
   workspace?: string;
   pinnedAt?: number | null;
   archivedAt?: number | null;

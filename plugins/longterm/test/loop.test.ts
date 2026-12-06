@@ -195,7 +195,7 @@ test('场景 C：权限、幂等、预算、重启和停止', async () => {
       return { text: JSON.stringify({ actions: [{ type: 'finish', status: 'exhausted', report: '等到了，但无正式成果。' }] }), sessionId: 'owner' }
     },
   }) as View
-  assert.equal(secondRun.status, 'exhausted')
+  assert.equal(secondRun.status, 'active')
   waiting.store.close()
 
   const budgetPath = temp()

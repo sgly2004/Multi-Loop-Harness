@@ -115,6 +115,19 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
   const store = new LongTermStore(dataDir)
   store.activeGoalIds = () => [...jobs.keys()]
   store.onTasksCanceled = cancelRoleSessions
+  store.onGoalFinished = (id, reason, chatIds) => {
+    stops.get(id)?.abort()
+    stops.delete(id)
+    abortGoal(id)
+    cancelRoleSessions([...new Set([...chatIds, ...(liveChildren.get(id) ?? [])])])
+    liveChildren.delete(id)
+    scheduledAt.delete(id)
+    const scheduleId = store.goal(id)['dsh_schedule_id']
+    if (scheduleId && services?.schedule?.edit) {
+      void services.schedule.edit({ id: String(scheduleId), action: 'delete' }).then(() => store.clearSchedule(id)).catch(error => store.note('schedule.cleanup_failed', { id, error: String(error) }))
+    }
+    store.note('goal.cleanup', { id, reason })
+  }
   store.onBudgetShort = (goalId, detail) => { void notifyBudget(goalId, detail) }
   store.onContractConfirm = (goalId, taskId) => { void notifyContract(goalId, taskId) }
   store.onEvent = goalId => { for (const listener of loopWatchers) listener({ goalId, kind: 'note' }) }
@@ -130,6 +143,9 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
   }
   const due: string[] = []
   for (const row of store.db.prepare(`SELECT id, status, wait_json FROM lt_goals`).all() as { id: string, status: string, wait_json?: string }[]) {
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(row.status) && store.goal(row.id)['finish_reason'] && store.goal(row.id)['dsh_schedule_id']) {
+      store.finishGoal(row.id, store.owner(row.id).sessionId, row.status, '', undefined, row.status === 'cancelled')
+    }
     if (row.status === 'waiting') {
       const wait = row.wait_json ? JSON.parse(row.wait_json) as { at?: number, fired?: boolean } : {}
       if (wait.fired || (wait.at ?? 0) <= Date.now()) due.push(row.id)
@@ -225,12 +241,8 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     methods: ['POST'],
     requestBody: 'buffered',
     fetch: async request => {
-      try {
-        const body = await request.json() as { id?: string, actorId?: string, expectedVersion?: number, contract?: GoalContract, reason?: string }
-        if (!body.id || !body.contract || typeof body.expectedVersion !== 'number') throw new LoopError('CONTRACT', '需要目标、当前版本和新合同')
-        app.store.reviseGoalContract(body.id, body.actorId || 'user:local', body.expectedVersion, body.contract, String(body.reason ?? ''))
-        return json({ id: body.id, version: body.contract.version })
-      } catch (error) { return json({ error: error instanceof Error ? error.message : String(error) }, 400) }
+      void request
+      return json({ error: '合同修改暂不可用：请求未提供可验证的用户授权，原合同和历史版本保持不变。' }, 403)
     },
   })
   ctx.connection.fetch.register({
@@ -444,8 +456,6 @@ export function stopGoal(id: string, actor: string): number {
     app?.services?.agents?.get(sessionId)?.cancel?.({ kind: 'user' })
   }
   liveChildren.delete(id)
-  const scheduleId = app?.store.goal(id)['dsh_schedule_id']
-  if (scheduleId && app?.services?.schedule?.edit) void app.services.schedule.edit({ id: String(scheduleId), action: 'delete' })
   return killed + sessions.size
 }
 
@@ -758,7 +768,8 @@ async function notifyBudget(id: string, detail: { taskId: string, callsLeft: num
 export function cancelRoleSessions(chatIds: string[]): void {
   const app = current
   for (const sessionId of chatIds) {
-    app?.services?.agents?.get(sessionId)?.cancel?.({ kind: 'parent', reason: 'longterm task canceled' })
+    try { app?.services?.agents?.get(sessionId)?.cancel?.({ kind: 'parent', reason: 'longterm task canceled' }) }
+    catch (error) { app?.store.note('session.cancel_failed', { sessionId, error: String(error) }) }
     for (const set of liveChildren.values()) set.delete(sessionId)
   }
 }

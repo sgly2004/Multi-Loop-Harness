@@ -30,6 +30,7 @@ test('合同门禁要求真实独立审查、最终报告和没有未完成任�
   writeFileSync(join(claimed.dir, 'report.md'), '负结果，已检查观察及限制')
   store.finishGoal(id, owner, 'completed', '有证据的否定结论')
   assert.equal(store.goal(id).status, 'completed')
+  assert.equal(store.goalOutcome(id), 'achieved')
   store.close()
 })
 
@@ -40,9 +41,9 @@ test('历史无合同不能通过；收束不取消未完成任务', () => {
   const owner = store.owner(id).sessionId
   const task = store.createTask(id, owner, { title: '工作', kind: 'execution', objective: '工作', rationale: '工作', executor: role('executor'), reviewer: role('reviewer') })
   assert.throws(() => store.finishGoal(id, owner, 'completed', 'report'), /未记录原始整体验收标准/)
-  store.finishGoal(id, owner, 'exhausted', '没有得到验收结果')
+  store.stop(id, 'human')
   assert.notEqual(store.provider.getTask(task.taskId).status, 'canceled')
-  assert.equal(store.goal(id).status, 'exhausted')
+  assert.equal(store.goal(id).status, 'cancelled')
   store.close()
 })
 

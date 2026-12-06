@@ -254,6 +254,7 @@ export class LongTermStore {
   readonly trace: { at: number, type: string, detail: unknown }[] = []
   onEvent: ((goalId: string) => void) | undefined
   onTasksCanceled: ((chatIds: string[]) => void) | undefined
+  onGoalFinished: ((goalId: string, reason: string, chatIds: string[]) => void) | undefined
   onBudgetShort: ((goalId: string, detail: { taskId: string, callsLeft: number, needed: number }) => void) | undefined
   onContractConfirm: ((goalId: string, taskId: string) => void) | undefined
   activeGoalIds: () => readonly string[] = () => []
@@ -682,35 +683,59 @@ export class LongTermStore {
 
   stop(id: string, sessionId: string): void {
     this.requireOwnerOrHuman(id, sessionId)
-    const epoch = Number(this.goal(id)['execution_epoch']) + 1
-    this.db.prepare('UPDATE lt_goals SET execution_epoch = ?, status = \'cancelled\', wait_json = NULL, updated_at = ? WHERE id = ?').run(epoch, this.now(), id)
-    this.releaseLease(id, String(this.goal(id)['owner_session_id']))
-    const chats: string[] = []
-    for (const task of this.tasks(id)) {
-      chats.push(...this.taskChats(task.id))
-      if (['done', 'canceled'].includes(task.status)) continue
-      this.provider.cancel(task.id, task.version, this.owner(id))
-      this.db.prepare(`UPDATE lt_attempts SET status = 'canceled', ended_at = ? WHERE task_id = ? AND ended_at IS NULL`).run(this.now(), task.id)
-    }
-    this.onTasksCanceled?.(chats)
-    this.note('goal.stopped', { id, epoch })
+    this.finishGoal(id, this.owner(id).sessionId, 'cancelled', '', '用户主动停止', true)
+    this.note('goal.stopped', { id, epoch: this.goal(id)['execution_epoch'] })
   }
 
-  finishGoal(id: string, sessionId: string, status: string, report: string): void {
-    this.assertOwner(id, sessionId)
-    const allowed = status === 'completed' || status === 'failed' || status === 'exhausted' ? status : 'exhausted'
+  finishGoal(id: string, sessionId: string, status: string, report: string, reason?: string, forceStop = false): void {
+    this.requireOwner(id, sessionId)
+    const allowed = status === 'completed' || status === 'failed' || status === 'exhausted' || (forceStop && status === 'cancelled') ? status : 'exhausted'
     const current = String(this.goal(id)['status'])
+    const alreadyFinished = ['completed', 'exhausted', 'failed', 'cancelled'].includes(current)
     if (['completed', 'exhausted', 'failed', 'cancelled'].includes(current)) {
-      if (current === allowed) return
-      throw new LoopError('STOPPED', `目标已结束：${current}`)
+      if (current !== allowed) throw new LoopError('STOPPED', `目标已结束：${current}`)
+      if (!this.goal(id)['finish_reason']) return
     }
-    if (allowed === 'completed') {
+    if (!forceStop && current === 'paused') throw new LoopError('PAUSED', '目标已暂停，不能收束')
+    if (!alreadyFinished && allowed === 'completed') {
       const missing = this.completionProblems(id, report)
       if (missing.length) throw new LoopError('CONTRACT', `不能成功结束：${missing.join('；')}`)
     }
-    this.setStatus(id, allowed, report, allowed === 'completed' ? '整体合同验收通过' : report || allowed)
+    if (!alreadyFinished && allowed !== 'completed') {
+      const budgetExhausted = this.callsLeft(id) <= 0
+      if (!forceStop && !budgetExhausted && this.runningCount(id) > 0) throw new LoopError('STATE', '仍有执行或验收中的任务，不能提前收束')
+      const tasks = this.tasks(id)
+      const fullyBlocked = tasks.length > 0 && this.ready(id).length === 0 && this.runningCount(id) === 0 && tasks.some(task => task.status === 'blocked' || Boolean(this.meta(task.id)['skill_block']))
+      if (!forceStop && !report.trim() && !budgetExhausted && !fullyBlocked) throw new LoopError('CONTRACT', '正常收束需要最终结果或有依据的报告')
+      const submitted = this.db.prepare('SELECT 1 FROM lt_submissions s JOIN lt_task_meta m ON m.task_id = s.task_id WHERE m.long_term_id = ? LIMIT 1').get(id)
+      if (!forceStop && !budgetExhausted && !fullyBlocked && !submitted) throw new LoopError('CONTRACT', '正常收束需要真实任务提交作为报告依据')
+    }
+    const finishReason = alreadyFinished ? String(this.goal(id)['finish_reason'] ?? '结束本轮运行') : reason?.trim() || (allowed === 'completed' ? '整体合同验收通过' : allowed === 'failed' ? '运行失败' : '结束本轮运行')
+    if (!alreadyFinished) this.setStatus(id, allowed, report.trim() ? report : undefined, finishReason)
+    const chats: string[] = []
+    if (allowed !== 'completed') {
+      if (!alreadyFinished) this.db.prepare('UPDATE lt_goals SET execution_epoch = execution_epoch + 1 WHERE id = ?').run(id)
+      const tasks = this.tasks(id)
+      for (const task of tasks) {
+        const claim = this.provider.getTaskDetail(task.id, { activityLimit: 0 }).activeClaim
+        if (claim && (task.status === 'in_progress' || task.status === 'blocked')) {
+          const actor = { kind: 'agent' as const, actorId: claim.agentId, sessionId: claim.sessionId, agentId: claim.agentId }
+          try { this.provider.releaseClaim(task.id, this.provider.getTask(task.id).version, `目标收束：${finishReason}`, actor) }
+          catch (error) { this.note('claim.release_failed', { taskId: task.id, error: String(error) }) }
+        }
+        const attempts = this.db.prepare(`SELECT * FROM lt_attempts WHERE task_id = ? AND status IN ('running','needs_recovery','pause_resume','paused')`).all(task.id) as Row[]
+        for (const attempt of attempts) {
+          if (attempt['cursor_chat_id']) chats.push(String(attempt['cursor_chat_id']))
+          this.db.prepare(`UPDATE lt_attempts SET status = 'interrupted', ended_at = ? WHERE id = ? AND ended_at IS NULL`).run(this.now(), String(attempt['id']))
+        }
+      }
+      this.db.prepare(`UPDATE lt_runs SET state = 'interrupted', ended_at = ?, last_event = 'interrupted', error = ? WHERE long_term_id = ? AND role != 'owner' AND state = 'running'`).run(this.now(), finishReason, id)
+      this.db.prepare(`UPDATE lt_commands SET status = 'failed' WHERE long_term_id = ? AND status = 'pending'`).run(id)
+      this.reserved.delete(id)
+    }
+    this.onGoalFinished?.(id, finishReason, chats)
     this.releaseLease(id, sessionId)
-    this.note('goal.finished', { id, status: allowed, report })
+    this.note('goal.finished', { id, status: allowed, report, reason: finishReason })
   }
 
   completionProblems(id: string, report: string): string[] {
@@ -746,6 +771,19 @@ export class LongTermStore {
         if (check) return { taskId: task.id, submissionId: String(row['id']), reviewId: String(row['review_id']), verdict: String(check.verdict), evidenceRefs: check.evidenceRefs as unknown[], location: String(check.location) }
     }
     return null
+  }
+
+  goalOutcome(id: string): 'not_formed' | 'achieved' | 'partial' | 'not_achieved' | 'historical_unknown' {
+    const goal = this.goal(id)
+    const terminal = ['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))
+    const contract = goal['contract_json'] ? JSON.parse(String(goal['contract_json'])) as GoalContract : null
+    if (!contract?.criteria?.length) return terminal ? 'historical_unknown' : 'not_formed'
+    if (!terminal) return 'not_formed'
+    const report = String(goal['final_report'] ?? '')
+    if (String(goal['status']) === 'completed' && this.completionProblems(id, report).length === 0) return 'achieved'
+    const satisfied = contract.criteria.filter(item => this.criterionEvidence(id, item.id)).length
+    if (satisfied > 0) return 'partial'
+    return 'not_achieved'
   }
 
   submitFromCaller(chatId: string, body: unknown): { submissionId: string, recovered: boolean, accepted: boolean, violations: string[] } {
@@ -1099,7 +1137,7 @@ export class LongTermStore {
 
   finishRun(runId: string, state: string, error?: string, trace?: { prompt?: string, output?: string, tools?: unknown[], sessionId?: string, fromSeq?: number, toSeq?: number, unavailable?: string }): void {
     const span = trace ? { sessionId: trace.sessionId ?? null, fromSeq: trace.fromSeq ?? null, toSeq: trace.toSeq ?? null, unavailable: trace.unavailable ?? null } : null
-    this.db.prepare('UPDATE lt_runs SET state = ?, ended_at = ?, last_event = ?, error = ?, prompt_sha = ?, output_excerpt = ?, tool_json = ?, trace_json = ?, session_id = COALESCE(?, session_id) WHERE id = ?').run(
+    this.db.prepare("UPDATE lt_runs SET state = ?, ended_at = ?, last_event = ?, error = ?, prompt_sha = ?, output_excerpt = ?, tool_json = ?, trace_json = ?, session_id = COALESCE(?, session_id) WHERE id = ? AND state = 'running'").run(
       state, this.now(), state, error ?? null,
       trace?.prompt ? createHash('sha256').update(trace.prompt).digest('hex').slice(0, 16) : null,
       trace?.output ? trace.output.slice(0, 500) : null,
@@ -1599,6 +1637,7 @@ export class LongTermStore {
       goal: goal['goal'],
       createdBy: goal['created_by'],
       status: goal['status'],
+      outcome: this.goalOutcome(id),
       workspace: goal['workspace'],
       pinnedAt: goal['pinned_at'] == null ? null : Number(goal['pinned_at']),
       archivedAt: goal['archived_at'] == null ? null : Number(goal['archived_at']),
