@@ -38,6 +38,12 @@ interface SubagentResult {
   stopReason?: string
 }
 
+export function modelRouteOptions(route: string): { provider?: string, model: string } {
+  if (route === 'step-5' || route === 'step/step-5') return { provider: 'step', model: 'step-5' }
+  if (route === 'deepseek-v4-flash' || route === 'bupt/deepseek-v4-flash' || route === 'step/deepseek-v4-flash') return { provider: 'bupt', model: 'deepseek-v4-flash' }
+  return { model: route }
+}
+
 export interface DshServices {
   jobs?: {
     attachController(name: string): () => void
@@ -697,7 +703,7 @@ class DshRoleModel implements RoleModel {
       cwd: turn.cwd,
       signal,
       delivery: 'caller',
-      agentOptions: turn.modelRoute === 'step-5' ? { provider: 'step', model: 'deepseek-v4-flash' } : { model: turn.modelRoute },
+      agentOptions: modelRouteOptions(turn.modelRoute),
     })
     let stop = (): void => {}
     try {
