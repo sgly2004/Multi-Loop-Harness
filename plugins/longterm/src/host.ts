@@ -221,6 +221,19 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     },
   })
   ctx.connection.fetch.register({
+    path: '/api/longterm/contract',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async request => {
+      try {
+        const body = await request.json() as { id?: string, actorId?: string, expectedVersion?: number, contract?: GoalContract, reason?: string }
+        if (!body.id || !body.contract || typeof body.expectedVersion !== 'number') throw new LoopError('CONTRACT', '需要目标、当前版本和新合同')
+        app.store.reviseGoalContract(body.id, body.actorId || 'user:local', body.expectedVersion, body.contract, String(body.reason ?? ''))
+        return json({ id: body.id, version: body.contract.version })
+      } catch (error) { return json({ error: error instanceof Error ? error.message : String(error) }, 400) }
+    },
+  })
+  ctx.connection.fetch.register({
     path: '/api/longterm/run',
     methods: ['POST'],
     requestBody: 'buffered',

@@ -345,7 +345,7 @@ export class LongTermStore {
   reviseGoalContract(id: string, actorId: string, expectedVersion: number, next: GoalContract, reason: string): void {
     const goal = this.goal(id)
     if (actorId !== String(goal['created_by']) || actorId === String(goal['owner_session_id']) || actorId === String(goal['dsh_session_id'])) throw new LoopError('AUTH', '只有创建目标的用户可以授权修改合同')
-    this.requireActive(id)
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) throw new LoopError('STOPPED', '已结束的目标不能修改合同')
     const current = goal['contract_json'] ? JSON.parse(String(goal['contract_json'])) as GoalContract : null
     if (!current || current.version !== expectedVersion) throw new LoopError('STALE', '合同版本已变化或历史合同未结构化')
     if (!reason.trim() || next.version !== current.version + 1 || !next.destination?.trim() || !Array.isArray(next.criteria) || !next.criteria.length || next.criteria.some(item => !item || typeof item.id !== 'string' || !item.id.trim() || typeof item.text !== 'string' || !item.text.trim()) || new Set(next.criteria.map(item => item.id)).size !== next.criteria.length) throw new LoopError('CONTRACT', '新合同须有授权原因、递增版本、目标和唯一非空条款')
@@ -1597,6 +1597,7 @@ export class LongTermStore {
       id,
       title: goal['title'],
       goal: goal['goal'],
+      createdBy: goal['created_by'],
       status: goal['status'],
       workspace: goal['workspace'],
       pinnedAt: goal['pinned_at'] == null ? null : Number(goal['pinned_at']),

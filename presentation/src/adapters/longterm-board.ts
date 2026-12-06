@@ -52,6 +52,7 @@ export type BoardGoalView = {
   id: string;
   title?: string;
   goal?: string;
+  createdBy?: string;
   status?: string;
   workspace?: string;
   pinnedAt?: number | null;
@@ -72,7 +73,7 @@ export type BoardGoalView = {
   inProgress?: { id: string; identifier?: string; title?: string; phase?: string }[];
   tasks?: BoardTask[];
   milestones?: { id: string; title: string; status: string; criteria?: string; objective?: string; report?: { body?: string; taskIds?: string[] }; createdAt?: number; updatedAt?: number }[];
-  contract?: { version: number; destination: string; background: string; constraints: string; deliverables: string; allowedConclusions: string; criteria: { id: string; text: string }[] } | null;
+  contract?: { version: number; destination: string; background: string; constraints: string; deliverables: string; allowedConclusions: string; criteria: { id: string; text: string; allowNotApplicable?: boolean }[] } | null;
   acceptanceProblems?: string[];
   criterionEvidence?: Record<string, { taskId: string; submissionId: string; reviewId: string; verdict: string; evidenceRefs: string[]; location: string } | null>;
   runs?: unknown[];

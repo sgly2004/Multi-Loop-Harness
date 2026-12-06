@@ -3,6 +3,7 @@ import { fetchBoard, LOCAL_LONGTERM_ORG_ID, resolveBoardGoal } from "@/adapters/
 import { nativeHost } from "@/host/native";
 import { PageSkeleton } from "@/components/PageSkeleton";
 import { LongTermOverviewTab } from "@/features/long-term/LongTermOverviewTab";
+import { LongTermContractDialog } from "@/features/long-term/LongTermContractDialog";
 import { LongTermRoadmapTab } from "@/features/long-term/LongTermRoadmapTab";
 import { queryKeys } from "@/lib/queryKeys";
 import { useSearchParams } from "@/lib/router";
@@ -142,6 +143,7 @@ export function LongTermDetailPane({ longTermId }: { longTermId: string }) {
           <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" disabled={busy || terminal || paused} onClick={() => { void control("/api/longterm/pause"); }}>暂停</button>
           <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" disabled={busy || !paused} onClick={() => { void control("/api/longterm/resume"); }}>继续</button>
           <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" onClick={openOwner}>Owner 会话</button>
+          {goal && <LongTermContractDialog goal={goal} />}
           <span className="text-xs text-muted-foreground">{paused ? "已暂停" : goal?.status || ""}{sessionId ? ` · ${sessionId}` : ""}{runtimeMessage ? ` · ${runtimeMessage}` : ""}</span>
         </div>
       </div>
