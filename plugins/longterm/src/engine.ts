@@ -67,13 +67,13 @@ export class LongTermEngine {
   /** 启动这一轮已经就绪的任务并立即返回。完成时通过 onTerminal 通知，不把调用方留在任务里。 */
   launch(goalId: string, model: RoleModel): string[] {
     const status = String(this.store.goal(goalId)['status'])
-    if (TERMINAL.has(status)) return []
+    if (status === 'paused' || TERMINAL.has(status)) return []
     const wave = this.waves.get(goalId) ?? new Set<string>()
     const live = this.running.get(goalId)
     const started: string[] = []
     for (const task of this.store.tasks(goalId)) {
-      if (live?.has(task.id)) continue
-      if (task.status === 'in_review' || this.store.needsRecovery(task.id) || this.store.ready(goalId).some(item => item.id === task.id)) {
+      if (live?.has(task.id) || this.store.userPaused(task.id)) continue
+      if (task.status === 'in_review' || this.store.needsRecovery(task.id) || this.store.needsPauseResume(task.id) || this.store.ready(goalId).some(item => item.id === task.id)) {
         wave.add(task.id)
         started.push(task.id)
       }
@@ -91,6 +91,7 @@ export class LongTermEngine {
 
   async run(goalId: string, model: RoleModel, maxTicks = 12): Promise<unknown> {
     this.store.recover(goalId)
+    if (String(this.store.goal(goalId)['status']) === 'paused') return this.store.view(goalId)
     for (let tick = 0; tick < maxTicks; tick += 1) {
       const status = String(this.store.goal(goalId)['status'])
       if (TERMINAL.has(status)) return this.store.view(goalId)
@@ -130,7 +131,7 @@ export class LongTermEngine {
 
   private fireFallback(goalId: string): void {
     const raw = this.store.goal(goalId)['wait_json']
-    if (!raw) return
+    if (!raw || String(this.store.goal(goalId)['status']) === 'paused') return
     const wait = JSON.parse(String(raw)) as { at: number, reason: string, fired?: boolean }
     if (wait.fired || this.store.now() < wait.at) return
     this.store.enqueue(goalId, 'timer.fallback', { reason: wait.reason }, `timer:${wait.at}`)
@@ -140,7 +141,7 @@ export class LongTermEngine {
 
   private async ownerTick(goalId: string, model: RoleModel): Promise<'busy' | 'done'> {
     const goal = this.store.goal(goalId)
-    if (TERMINAL.has(String(goal['status']))) return 'done'
+    if (String(goal['status']) === 'paused' || TERMINAL.has(String(goal['status']))) return 'done'
     const session = String(goal['owner_session_id'])
     if (!this.store.acquireLease(goalId, session)) {
       this.store.note('owner.queued', { goalId })
@@ -196,7 +197,7 @@ export class LongTermEngine {
 
   private stopped(goalId: string, epoch: number): boolean {
     const goal = this.store.goal(goalId)
-    return String(goal['status']) === 'cancelled' || Number(goal['execution_epoch']) !== epoch
+    return String(goal['status']) === 'cancelled' || String(goal['status']) === 'paused' || Number(goal['execution_epoch']) !== epoch
   }
 
   private async apply(goalId: string, session: string, decision: OwnerDecision, epoch: number): Promise<void> {
@@ -231,7 +232,7 @@ export class LongTermEngine {
           rationale: String(action['rationale'] ?? ''),
           dependsOn: asIds(action['dependsOn']).map(token => resolveRef(this.store, goalId, token)),
           attemptBudget: typeof action['attemptBudget'] === 'number' ? action['attemptBudget'] : undefined,
-          metrics: Array.isArray(action['metrics']) ? action['metrics'].map(item => String(item)) : undefined,
+          metrics: Array.isArray(action['metrics']) ? action['metrics'] : undefined,
           verificationPlan: action['verificationPlan'] ? String(action['verificationPlan']) : undefined,
           executor: asRole(action['executor']),
           reviewer: asRole(action['reviewer']),
@@ -304,11 +305,12 @@ export class LongTermEngine {
     const launch = () => {
       const mandate = this.store.mandate(goalId)
       const room = mandate.concurrency - inflight.size
-      if (room <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
+      if (room <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status'])) || String(this.store.goal(goalId)['status']) === 'paused') return
       for (const task of this.store.tasks(goalId)) {
-        if ((task.status === 'in_progress' && this.store.needsRecovery(task.id)) || this.store.canRetryReview(task.id)) wave.add(task.id)
+        if (this.store.userPaused(task.id)) continue
+        if ((task.status === 'in_progress' && (this.store.needsRecovery(task.id) || this.store.needsPauseResume(task.id))) || this.store.canRetryReview(task.id)) wave.add(task.id)
       }
-      const ready = this.store.tasks(goalId).filter(task => wave.has(task.id) && !started.has(task.id) && (this.store.ready(goalId).some(item => item.id === task.id) || this.store.needsRecovery(task.id) || this.store.canRetryReview(task.id))).slice(0, room)
+      const ready = this.store.tasks(goalId).filter(task => !this.store.userPaused(task.id) && wave.has(task.id) && !started.has(task.id) && (this.store.ready(goalId).some(item => item.id === task.id) || this.store.needsRecovery(task.id) || this.store.needsPauseResume(task.id) || this.store.canRetryReview(task.id))).slice(0, room)
       for (const task of ready) {
         const reviewing = this.store.canRetryReview(task.id)
         if (!this.takeSlot(goalId, task.id, reviewing ? 1 : 2)) return
@@ -346,7 +348,8 @@ export class LongTermEngine {
     const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
     const workspace = String(this.store.goal(goalId)['workspace'])
     const recovering = this.store.needsRecovery(taskId)
-    if (!recovering) {
+    const pauseResume = this.store.needsPauseResume(taskId)
+    if (!recovering && !pauseResume) {
       try {
         skillBlock(executor.skills)
         assertInputRefs(executor.inputRefs ?? [])
@@ -359,7 +362,7 @@ export class LongTermEngine {
     }
     let claimed: { attemptId: string, sessionId: string, dir: string, chatId?: string }
     try {
-      claimed = recovering ? this.store.reopenAttempt(taskId) : { ...this.store.claimExecutor(goalId, taskId), chatId: undefined }
+      claimed = pauseResume ? this.store.reopenPaused(taskId) : recovering ? this.store.reopenAttempt(taskId) : { ...this.store.claimExecutor(goalId, taskId), chatId: undefined }
     } catch (error) {
       this.store.release(goalId, 2)
       const message = error instanceof Error ? error.message : String(error)
@@ -369,7 +372,7 @@ export class LongTermEngine {
     const mandate = this.store.mandate(goalId)
     const attemptNo = Number((this.store.db.prepare('SELECT n FROM lt_attempts WHERE id = ?').get(claimed.attemptId) as { n: number }).n)
     const prior = this.store.db.prepare(`SELECT defects_json FROM lt_reviews WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`).get(taskId) as { defects_json?: string } | undefined
-    const resume = recovering ? claimed.chatId : (attemptNo > 1 ? this.store.previousExecutorChat(taskId) ?? undefined : undefined)
+    const resume = recovering || pauseResume ? claimed.chatId : (attemptNo > 1 ? this.store.previousExecutorChat(taskId) ?? undefined : undefined)
     let unused = 2
     let runId: string | undefined
     let prompt = ''
@@ -389,6 +392,7 @@ export class LongTermEngine {
     try {
       take()
       prompt = executorPrompt(this.store, taskId, executor, claimed.dir, workspace, attemptNo, prior?.defects_json, resume)
+      if (pauseResume) prompt += '\n这是同一次执行被用户暂停后的继续，保留原会话和已有文件，不是新的语义返工。'
       if (recovering) {
         const last = this.store.db.prepare('SELECT error FROM lt_runs WHERE attempt_id = ? AND error IS NOT NULL ORDER BY rowid DESC LIMIT 1').get(claimed.attemptId) as { error?: string } | undefined
         if (last?.error) prompt += `\n上一次提交没有被接受：${last.error}。按这些缺陷补齐后再次提交。`

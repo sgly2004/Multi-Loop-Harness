@@ -4,7 +4,7 @@ import { registerMemoryTools } from '../../memory/src/index.ts'
 import { registerSecretaryTools } from '../../super-agent/src/index.ts'
 import { LoopError } from './errors.ts'
 import { arm, dispatchGoal, runtime, startRun, stopGoal, type LongTermConfig } from './host.ts'
-import { LongTermStore, type GoalMap, type RoleSpec } from './store.ts'
+import { LongTermStore, normalizeMetrics, type GoalMap, type RoleSpec } from './store.ts'
 
 interface ToolHost {
   tools: { register: (tool: unknown) => void }
@@ -101,8 +101,8 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
     },
     output,
     execute: (args, exec) => guard(exec, String(args.id), session => {
-      const metrics = Array.isArray(args.metrics) ? args.metrics.map(String) : []
-      if (!metrics.length || metrics.some(item => !item.trim())) throw new LoopError('CONTRACT', '创建任务必须给出同一份验收指标 metrics')
+      const metrics = normalizeMetrics(args.metrics)
+      if (!metrics.length || metrics.some(item => typeof item === 'string' ? !item.trim() : item == null)) throw new LoopError('CONTRACT', '创建任务必须给出同一份验收指标 metrics')
       if (typeof args.verificationPlan !== 'string') throw new LoopError('CONTRACT', '必须明确写出 verificationPlan，没有单独验收方案时传空字符串')
       return app.store.createTask(String(args.id), session, {
         title: String(args.title),
@@ -143,7 +143,7 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
     },
     output,
     execute: (args, exec) => guard(exec, String(args.id), session => {
-      const metrics = Array.isArray(args.metrics) ? args.metrics.map(String) : []
+      const metrics = normalizeMetrics(args.metrics)
       app.store.confirmContract(String(args.id), session, String(args.taskId), metrics, String(args.verificationPlan))
       return { confirmed: args.taskId }
     }),

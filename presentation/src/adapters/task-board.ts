@@ -18,7 +18,8 @@ export type LongTermTaskRecord = {
   reviews?: unknown[];
   runs?: unknown[];
   activity?: unknown[];
-  metrics?: string[] | null;
+  metrics?: unknown[] | null;
+  userPaused?: boolean;
   metricsConflict?: boolean;
   verificationPlan?: string | null;
   rationale?: string;

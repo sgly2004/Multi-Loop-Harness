@@ -203,6 +203,23 @@ CREATE TABLE IF NOT EXISTS lt_decision_history (
 );
 `
 
+function metricLine(item: unknown): string {
+  if (typeof item === 'string') return item
+  if (item && typeof item === 'object') return JSON.stringify(item)
+  return String(item ?? '')
+}
+
+export function normalizeMetrics(value: unknown): unknown[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap(item => {
+    if (item == null) return []
+    if (typeof item === 'string') return item.trim() ? [item] : []
+    if (typeof item === 'number' || typeof item === 'boolean') return [String(item)]
+    if (typeof item === 'object') return [item]
+    return [String(item)]
+  })
+}
+
 export class LongTermStore {
   readonly provider: SqliteTaskboardProvider
   readonly db: DatabaseSync
@@ -246,6 +263,10 @@ export class LongTermStore {
       'ALTER TABLE lt_task_meta ADD COLUMN metrics_json TEXT',
       'ALTER TABLE lt_task_meta ADD COLUMN verification_plan TEXT',
       'ALTER TABLE lt_task_meta ADD COLUMN metrics_conflict INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE lt_task_meta ADD COLUMN user_paused INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE lt_goals ADD COLUMN pause_json TEXT',
+      'ALTER TABLE lt_goals ADD COLUMN pinned_at INTEGER',
+      'ALTER TABLE lt_goals ADD COLUMN archived_at INTEGER',
     ]) {
       try { this.db.exec(sql) } catch { /* column already exists */ }
     }
@@ -473,6 +494,111 @@ export class LongTermStore {
     this.db.prepare('UPDATE lt_goals SET empty_streak = 0 WHERE id = ?').run(id)
   }
 
+  pauseGoal(id: string, actor: string): { tasks: string[], held: string[] } {
+    this.requireOwnerOrHuman(id, actor)
+    const status = String(this.goal(id)['status'])
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(status)) throw new LoopError('STOPPED', `目标状态 ${status}，不能暂停`)
+    if (status === 'paused') {
+      const saved = this.pauseRecord(id)
+      return { tasks: saved.tasks, held: saved.held }
+    }
+    const tasks: string[] = []
+    const held: string[] = []
+    for (const task of this.tasks(id)) {
+      const meta = this.meta(task.id)
+      if (Number(meta['user_paused']) === 1) {
+        held.push(task.id)
+        continue
+      }
+      if (['done', 'canceled'].includes(task.status)) continue
+      const open = this.db.prepare(`SELECT id FROM lt_attempts WHERE task_id = ? AND status IN ('running', 'needs_recovery', 'pause_resume')`).all(task.id) as Row[]
+      if (open.length === 0 && task.status !== 'in_progress' && task.status !== 'in_review') continue
+      this.db.prepare(`UPDATE lt_attempts SET status = 'paused', ended_at = NULL WHERE task_id = ? AND status IN ('running', 'needs_recovery', 'pause_resume')`).run(task.id)
+      tasks.push(task.id)
+    }
+    const record = { at: this.now(), actor, tasks, held }
+    this.db.prepare(`UPDATE lt_goals SET status = 'paused', pause_json = ?, updated_at = ? WHERE id = ?`).run(JSON.stringify(record), this.now(), id)
+    this.note('goal.paused', record)
+    return { tasks, held }
+  }
+
+  resumeGoal(id: string, actor: string): { tasks: string[], held: string[] } {
+    this.requireOwnerOrHuman(id, actor)
+    if (String(this.goal(id)['status']) !== 'paused') throw new LoopError('STATE', '目标不在暂停中')
+    const saved = this.pauseRecord(id)
+    for (const taskId of saved.tasks) {
+      if (Number(this.meta(taskId)['user_paused']) === 1) continue
+      this.db.prepare(`UPDATE lt_attempts SET status = 'pause_resume' WHERE task_id = ? AND status = 'paused'`).run(taskId)
+    }
+    this.db.prepare(`UPDATE lt_goals SET status = 'active', pause_json = NULL, updated_at = ? WHERE id = ?`).run(this.now(), id)
+    this.note('goal.resumed', { id, tasks: saved.tasks, held: saved.held })
+    return { tasks: saved.tasks, held: saved.held }
+  }
+
+  pauseTask(goalId: string, taskId: string, actor: string): string[] {
+    this.requireOwnerOrHuman(goalId, actor)
+    const status = String(this.goal(goalId)['status'])
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(status)) throw new LoopError('STOPPED', `目标状态 ${status}，不能暂停任务`)
+    const task = this.provider.getTask(taskId)
+    if (String(this.meta(taskId)['long_term_id']) !== goalId) throw new LoopError('NOT_FOUND', '任务不属于这个目标')
+    if (['done', 'canceled'].includes(task.status)) throw new LoopError('STATE', '已结束的任务不能暂停')
+    this.db.prepare('UPDATE lt_task_meta SET user_paused = 1 WHERE task_id = ?').run(taskId)
+    this.db.prepare(`UPDATE lt_attempts SET status = 'paused', ended_at = NULL WHERE task_id = ? AND status IN ('running', 'needs_recovery', 'pause_resume')`).run(taskId)
+    this.note('task.paused', { goalId, taskId, actor })
+    return this.taskChats(taskId)
+  }
+
+  resumeTask(goalId: string, taskId: string, actor: string): void {
+    this.requireOwnerOrHuman(goalId, actor)
+    if (String(this.goal(goalId)['status']) === 'paused') throw new LoopError('PAUSED', '目标仍暂停，先恢复目标')
+    if (String(this.meta(taskId)['long_term_id']) !== goalId) throw new LoopError('NOT_FOUND', '任务不属于这个目标')
+    this.db.prepare('UPDATE lt_task_meta SET user_paused = 0 WHERE task_id = ?').run(taskId)
+    this.db.prepare(`UPDATE lt_attempts SET status = 'pause_resume' WHERE task_id = ? AND status = 'paused'`).run(taskId)
+    this.note('task.resumed', { goalId, taskId, actor })
+  }
+
+  userPaused(taskId: string): boolean {
+    return Number(this.meta(taskId)['user_paused'] ?? 0) === 1
+  }
+
+  needsPauseResume(taskId: string): boolean {
+    if (this.userPaused(taskId)) return false
+    const row = this.db.prepare(`SELECT status FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
+    return row?.['status'] === 'pause_resume'
+  }
+
+  reopenPaused(taskId: string): { attemptId: string, sessionId: string, dir: string, chatId?: string } {
+    const row = this.db.prepare(`SELECT * FROM lt_attempts WHERE task_id = ? AND role = 'executor' AND status = 'pause_resume' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
+    if (!row) throw new LoopError('STATE', '没有暂停后可继续的执行')
+    this.db.prepare(`UPDATE lt_attempts SET status = 'running' WHERE id = ?`).run(String(row['id']))
+    const chat = row['cursor_chat_id'] ? String(row['cursor_chat_id']) : undefined
+    return { attemptId: String(row['id']), sessionId: String(row['session_id']), dir: this.attemptDir(String(this.goal(String(this.meta(taskId)['long_term_id']))['workspace']), String(row['id'])), chatId: chat }
+  }
+
+  organize(id: string, patch: { pinned?: boolean, archived?: boolean }): { pinnedAt: number | null, archivedAt: number | null } {
+    this.goal(id)
+    if (typeof patch.pinned === 'boolean') {
+      this.db.prepare('UPDATE lt_goals SET pinned_at = ?, updated_at = ? WHERE id = ?').run(patch.pinned ? this.now() : null, this.now(), id)
+    }
+    if (typeof patch.archived === 'boolean') {
+      this.db.prepare('UPDATE lt_goals SET archived_at = ?, updated_at = ? WHERE id = ?').run(patch.archived ? this.now() : null, this.now(), id)
+    }
+    const row = this.goal(id)
+    this.note('goal.organized', { id, pinned: patch.pinned, archived: patch.archived })
+    return { pinnedAt: row['pinned_at'] == null ? null : Number(row['pinned_at']), archivedAt: row['archived_at'] == null ? null : Number(row['archived_at']) }
+  }
+
+  clearSchedule(id: string): void {
+    this.db.prepare('UPDATE lt_goals SET dsh_schedule_id = NULL, updated_at = ? WHERE id = ?').run(this.now(), id)
+  }
+
+  private pauseRecord(id: string): { tasks: string[], held: string[] } {
+    const raw = this.goal(id)['pause_json']
+    if (!raw) return { tasks: [], held: [] }
+    const parsed = JSON.parse(String(raw)) as { tasks?: string[], held?: string[] }
+    return { tasks: parsed.tasks ?? [], held: parsed.held ?? [] }
+  }
+
   stop(id: string, sessionId: string): void {
     this.requireOwnerOrHuman(id, sessionId)
     const epoch = Number(this.goal(id)['execution_epoch']) + 1
@@ -566,7 +692,7 @@ export class LongTermStore {
     rationale: string
     dependsOn?: string[]
     attemptBudget?: number
-    metrics?: string[]
+    metrics?: unknown[]
     verificationPlan?: string
     executor: RoleSpec
     reviewer: RoleSpec
@@ -598,7 +724,7 @@ export class LongTermStore {
     const executorJson = { ...input.executor, resolvedSkills: resolved.filter(item => item.skill).map(item => item.skill as ResolvedSkill) }
     const executorMetrics = input.executor.acceptanceCriteria ?? []
     const reviewerMetrics = input.reviewer.acceptanceCriteria ?? []
-    const metrics = input.metrics ?? (JSON.stringify(executorMetrics) === JSON.stringify(reviewerMetrics) ? executorMetrics : undefined)
+    const metrics = input.metrics ? normalizeMetrics(input.metrics) : (JSON.stringify(executorMetrics) === JSON.stringify(reviewerMetrics) ? executorMetrics : undefined)
     const conflict = input.metrics ? 0 : (executorMetrics.length || reviewerMetrics.length) && JSON.stringify(executorMetrics) !== JSON.stringify(reviewerMetrics) ? 1 : 0
     this.db.prepare(`INSERT INTO lt_task_meta(task_id, long_term_id, kind, method, objective, rationale, executor_json, reviewer_json, attempt_budget, contract_version, execution_epoch, skill_block, created_at, metrics_json, verification_plan, metrics_conflict)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`).run(
@@ -676,19 +802,20 @@ export class LongTermStore {
     else this.removeHardDep(id, toId, fromId)
   }
 
-  confirmContract(id: string, sessionId: string, taskId: string, metrics: string[], verificationPlan: string): void {
+  confirmContract(id: string, sessionId: string, taskId: string, metrics: unknown[], verificationPlan: string): void {
     this.requireOwner(id, sessionId)
     const meta = this.meta(taskId)
     if (String(meta['long_term_id']) !== id) throw new LoopError('AUTH', '不能改别的目标的合同')
-    if (!metrics.length || metrics.some(item => !item.trim())) throw new LoopError('CONTRACT', '确认合同时至少要有一条验收指标')
+    const normalized = normalizeMetrics(metrics)
+    if (!normalized.length) throw new LoopError('CONTRACT', '确认合同时至少要有一条验收指标')
     const task = this.provider.getTask(taskId)
     if (task.status === 'in_progress' || task.status === 'in_review' || task.status === 'done' || task.status === 'canceled') {
       throw new LoopError('STATE', '任务正在执行、正在验收或已经结束，不能改合同。这一轮继续用提交绑定的版本。')
     }
     this.db.prepare('UPDATE lt_task_meta SET metrics_json = ?, verification_plan = ?, metrics_conflict = 0, contract_version = contract_version + 1 WHERE task_id = ?').run(
-      JSON.stringify(metrics), verificationPlan, taskId,
+      JSON.stringify(normalized), verificationPlan, taskId,
     )
-    this.note('contract.confirmed', { taskId, metrics })
+    this.note('contract.confirmed', { taskId, metrics: normalized })
   }
 
   private ensureHardDep(goalId: string, taskId: string, fromId: string): void {
@@ -715,7 +842,7 @@ export class LongTermStore {
     const meta = this.meta(taskId)
     const objective = String(meta['objective'])
     const plan = meta['verification_plan'] == null ? null : String(meta['verification_plan'])
-    if (meta['metrics_json']) return { objective, metrics: JSON.parse(String(meta['metrics_json'])) as string[], conflict: false, plan }
+    if (meta['metrics_json']) return { objective, metrics: (JSON.parse(String(meta['metrics_json'])) as unknown[]).map(metricLine), conflict: false, plan }
     const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
     const reviewer = JSON.parse(String(meta['reviewer_json'])) as RoleSpec
     const left = executor.acceptanceCriteria ?? []
@@ -773,6 +900,7 @@ export class LongTermStore {
 
   ready(id: string): TaskboardTask[] {
     return this.tasks(id).filter(task => {
+      if (this.userPaused(task.id)) return false
       if (task.status !== 'todo' && task.status !== 'backlog') return false
       if (this.blockers(task.id).length > 0) return false
       if (this.meta(task.id)['skill_block']) return false
@@ -943,6 +1071,8 @@ export class LongTermStore {
   markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交'): 'recover' | 'blocked' {
     const attempt = this.attempt(attemptId)
     if (String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '会话不匹配')
+    const goalId = String(this.meta(taskId)['long_term_id'])
+    if (String(this.goal(goalId)['status']) === 'paused' || this.userPaused(taskId) || ['paused', 'pause_resume'].includes(String(attempt['status']))) return 'recover'
     if (this.db.prepare('SELECT id FROM lt_submissions WHERE attempt_id = ?').get(attemptId)) return 'blocked'
     const used = Number(attempt['recovery_count'] ?? 0)
     if (used < 2 && this.provider.getTask(taskId).status === 'in_progress') {
@@ -1340,6 +1470,10 @@ export class LongTermStore {
       title: goal['title'],
       goal: goal['goal'],
       status: goal['status'],
+      workspace: goal['workspace'],
+      pinnedAt: goal['pinned_at'] == null ? null : Number(goal['pinned_at']),
+      archivedAt: goal['archived_at'] == null ? null : Number(goal['archived_at']),
+      pause: goal['pause_json'] ? JSON.parse(String(goal['pause_json'])) : null,
       ownerSessionId: goal['owner_session_id'],
       dshSessionId: goal['dsh_session_id'] ?? null,
       dshJobId: goal['dsh_job_id'] ?? null,
@@ -1435,8 +1569,9 @@ export class LongTermStore {
         id: link.fromId, reason: link.reason, blocks: link.blocks,
       })),
       blocking: blocking.map(item => item.targetTaskId),
-      metrics: meta['metrics_json'] ? JSON.parse(String(meta['metrics_json'])) as string[] : null,
+      metrics: meta['metrics_json'] ? JSON.parse(String(meta['metrics_json'])) as unknown[] : null,
       metricsConflict: this.contractView(task.id).conflict,
+      userPaused: Number(meta['user_paused'] ?? 0) === 1,
       verificationPlan: meta['verification_plan'] ? String(meta['verification_plan']) : null,
       runs: (this.db.prepare('SELECT id, role, attempt_id, state, error, model_route, session_id FROM lt_runs WHERE task_id = ? ORDER BY started_at').all(task.id) as Row[]).map(row => ({
         id: row['id'], role: row['role'], attemptId: row['attempt_id'], state: row['state'], error: row['error'], model: row['model_route'], sessionId: row['session_id'],
@@ -1556,6 +1691,7 @@ export class LongTermStore {
 
   private requireActive(id: string): void {
     const status = String(this.goal(id)['status'])
+    if (status === 'paused') throw new LoopError('PAUSED', '目标已暂停，不再派发')
     if (status === 'cancelled' || status === 'completed' || status === 'exhausted' || status === 'failed') {
       throw new LoopError('STOPPED', `目标状态 ${status}，不再派发`)
     }

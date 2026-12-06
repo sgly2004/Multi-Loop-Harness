@@ -1,3 +1,4 @@
+import { formatMetrics } from "@/adapters/metric-text";
 import { taskToKanbanIssue, type LongTermTaskRecord } from "@/adapters/task-board";
 import { IssuesList } from "@/components/IssuesList";
 import { PriorityIcon } from "@/components/PriorityIcon";
@@ -202,6 +203,7 @@ function TaskDetail({ task, issue, error, loaded }: { task: LongTermTaskRecord |
             {task.longTermTitle ? <span>{task.longTermTitle}</span> : null}
           </div>
           <h2 className="text-xl font-bold">{task.title || "未命名"}</h2>
+          <TaskRuntime task={task} />
         </section>
         <aside className="issue-detail-rail min-w-0">
           <div className="issue-detail-properties-panel divide-y divide-[color:var(--border-soft)] overflow-hidden rounded-lg border border-[color:var(--border-soft)]" data-testid="issue-detail-sidebar">
@@ -214,9 +216,9 @@ function TaskDetail({ task, issue, error, loaded }: { task: LongTermTaskRecord |
           </div>
         </aside>
         <div className="issue-detail-body min-w-0 space-y-6" data-testid="issue-detail-primary-content">
-          <TextSection title="要解决的问题" text={task.objective} empty="这条任务没有目标正文。" />
+          <TextSection title="要解决的问题" text={task.objective ?? ""} empty="这条任务没有目标正文。" />
           <TextSection title="为什么做" text={task.rationale ?? ""} empty="还没有写下理由。" />
-          <TextSection title="验收指标" text={(task.metrics ?? []).join("\n")} empty={task.metricsConflict ? "旧任务的两套指标不一致，没有合并。" : "还没有单独的验收指标。"} />
+          <TextSection title="验收指标" text={formatMetrics(task.metrics)} empty={task.metricsConflict ? "旧任务的两套指标不一致，没有合并。" : "还没有单独的验收指标。"} />
           <TextSection title="验收方案" text={task.verificationPlan ?? ""} empty="没有单独的验收方案。执行者的上下文不包含这一段。" />
           <AttemptChain task={task} />
           <TextSection title="Owner 结论" text={evaluationText(task.evaluation)} empty="执行通过还不等于问题成立。Owner 还没有写下贡献。" />
@@ -234,6 +236,39 @@ function TaskDetail({ task, issue, error, loaded }: { task: LongTermTaskRecord |
           </details>
         </div>
       </div>
+    </div>
+  );
+}
+
+function TaskRuntime({ task }: { task: LongTermTaskRecord }) {
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const terminal = ["done", "canceled", "cancelled", "accepted"].includes(task.status || "");
+  async function send(path: "/api/longterm/pause" | "/api/longterm/resume") {
+    setBusy(true);
+    setMessage("");
+    try {
+      const response = await fetch(path, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: task.longTermId, taskId: task.id, actorId: "user:local" }),
+      });
+      const body = await response.json() as { error?: string, status?: string };
+      if (!response.ok) throw new Error(body.error || "操作失败");
+      setMessage(body.status === "paused" ? "已暂停这一轮。恢复时仍用同一合同和同一次尝试。" : "已恢复同一合同和同一次尝试。");
+    } catch (reason) {
+      setMessage(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!task.longTermId) return <p className="text-sm text-muted-foreground">这条任务没有所属 Long Term，不能暂停流转。</p>;
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" disabled={busy || terminal || task.userPaused} onClick={() => { void send("/api/longterm/pause"); }}>暂停</button>
+      <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" disabled={busy || !task.userPaused} onClick={() => { void send("/api/longterm/resume"); }}>继续</button>
+      <span className="text-xs text-muted-foreground">{task.userPaused ? "用户暂停" : task.status || ""}{message ? ` · ${message}` : ""}</span>
     </div>
   );
 }

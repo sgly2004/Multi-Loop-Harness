@@ -109,7 +109,7 @@ const jobs = new Map<string, Promise<unknown>>()
 
 export function runtime(config: LongTermConfig | undefined, services?: DshServices) {
   if (current) return current
-  const dataDir = config?.dataDir || (process.env.DSH_HOME ? join(process.env.DSH_HOME, 'longterm', 'longterm.sqlite') : '')
+  const dataDir = process.env.MLH_LONGTERM_DATA || config?.dataDir || (process.env.DSH_HOME ? join(process.env.DSH_HOME, 'longterm', 'longterm.sqlite') : '')
   if (!dataDir) throw new Error('longterm 需要 dataDir 或 DSH_HOME')
   mkdirSync(dirname(dataDir), { recursive: true })
   const store = new LongTermStore(dataDir)
@@ -172,7 +172,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     requestBody: 'buffered',
     fetch(request) {
       const url = new URL(request.url)
-      const goals = app.store.db.prepare('SELECT id, title, status, updated_at FROM lt_goals ORDER BY created_at').all()
+      const goals = app.store.db.prepare('SELECT id, title, status, updated_at, pinned_at, archived_at FROM lt_goals ORDER BY created_at').all()
       const id = url.searchParams.get('id') || (goals[0] as { id?: string } | undefined)?.id
       return json({
         revision: app.store.provider.globalRevision(),
@@ -255,7 +255,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
           goalId = created.id
         }
         const owner = app.store.owner(goalId)
-        const metrics = Array.isArray(body.metrics) && body.metrics.length ? body.metrics.map(String) : ['结果写进合同字段']
+        const metrics = Array.isArray(body.metrics) && body.metrics.length ? body.metrics : ['结果写进合同字段']
         const task = app.store.createTask(goalId, owner.sessionId, {
           title: String(body.title || '').trim(),
           kind: 'execution',
@@ -305,6 +305,65 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
       }
     },
   })
+  ctx.connection.fetch.register({
+    path: '/api/longterm/pause',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async request => {
+      const body = await request.json() as { id?: string, taskId?: string, actorId?: string }
+      try {
+        const id = String(body.id || '')
+        const actor = body.actorId || 'user:local'
+        if (body.taskId) {
+          const chats = app.store.pauseTask(id, String(body.taskId), actor)
+          for (const sessionId of chats) app.services?.agents?.get(sessionId)?.cancel?.({ kind: 'user', reason: 'task paused' })
+          return json({ id, taskId: body.taskId, status: 'paused' })
+        }
+        const paused = pauseGoal(id, actor)
+        return json({ id, status: 'paused', ...paused })
+      } catch (error) {
+        const message = error instanceof LoopError ? error.message : String(error)
+        return json({ error: message }, 400)
+      }
+    },
+  })
+  ctx.connection.fetch.register({
+    path: '/api/longterm/resume',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async request => {
+      const body = await request.json() as { id?: string, taskId?: string, actorId?: string }
+      try {
+        const id = String(body.id || '')
+        const actor = body.actorId || 'user:local'
+        if (body.taskId) {
+          app.store.resumeTask(id, String(body.taskId), actor)
+          startRun(id)
+          return json({ id, taskId: body.taskId, status: 'active' })
+        }
+        const resumed = resumeGoal(id, actor)
+        return json({ id, status: 'active', ...resumed })
+      } catch (error) {
+        const message = error instanceof LoopError ? error.message : String(error)
+        return json({ error: message }, 400)
+      }
+    },
+  })
+  ctx.connection.fetch.register({
+    path: '/api/longterm/organize',
+    methods: ['POST'],
+    requestBody: 'buffered',
+    fetch: async request => {
+      const body = await request.json() as { id?: string, pinned?: boolean, archived?: boolean }
+      try {
+        const organized = app.store.organize(String(body.id || ''), { pinned: body.pinned, archived: body.archived })
+        return json({ id: body.id, ...organized })
+      } catch (error) {
+        const message = error instanceof LoopError ? error.message : String(error)
+        return json({ error: message }, 400)
+      }
+    },
+  })
 }
 
 const stops = new Map<string, AbortController>()
@@ -318,6 +377,36 @@ export function goalSignal(id: string): AbortSignal {
   const controller = new AbortController()
   stops.set(id, controller)
   return controller.signal
+}
+
+export function pauseGoal(id: string, actor: string): { tasks: string[], held: string[] } {
+  const app = current
+  if (!app) throw new Error('longterm runtime 未启动')
+  const result = app.store.pauseGoal(id, actor)
+  stops.get(id)?.abort()
+  stops.delete(id)
+  const sessions = new Set(liveChildren.get(id) ?? [])
+  const ownerSession = app.store.goal(id)['dsh_session_id']
+  if (ownerSession) sessions.add(String(ownerSession))
+  for (const sessionId of sessions) app.services?.agents?.get(sessionId)?.cancel?.({ kind: 'user', reason: 'longterm paused' })
+  const scheduleId = app.store.goal(id)['dsh_schedule_id']
+  if (scheduleId && app.services?.schedule?.edit) {
+    void app.services.schedule.edit({ id: String(scheduleId), action: 'delete' }).finally(() => app.store.clearSchedule(id))
+  }
+  return result
+}
+
+export function resumeGoal(id: string, actor: string): { tasks: string[], held: string[] } {
+  const app = current
+  if (!app) throw new Error('longterm runtime 未启动')
+  const result = app.store.resumeGoal(id, actor)
+  const wait = app.store.goal(id)['wait_json']
+  if (wait) {
+    const parsed = JSON.parse(String(wait)) as { at?: number, fired?: boolean }
+    if (!parsed.fired && (parsed.at ?? 0) > Date.now()) arm(id)
+  }
+  startRun(id)
+  return result
 }
 
 export function stopGoal(id: string, actor: string): number {
@@ -454,7 +543,7 @@ export function startRun(id: string): void {
   const app = current
   if (!app || jobs.has(id)) return
   const status = String(app.store.goal(id)['status'])
-  if (status === 'cancelled' || status === 'completed' || status === 'exhausted' || status === 'failed') return
+  if (status === 'paused' || status === 'cancelled' || status === 'completed' || status === 'exhausted' || status === 'failed') return
   const runGoal = async () => {
     await ensureSession(id)
     try {
@@ -575,7 +664,7 @@ class DshRoleModel implements RoleModel {
       cwd: turn.cwd,
       signal,
       delivery: 'caller',
-      agentOptions: turn.modelRoute === 'step-5' ? { provider: 'step', model: turn.modelRoute } : { model: turn.modelRoute },
+      agentOptions: turn.modelRoute === 'step-5' ? { provider: 'step', model: 'deepseek-v4-flash' } : { model: turn.modelRoute },
     })
     let stop = (): void => {}
     try {
@@ -673,12 +762,12 @@ function restrictRole(agent: DshAgent, role: string): void {
 async function notifyResult(id: string, taskId: string, status: string): Promise<void> {
   const app = current
   if (!app) return
-  if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(app.store.goal(id)['status']))) return
+  if (['completed', 'exhausted', 'failed', 'cancelled', 'paused'].includes(String(app.store.goal(id)['status']))) return
   const sessionId = await ensureSession(id)
   if (!sessionId) return
   const agent = await liveAgent(sessionId)
   if (!agent?.followup) return
-  if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(app.store.goal(id)['status']))) return
+  if (['completed', 'exhausted', 'failed', 'cancelled', 'paused'].includes(String(app.store.goal(id)['status']))) return
   agent.followup({
     id: randomUUID(),
     role: 'user',
