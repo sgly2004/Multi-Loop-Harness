@@ -188,8 +188,14 @@ function RecordsView({ searchParams, setSearchParams }: {
           <option value="">全部标签</option>
           {tags.map(item => <option key={item} value={item}>{item}</option>)}
         </select>
-        <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" aria-pressed={view === "timeline"} onClick={() => write({ view: "" })}>时间线</button>
-        <button type="button" className="rounded-md border border-border px-2 py-1 text-xs" aria-pressed={view === "cards"} onClick={() => write({ view: "cards" })}>卡片</button>
+        <div className="inline-flex rounded-md border border-border p-0.5" role="group" aria-label="原始记录视图" onKeyDown={event => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          write({ view: view === "timeline" ? "cards" : "" });
+        }}>
+          <button type="button" className={`rounded-[5px] px-2 py-1 text-xs ${view === "timeline" ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`} aria-pressed={view === "timeline"} onClick={() => write({ view: "" })}>时间线</button>
+          <button type="button" className={`rounded-[5px] px-2 py-1 text-xs ${view === "cards" ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`} aria-pressed={view === "cards"} onClick={() => write({ view: "cards" })}>卡片</button>
+        </div>
       </header>
       <div className="flex flex-wrap gap-2 px-4 pb-2">
         {sourceChips.map(item => (

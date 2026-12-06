@@ -1,5 +1,4 @@
 import { contextApi } from "@/api/context";
-import { fetchSecretary, patchSecretary } from "@/api/context";
 import {
   SettingsGroup,
   SettingsItem,
@@ -26,14 +25,23 @@ export function ContextSettings() {
   const [excludeText, setExcludeText] = useState("");
   const [retainDays, setRetainDays] = useState("");
   const [budgetText, setBudgetText] = useState("");
+  const [ruleMatch, setRuleMatch] = useState("");
+  const [ruleTag, setRuleTag] = useState("");
+  const [ruleSource, setRuleSource] = useState("capture");
+  const [scheduleId, setScheduleId] = useState("");
 
   const timelineQuery = useQuery({
     queryKey: ["settings", "timeline"],
     queryFn: () => contextApi.getTimeline(),
   });
-  const secretaryQuery = useQuery({
-    queryKey: ["settings", "secretary"],
-    queryFn: fetchSecretary,
+  const rulesQuery = useQuery({
+    queryKey: ["context", "rules"],
+    queryFn: async () => {
+      const response = await fetch("/api/context/rules", { credentials: "same-origin" });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(typeof body?.error === "string" ? body.error : "标签规则读取失败");
+      return (body?.rules ?? []) as { id: string; enabled: boolean; sourceKind: string; matchText: string; tag: string }[];
+    },
   });
   const subscriptionsQuery = useQuery({
     queryKey: ["context", "subscriptions"],
@@ -73,17 +81,8 @@ export function ContextSettings() {
     },
     onError: (reason: Error) => setError(reason.message),
   });
-  const secretaryMutation = useMutation({
-    mutationFn: patchSecretary,
-    onSuccess: async () => {
-      setError("");
-      await queryClient.invalidateQueries({ queryKey: ["settings", "secretary"] });
-    },
-    onError: (reason: Error) => setError(reason.message),
-  });
-
   const config = timelineQuery.data?.config;
-  const secretaryEnabled = secretaryQuery.data?.config?.enabled ?? false;
+  const status = timelineQuery.data?.status as { platform?: string; collecting?: boolean; capabilities?: { id: string; state: string; detail: string }[] } | undefined;
 
   return (
     <SettingsPage>
@@ -93,11 +92,46 @@ export function ContextSettings() {
       </div>
       {error ? <p className="text-sm text-destructive">{error}</p> : null}
       {timelineQuery.isError ? <p className="text-sm text-destructive">{(timelineQuery.error as Error).message}</p> : null}
-      <SettingsSection title="主动采集">
+      <SettingsSection title="标签规则">
         <SettingsGroup>
-          <SettingsItem title="转写模型与后处理提示词" description="当前宿主没有转写模型、后处理模型或提示词配置。这里不会显示一个不能保存的开关。" />
-          <SettingsItem title="标签规则" description="随手记标签写在记录自己的 tags 上，没有另一份标签规则表。" />
+          {rulesQuery.isError ? <SettingsItem title="规则读取失败" description={(rulesQuery.error as Error).message} /> : null}
+          {(rulesQuery.data ?? []).map(rule => (
+            <SettingsItem key={rule.id} title={rule.tag} description={`${rule.enabled ? "启用" : "停用"} · ${rule.sourceKind || "全部来源"} · 匹配「${rule.matchText}」。原文不改写。`} />
+          ))}
+          {rulesQuery.data && rulesQuery.data.length === 0 ? <SettingsItem title="还没有规则" description="匹配到的记录会追加标签，原始正文保持不变。" /> : null}
         </SettingsGroup>
+        <form className="mt-3 flex flex-wrap items-end gap-2 text-sm" onSubmit={event => {
+          event.preventDefault();
+          const next = [...(rulesQuery.data ?? []), { sourceKind: ruleSource, matchText: ruleMatch, tag: ruleTag, enabled: true }];
+          void fetch("/api/context/rules", {
+            method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ rules: next }),
+          }).then(async response => {
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(body.error || "规则没有保存");
+            setRuleMatch("");
+            setRuleTag("");
+            setError("");
+            await queryClient.invalidateQueries({ queryKey: ["context", "rules"] });
+          }).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
+        }}>
+          <label>来源
+            <select className="ml-2 rounded-md border border-border bg-card px-2 py-1" value={ruleSource} onChange={event => setRuleSource(event.target.value)}>
+              <option value="capture">随手记</option>
+              <option value="machine">本机时间线</option>
+              <option value="subscription">订阅</option>
+              <option value="">全部</option>
+            </select>
+          </label>
+          <label>包含
+            <input className="ml-2 w-32 rounded-md border border-border bg-card px-2 py-1" value={ruleMatch} onChange={event => setRuleMatch(event.target.value)} />
+          </label>
+          <label>标签
+            <input className="ml-2 w-24 rounded-md border border-border bg-card px-2 py-1" value={ruleTag} onChange={event => setRuleTag(event.target.value)} />
+          </label>
+          <button type="submit" className="rounded-md border border-border px-2 py-1">保存规则</button>
+        </form>
+        <p className="mt-2 text-xs text-muted-foreground">采集模型凭据在设置的模型页。Context 没有自己的模型调用，不会假装已经转写。</p>
       </SettingsSection>
       <SettingsSection title="本机时间线">
         <SettingsGroup>
@@ -136,7 +170,7 @@ export function ContextSettings() {
               />
             )}
           />
-          <SettingsItem title="系统权限" description="浏览器里的正式客户端不能读取 macOS 辅助功能或屏幕录制授权。桌面宿主还没有接入这项权限面板。" />
+          <SettingsItem title="系统权限" description={(status?.capabilities ?? []).map(item => `${item.id}: ${item.state}，${item.detail}`).join(" ") || "正在读取宿主权限状态。"} />
         </SettingsGroup>
         <label className="mt-3 block text-sm">
           排除的应用，一行一个
@@ -174,8 +208,26 @@ export function ContextSettings() {
           {(subscriptionsQuery.data ?? []).map(item => (
             <SettingsItem key={item.id || item.scheduleId} title={item.scheduleId || item.id || "订阅"} description={`范围 ${item.scope || "未记录"} · 标签 ${(item.tags ?? []).join("、") || "无"}`} />
           ))}
-          {subscriptionsQuery.data && subscriptionsQuery.data.length === 0 ? <SettingsItem title="没有订阅" description="订阅要绑定一个已经存在的 Schedule。" /> : null}
+          {subscriptionsQuery.data && subscriptionsQuery.data.length === 0 ? <SettingsItem title="没有订阅" description="绑定一个已经存在的 DSH Schedule，不另建调度器。" /> : null}
         </SettingsGroup>
+        <form className="mt-3 flex items-end gap-2 text-sm" onSubmit={event => {
+          event.preventDefault();
+          void fetch("/api/context/subscriptions", {
+            method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
+            body: JSON.stringify({ scheduleId, scope: "global", tags: ["subscription"] }),
+          }).then(async response => {
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(body.error || "订阅没有绑定");
+            setScheduleId("");
+            setError("");
+            await queryClient.invalidateQueries({ queryKey: ["context", "subscriptions"] });
+          }).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
+        }}>
+          <label>已有 Schedule
+            <input className="ml-2 w-56 rounded-md border border-border bg-card px-2 py-1" value={scheduleId} onChange={event => setScheduleId(event.target.value)} />
+          </label>
+          <button type="submit" className="rounded-md border border-border px-2 py-1">绑定</button>
+        </form>
       </SettingsSection>
       <SettingsSection title="反馈">
         <SettingsGroup>
@@ -185,17 +237,7 @@ export function ContextSettings() {
       <SettingsSection title="Memory">
         <SettingsGroup>
           <SettingsItem title="整理周期" description="整理没有独立周期。整理记录页可以按次运行现有 Dreaming，不会另建调度。" />
-          <SettingsItem
-            title="启用秘书"
-            action={(
-              <SettingsToggle
-                checked={secretaryEnabled}
-                disabled={secretaryQuery.isLoading || secretaryMutation.isPending}
-                aria-label="切换秘书"
-                onClick={() => { void secretaryMutation.mutateAsync({ enabled: !secretaryEnabled }); }}
-              />
-            )}
-          />
+          <SettingsItem title="秘书" description="启用和配置只在插件页。这里不重复开关。" />
         </SettingsGroup>
         <form
           className="mt-3 text-sm"

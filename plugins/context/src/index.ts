@@ -155,6 +155,18 @@ export function apply(ctx: { connection: { fetch: { register: (route: unknown) =
     },
   })
   ctx.connection.fetch.register({
+    path: '/api/context/rules',
+    methods: ['GET', 'POST'],
+    requestBody: 'buffered',
+    fetch: async (request: Request) => {
+      if (request.method === 'POST') {
+        const body = await request.json() as { rules?: { id?: string, enabled?: boolean, sourceKind?: string, matchText?: string, tag?: string }[] }
+        return json({ rules: store.saveTagRules(body.rules ?? []) })
+      }
+      return json({ rules: store.tagRules() })
+    },
+  })
+  ctx.connection.fetch.register({
     path: '/api/context/subscriptions',
     methods: ['GET', 'POST'],
     requestBody: 'buffered',

@@ -75,6 +75,14 @@ CREATE TABLE IF NOT EXISTS timeline_config (
 );
 INSERT OR IGNORE INTO timeline_config(id, enabled, paused, exclude_json, retain_ms, window_title)
 VALUES (1, 0, 0, '[]', 604800000, 0);
+CREATE TABLE IF NOT EXISTS tag_rules (
+  id TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL,
+  position INTEGER NOT NULL,
+  source_kind TEXT NOT NULL,
+  match_text TEXT NOT NULL,
+  tag TEXT NOT NULL
+);
 `
 
 export class ContextStore {
@@ -106,11 +114,12 @@ export class ContextStore {
       return { path, name: item.name, mime: item.mime }
     })
     const text = input.originalText ?? ''
+    const tags = this.applyTagRules(input.sourceKind, text, input.tags ?? [])
     const derivedStatus = text.trim() ? 'none' : (media.length ? 'pending' : 'none')
     this.db.prepare(`INSERT INTO records(id, source_kind, source_ref, occurred_at, ingested_at, scope, tags_json, original_text, media_json, derived_text, derived_status, derived_meta_json, idempotency_key, writer_session_id)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '{}', ?, ?)`).run(
       id, input.sourceKind, input.sourceRef, input.occurredAt ?? at, at, input.scope || 'global',
-      JSON.stringify(input.tags ?? []), text, JSON.stringify(media), derivedStatus, key, input.writerSessionId,
+      JSON.stringify(tags), text, JSON.stringify(media), derivedStatus, key, input.writerSessionId,
     )
     return { record: this.get(id), created: true }
   }
@@ -195,6 +204,43 @@ export class ContextStore {
       retainMs: Number(row['retain_ms']),
       windowTitle: Number(row['window_title']) === 1,
     }
+  }
+
+  tagRules(): { id: string, enabled: boolean, position: number, sourceKind: string, matchText: string, tag: string }[] {
+    return (this.db.prepare('SELECT * FROM tag_rules ORDER BY position, id').all() as Record<string, unknown>[]).map(row => ({
+      id: String(row['id']),
+      enabled: Number(row['enabled']) === 1,
+      position: Number(row['position']),
+      sourceKind: String(row['source_kind']),
+      matchText: String(row['match_text']),
+      tag: String(row['tag']),
+    }))
+  }
+
+  saveTagRules(rules: { id?: string, enabled?: boolean, sourceKind?: string, matchText?: string, tag?: string }[]): { id: string, enabled: boolean, position: number, sourceKind: string, matchText: string, tag: string }[] {
+    const cleaned = rules.map((rule, index) => ({
+      id: rule.id?.trim() || `rule-${index + 1}`,
+      enabled: rule.enabled !== false,
+      position: index,
+      sourceKind: rule.sourceKind?.trim() || '',
+      matchText: rule.matchText?.trim() || '',
+      tag: rule.tag?.trim() || '',
+    })).filter(rule => rule.tag && rule.matchText)
+    this.db.exec('DELETE FROM tag_rules')
+    const insert = this.db.prepare('INSERT INTO tag_rules(id, enabled, position, source_kind, match_text, tag) VALUES (?, ?, ?, ?, ?, ?)')
+    for (const rule of cleaned) insert.run(rule.id, rule.enabled ? 1 : 0, rule.position, rule.sourceKind, rule.matchText, rule.tag)
+    return this.tagRules()
+  }
+
+  private applyTagRules(sourceKind: string, text: string, tags: string[]): string[] {
+    const next = [...tags]
+    for (const rule of this.tagRules()) {
+      if (!rule.enabled) continue
+      if (rule.sourceKind && rule.sourceKind !== sourceKind) continue
+      if (!text.includes(rule.matchText) || next.includes(rule.tag)) continue
+      next.push(rule.tag)
+    }
+    return next
   }
 
   setTimeline(patch: Partial<{ enabled: boolean, paused: boolean, exclude: string[], retainMs: number, windowTitle: boolean }>): void {
