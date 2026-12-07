@@ -1,0 +1,3 @@
+- insert:
+    - id: story-library
+      name: "@local/dsh-story-library"

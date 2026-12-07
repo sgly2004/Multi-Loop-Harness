@@ -1,0 +1,22 @@
+{
+  "name": "@local/dsh-open-design",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenDesign 设计工作台：原生 Web/Daemon，以及 CoWork 可发现的官方 CLI。",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["src", "client.js", "skills", "locale", "icon.svg", "cordis.patch.yml", "scripts"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-layout", "@deepseek-ai/dsh-client-ui-sidebar"]
+    }
+  }
+}
