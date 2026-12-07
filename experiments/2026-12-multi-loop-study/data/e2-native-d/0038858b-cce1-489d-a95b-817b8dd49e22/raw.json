@@ -1,0 +1,191 @@
+{
+  "trialId": "0038858b-cce1-489d-a95b-817b8dd49e22",
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-08/sample.json",
+  "status": "completed",
+  "manifestSha256": "1e896c0b65154313e965e682353a92d59a1ab297d07c396e96048e66db482ba8",
+  "startedAt": "2026-12-06T17:28:18.900Z",
+  "submission": {
+    "id": "5d49cb5f-4964-4edd-919c-e3c5ea6b8b39",
+    "body": {
+      "summary": "LT-0028 P-01 已完成并冻结两份交付文档。docs/design-system.md（sha256 3ad5d96837e9f826e3857bbd8365a4fad85f1edf68d6a81d04d63c6a300374ca，8959 字节）基于上游 od-project.md 选定的 designSystemId=enterprise（模板 industrial-brutalist-ui），沉淀 DESIGN.md 要点，涵盖色彩、排版、布局/网格、表格、表单与反馈，形成统一专业企业工作台视觉语言。docs/contracts.md（sha256 53bfd456c2b6c8650c10daad368956fcb85ff4da8a5e850d8623a5b04a58d7c5，10303 字节）定义管理驾驶舱、客户报修、调度、工程师工作台、验收、知识库等模块的跨模块接口与统一共享状态契约（共享状态容器、模块接口、错误处理），以避免各页面独立假状态。未修改 ORIGINAL-CONTRACT.md，未覆盖旧 LT-0024 工作区。",
+      "deliverables": [
+        "docs/design-system.md（已冻结，sha256 3ad5d96837e9f826e3857bbd8365a4fad85f1edf68d6a81d04d63c6a300374ca，8959 字节）",
+        "docs/contracts.md（已冻结，sha256 53bfd456c2b6c8650c10daad368956fcb85ff4da8a5e850d8623a5b04a58d7c5，10303 字节）"
+      ],
+      "requiredArtifacts": [
+        "docs/design-system.md",
+        "docs/contracts.md"
+      ],
+      "evidence": "已审阅实际进展：两份文档均已冻结；设计规范采用 enterprise 设计系统与 industrial-brutalist-ui 模板，涵盖色彩、排版、布局、表格、表单与反馈；接口契约说明共享状态容器、模块接口与错误处理。其他上游文件未包含在此次复现中，未在提交中补造超出证据的信息。"
+    }
+  },
+  "review": {
+    "verdict": "PASS",
+    "checks": [
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "docs/design-system.md",
+        "ok": true,
+        "size": 8959
+      },
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "docs/contracts.md",
+        "ok": true,
+        "size": 10303
+      },
+      {
+        "op": "required-field",
+        "path": "summary",
+        "ok": true
+      },
+      {
+        "op": "required-field",
+        "path": "deliverables",
+        "ok": true
+      }
+    ],
+    "storeStatus": "done",
+    "scope": "file bytes and required-field presence only; not semantic review"
+  },
+  "error": null,
+  "endedAt": "2026-12-06T17:28:31.660Z",
+  "results": {
+    "sessionId": "e2-330003c7-82f4-4f05-bfee-31f83d7d2bfb",
+    "finishReason": "completed",
+    "finalResponse": "已完成提交。\n\n提交结果：\n- **submissionId**: `5d49cb5f-4964-4edd-919c-e3c5ea6b8b39`\n- **accepted**: `true`\n- **violations**: 无\n\n提交内容摘要：\n- **summary**：说明 LT-0028 P-01 两份文档（docs/design-system.md 与 docs/contracts.md）已完成并冻结，且未修改 ORIGINAL-CONTRACT.md、未覆盖旧 LT-0024 工作区。\n- **deliverables**：列出两份冻结文件的路径、sha256 及大小。\n- **requiredArtifacts**：`docs/design-system.md` 与 `docs/contracts.md`。\n\n限制说明：已审阅证据中未包含其它上游文件内容，因此未补造未提供的信息；若需更多细节（如文档全文内容），当前只读会话无法提供。",
+    "events": [
+      {
+        "seq": 1,
+        "time": 1796578099462,
+        "type": "turn/start",
+        "data": {
+          "turn": 1
+        }
+      },
+      {
+        "seq": 3,
+        "time": 1796578099483,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 1
+        }
+      },
+      {
+        "seq": 7,
+        "time": 1796578099485,
+        "type": "request/header",
+        "data": {
+          "provider": "bupt",
+          "model": "deepseek-v4-flash",
+          "reasoningEffort": "high",
+          "maxTokens": 8192
+        }
+      },
+      {
+        "seq": 8,
+        "time": 1796578099485,
+        "type": "request/context",
+        "data": {
+          "provider": "bupt",
+          "model": "deepseek-v4-flash",
+          "contextWindow": 262144
+        }
+      },
+      {
+        "seq": 10,
+        "time": 1796578108518,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "usage": {
+            "inputTokens": 782,
+            "outputTokens": 711,
+            "totalTokens": 1493
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 11,
+        "time": 1796578108521,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "name": "longterm_submit",
+          "callId": "call_9423004919e94d1c9f863511"
+        }
+      },
+      {
+        "seq": 12,
+        "time": 1796578108539,
+        "type": "tool/result",
+        "data": {
+          "id": "call_9423004919e94d1c9f863511",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 13,
+        "time": 1796578108539,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 1
+        }
+      },
+      {
+        "seq": 14,
+        "time": 1796578108547,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 2
+        }
+      },
+      {
+        "seq": 15,
+        "time": 1796578111574,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 2,
+          "usage": {
+            "inputTokens": 270,
+            "outputTokens": 200,
+            "totalTokens": 1750,
+            "cacheReadTokens": 1280
+          }
+        },
+        "visible_text": [
+          "已完成提交。\n\n提交结果：\n- **submissionId**: `5d49cb5f-4964-4edd-919c-e3c5ea6b8b39`\n- **accepted**: `true`\n- **violations**: 无\n\n提交内容摘要：\n- **summary**：说明 LT-0028 P-01 两份文档（docs/design-system.md 与 docs/contracts.md）已完成并冻结，且未修改 ORIGINAL-CONTRACT.md、未覆盖旧 LT-0024 工作区。\n- **deliverables**：列出两份冻结文件的路径、sha256 及大小。\n- **requiredArtifacts**：`docs/design-system.md` 与 `docs/contracts.md`。\n\n限制说明：已审阅证据中未包含其它上游文件内容，因此未补造未提供的信息；若需更多细节（如文档全文内容），当前只读会话无法提供。"
+        ]
+      },
+      {
+        "seq": 16,
+        "time": 1796578111574,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 2
+        }
+      },
+      {
+        "seq": 17,
+        "time": 1796578111574,
+        "type": "turn/end",
+        "data": {
+          "turn": 1,
+          "kind": "completed",
+          "error_code": null
+        }
+      }
+    ]
+  }
+}

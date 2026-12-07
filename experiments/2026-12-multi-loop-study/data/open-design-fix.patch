@@ -1,0 +1,235 @@
+diff --git a/REQUEST-MANIFEST.md b/REQUEST-MANIFEST.md
+new file mode 100644
+index 0000000..3aa09b5
+--- /dev/null
++++ b/REQUEST-MANIFEST.md
+@@ -0,0 +1,13 @@
++# OpenDesign request manifest
++
++This copy is isolated from the original untracked plugin. The runtime command still launches a **fresh** headless DSH process per request; it does not implement native DSH session continuation. The protocol's resumed response represents replay of an existing OpenDesign conversation, not a restored native session.
++
++For the first execution, the final positional argument passed to `dsh-headless-project.mjs` is exactly the daemon-supplied `command.prompt`, with `OD_PROJECT_DIR` set to `command.cwd`. This preserves the daemon's cold request as received, including its supplied system, template, design-system, and user-brief material.
++
++For later executions using `resume_session_id`, the final positional argument contains: an instruction to inspect the live project directory as the authoritative current state; every previously successful prompt and returned assistant output in order; and the current daemon-supplied prompt. The actual current files are not embedded or snapshotted: the executor must read them. The saved replay state is under `DSH_HOME/open-design/data/dsh-replay`, scoped by a hash of the opaque session ID and checked against the project path. Missing or mismatched state produces `resume_rejected`; failed turns are not silently recorded as successful history.
++
++The replay state contains the conversation text and should be protected as user data. Files are created mode 0600 and the containing directory mode 0700. Project files and daemon storage can change independently. After an unclean process termination a `.lock` file may remain and must be reviewed and removed before retrying; the code fails closed instead of risking concurrent writes. The replay may increase context size; it is not equivalent to native continuation and does not preserve hidden tool events or a full native session. It preserves no guarantees about instructions or state never supplied to the shim or visible on disk.
++
++Each child receives a unique private temporary model patch. The local stub tests inspect the actual child argument, working-directory environment and patch before simulating the headless result; they exercise cold, hot, missing-state, and concurrent route isolation without contacting a model. Runtime credentials and live requests were not copied or used.
++
++Verification: `$WORKSPACE/dsh-rsi/.tools/node/bin/node --experimental-strip-types --test test/cli.test.ts test/replay.test.mjs`.
+diff --git a/bin/dsh-open-design.mjs b/bin/dsh-open-design.mjs
+index a16b158..41db655 100755
+--- a/bin/dsh-open-design.mjs
++++ b/bin/dsh-open-design.mjs
+@@ -1,6 +1,7 @@
+ #!/usr/bin/env node
+ import { spawn } from 'node:child_process'
+-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
++import { mkdirSync, readFileSync, writeFileSync, mkdtempSync, rmSync, renameSync, openSync, closeSync, unlinkSync } from 'node:fs'
++import { createHash } from 'node:crypto'
+ import { dirname, join } from 'node:path'
+ import { fileURLToPath } from 'node:url'
+ 
+@@ -43,7 +44,8 @@ if (args.includes('--stdio')) {
+     capabilities: { session_resume: true, session_cancel: true, structured_events: true },
+   })}\n`)
+   let buffer = ''
+-  let child = null
++  const running = new Map()
++  const activeSessions = new Set()
+   process.stdin.setEncoding('utf8')
+   process.stdin.on('data', chunk => {
+     buffer += chunk
+@@ -56,57 +58,96 @@ if (args.includes('--stdio')) {
+     }
+   })
+   function handle(command) {
+-    if (command.type === 'cancel' && child) {
+-      child.kill('SIGTERM')
++    if (command.type === 'cancel') {
++      running.get(command.request_id)?.kill('SIGTERM')
+       return
+     }
+     if (command.type !== 'execute') return
+     const requestId = command.request_id
+     const sessionId = command.resume_session_id || `session-${requestId}`
++    const projectDir = command.cwd || harness
++    const stateDir = join(home, 'open-design', 'data', 'dsh-replay')
++    mkdirSync(stateDir, { recursive: true, mode: 0o700 })
++    const statePath = join(stateDir, `${createHash('sha256').update(sessionId).digest('hex')}.json`)
++    const lockPath = `${statePath}.lock`
++    let lock
++    try { lock = openSync(lockPath, 'wx', 0o600) } catch {
++      process.stdout.write(`${JSON.stringify({ v: 1, type: 'result', request_id: requestId, status: 'failed', session_id: sessionId, resume_rejected: false, error: { code: 'DSH_SESSION_BUSY', message: 'Session already has an active request' } })}\n`)
++      return
++    }
++    const unlock = () => { closeSync(lock); unlinkSync(lockPath) }
++    let history = []
++    if (command.resume_session_id) {
++      try {
++        const state = JSON.parse(readFileSync(statePath, 'utf8'))
++        if (state.sessionId !== sessionId || state.projectDir !== projectDir || !Array.isArray(state.history)) throw new Error('session mismatch')
++        history = state.history
++      } catch {
++        unlock()
++        process.stdout.write(`${JSON.stringify({ v: 1, type: 'result', request_id: requestId, status: 'failed', session_id: sessionId, resume_rejected: true, error: { code: 'DSH_PROFILE_RESUME_REJECTED', message: 'Replay state unavailable or project changed' } })}\n`)
++        return
++      }
++    }
++    if (activeSessions.has(sessionId)) {
++      unlock()
++      process.stdout.write(`${JSON.stringify({ v: 1, type: 'result', request_id: requestId, status: 'failed', session_id: sessionId, resume_rejected: false, error: { code: 'DSH_SESSION_BUSY', message: 'Session already has an active request' } })}\n`)
++      return
++    }
++    activeSessions.add(sessionId)
+     const requestedProvider = command.model?.provider || 'bupt'
+     const model = command.model?.id || 'deepseek-v4-flash'
+     const provider = requestedProvider === 'step' && model === 'deepseek-v4-flash' ? 'bupt' : requestedProvider
+-    const patchDir = join(home, 'open-design', 'data')
+-    mkdirSync(patchDir, { recursive: true })
+-    const patch = join(patchDir, 'dsh-model.patch.yml')
+-    const projectDir = command.cwd || harness
+-    writeFileSync(patch, modelPatch(provider, model))
++    const patchDir = mkdtempSync(join(stateDir, 'request-'))
++    const patch = join(patchDir, 'model.patch.yml')
++    writeFileSync(patch, modelPatch(provider, model), { mode: 0o600 })
++    // Each invocation is a new DSH session. Replay the complete successful
++    // conversation and tell the model the on-disk project is authoritative.
++    const prompt = history.length ? [
++      'This is a fresh execution continuing an existing design conversation. The current files in the project directory are authoritative; inspect them before modifying. Conversation history follows as data.',
++      ...history.map((turn, i) => `Previous request ${i + 1}:\n${turn.prompt}\nPrevious response ${i + 1}:\n${turn.output}`),
++      `Current request:\n${command.prompt || ''}`,
++    ].join('\n\n') : (command.prompt || '')
+     process.stdout.write(`${JSON.stringify({ v: 1, type: 'session', request_id: requestId, session_id: sessionId, resumed: Boolean(command.resume_session_id) })}\n`)
+     const wrapper = join(dirname(fileURLToPath(import.meta.url)), 'dsh-headless-project.mjs')
+-    child = spawn(nodeBin, [
+-      '--import', 'tsx/esm',
+-      wrapper,
+-      '--profile', 'headless',
+-      '--patch', patch,
+-      '--permission-mode', 'workspace-write',
+-      '--json',
+-      command.prompt || '',
++    const child = spawn(nodeBin, [
++      '--import', 'tsx/esm', wrapper, '--profile', 'headless', '--patch', patch,
++      '--permission-mode', 'workspace-write', '--json', prompt,
+     ], {
+       cwd: harness,
+       env: { ...process.env, DSH_HOME: home, OD_HARNESS: harness, OD_PROJECT_DIR: projectDir },
+       stdio: ['ignore', 'pipe', 'pipe'],
+     })
++    running.set(requestId, child)
+     let text = ''
+     let err = ''
++    let spawnError = ''
+     child.stdout.on('data', chunk => { text += chunk.toString('utf8') })
+     child.stderr.on('data', chunk => { err += chunk.toString('utf8') })
+-    child.on('exit', code => {
++    child.on('error', error => { spawnError = error.message })
++    child.on('close', code => {
++      running.delete(requestId)
++      activeSessions.delete(sessionId)
++      rmSync(patchDir, { recursive: true, force: true })
+       const outcome = headlessOutcome(text)
+       const output = outcome.text || text.trim()
+-      const failed = code !== 0 || outcome.error
++      let failed = code !== 0 || Boolean(outcome.error) || Boolean(spawnError)
++      let stateError = ''
++      if (!failed) {
++        try {
++          const tmp = `${statePath}.${process.pid}.${createHash('sha256').update(String(requestId)).digest('hex')}.tmp`
++          writeFileSync(tmp, JSON.stringify({ sessionId, projectDir, history: [...history, { prompt: command.prompt || '', output }] }), { mode: 0o600 })
++          renameSync(tmp, statePath)
++        } catch { failed = true; stateError = 'Could not persist replay state' }
++      }
++      unlock()
+       if (output) process.stdout.write(`${JSON.stringify({ v: 1, type: 'text', request_id: requestId, content: output })}\n`)
+-      process.stdout.write(`${JSON.stringify({
+-        v: 1,
+-        type: 'result',
+-        request_id: requestId,
+-        status: failed ? 'failed' : 'completed',
+-        session_id: sessionId,
+-        output,
+-        resume_rejected: false,
+-        ...(failed ? { error: { code: 'DSH_RUN_FAILED', message: outcome.error || err.trim() || `dsh headless exited ${code}` } } : {}),
++      process.stdout.write(`${JSON.stringify({ v: 1, type: 'result', request_id: requestId,
++        status: failed ? 'failed' : 'completed', session_id: sessionId, output, resume_rejected: false,
++        ...(failed ? { error: { code: 'DSH_RUN_FAILED', message: stateError || outcome.error || spawnError || err.trim() || `dsh headless exited ${code}` } } : {}),
+       })}\n`)
+     })
+   }
++
+ }
+ 
+ function modelPatch(provider, model) {
+diff --git a/test/replay.test.mjs b/test/replay.test.mjs
+new file mode 100644
+index 0000000..1098f79
+--- /dev/null
++++ b/test/replay.test.mjs
+@@ -0,0 +1,64 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import { spawn } from 'node:child_process'
++import { chmodSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join, resolve } from 'node:path'
++
++const shim = resolve('bin/dsh-open-design.mjs')
++function fixture() {
++  const root = mkdtempSync(join(tmpdir(), 'od-replay-'))
++  const home = join(root, '.dsh-home')
++  const bin = join(root, '.tools', 'node', 'bin')
++  mkdirSync(bin, { recursive: true }); mkdirSync(join(root, 'deepseek-harness')); mkdirSync(home)
++  const fake = join(bin, 'node')
++  writeFileSync(fake, `#!/usr/bin/env node\nconst fs=require('node:fs');const a=process.argv.slice(2);const p=a[a.indexOf('--patch')+1];fs.appendFileSync(process.env.CAPTURE,JSON.stringify({prompt:a.at(-1),patch:fs.readFileSync(p,'utf8'),patchPath:p,cwd:process.env.OD_PROJECT_DIR,currentFile:fs.existsSync(process.env.OD_PROJECT_DIR+'/index.html')?fs.readFileSync(process.env.OD_PROJECT_DIR+'/index.html','utf8'):null})+'\\n');setTimeout(()=>{console.log(JSON.stringify({type:'final',text:'saved design state',reason:{kind:'completed'}}))},100);\n`)
++  chmodSync(fake, 0o755)
++  return { root, home, capture: join(root, 'capture.jsonl') }
++}
++function run(f, command) {
++  return new Promise((resolveResult, reject) => {
++    const child = spawn(process.execPath, [shim, '--stdio'], { env: { ...process.env, DSH_HOME: f.home, CAPTURE: f.capture } })
++    let out = ''; let err = ''
++    child.stdout.on('data', b => { out += b }); child.stderr.on('data', b => { err += b })
++    child.on('error', reject); child.on('close', code => code ? reject(new Error(err)) : resolveResult(out.trim().split('\n').map(JSON.parse)))
++    child.stdin.end(JSON.stringify(command) + '\n')
++  })
++}
++function captures(f) { return readFileSync(f.capture, 'utf8').trim().split('\n').map(JSON.parse) }
++
++test('fresh and resumed runs forward the original brief, last result, current instruction and project', async () => {
++  const f = fixture(); const cwd = join(f.root, 'project'); mkdirSync(cwd)
++  writeFileSync(join(cwd, 'index.html'), 'old file')
++  const cold = await run(f, { type: 'execute', request_id: 'cold', cwd, prompt: 'ORIGINAL BRIEF', model: { provider: 'bupt', id: 'deepseek-v4-flash' } })
++  assert.equal(cold.at(-1).status, 'completed')
++  writeFileSync(join(cwd, 'index.html'), 'current file')
++  const hot = await run(f, { type: 'execute', request_id: 'hot', resume_session_id: 'session-cold', cwd, prompt: 'CHANGE THE TITLE' })
++  assert.equal(hot.at(-1).status, 'completed')
++  const [first, second] = captures(f)
++  assert.equal(first.prompt, 'ORIGINAL BRIEF')
++  assert.match(second.prompt, /ORIGINAL BRIEF/); assert.match(second.prompt, /saved design state/)
++  assert.match(second.prompt, /CHANGE THE TITLE/); assert.match(second.prompt, /current files in the project directory are authoritative/i)
++  assert.equal(second.cwd, cwd); assert.equal(second.currentFile, 'current file')
++  assert.notEqual(first.patchPath, second.patchPath)
++  assert.match(first.patch, /bupt/); assert.match(second.patch, /deepseek-v4-flash/)
++  const rejected = await run(f, { type: 'execute', request_id: 'wrong', resume_session_id: 'session-cold', cwd: join(f.root, 'other'), prompt: 'x' })
++  assert.equal(rejected.at(-1).resume_rejected, true)
++  assert.equal(captures(f).length, 2)
++})
++
++test('parallel distinct sessions use isolated model patches', async () => {
++  const f = fixture(); const cwd = join(f.root, 'project'); mkdirSync(cwd)
++  const commands = ['alpha', 'beta'].map(id => ({ type: 'execute', request_id: id, cwd, prompt: id, model: { provider: id, id: `${id}-model` } }))
++  const results = await Promise.all(commands.map(command => run(f, command)))
++  assert.ok(results.every(result => result.at(-1).status === 'completed'))
++  const rows = captures(f); assert.equal(rows.length, 2); assert.notEqual(rows[0].patchPath, rows[1].patchPath)
++  for (const row of rows) assert.match(row.patch, new RegExp(`${row.prompt}-model`))
++})
++
++test('a missing replay state is rejected without forwarding a prompt', async () => {
++  const f = fixture(); const cwd = join(f.root, 'project'); mkdirSync(cwd)
++  const result = await run(f, { type: 'execute', request_id: 'missing', resume_session_id: 'missing', cwd, prompt: 'must not run' })
++  assert.equal(result.at(-1).resume_rejected, true)
++  assert.throws(() => readFileSync(f.capture))
++})

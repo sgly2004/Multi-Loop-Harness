@@ -1,0 +1,27 @@
+{
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-13/sample.json",
+  "title": "L25-10",
+  "objective": "R-02 收敛版近邻全文核验：基于工作区已落盘的 R02.md（判定 family3 已被 τ-bench 原论文 arXiv:2406.12045 全文覆盖、family1 长轨迹空转/零奖励结构为剩余待验证候选），独立复核关键链接可打开、与自家可复算证据一致后写 R02-2.md。契约固化：每近邻内嵌完整 URL/DOI/版本/日期/章节、独立-review 所需的非空 marker 字段、无法打开标 UNVERIFIED、引用真实不编造不宣称创新通过。写后立即 longterm_submit，目标是接近一次通过验收。",
+  "contract": {
+    "requiredArtifacts": [
+      "R02-2.md"
+    ],
+    "requiredFields": [
+      "marker",
+      "nearest_neighbors",
+      "fulltext_status",
+      "overlap_remaining",
+      "conclusion"
+    ]
+  },
+  "files": [
+    {
+      "path": "R02-2.md",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-13/files/7b5b39b8f4688373ccba8fe8cc3f2f62a6f0210afcf6245e7063c2e50ac5055e",
+      "sha256": "7b5b39b8f4688373ccba8fe8cc3f2f62a6f0210afcf6245e7063c2e50ac5055e",
+      "size": 5125
+    }
+  ]
+}

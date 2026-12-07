@@ -1,0 +1,5 @@
+session_id	used_by	uncached_input	cached_input	output
+797ac4e8-bc18-4b98-aab6-5434d76806a6	L20-1:executor1,L20-1:executor2,L20-1:executor3,L20-1:executor4	183736	3287808	16686
+1ace85ad-76b8-4c47-92fc-04702c5e0980	L20-2:executor1,L20-2:executor2,L20-2:executor3,L20-2:executor4	161106	9776128	55839
+6889043b-75ab-4f42-b0c8-8d3c7733af3f	L20-5:executor1,L20-5:executor2,L20-5:executor3,L20-5:executor4	402616	6757376	92664
+bb82aed5-8d16-4700-8ae5-92a02958a0ff	L20-5:reviewer1	47022	172288	15754

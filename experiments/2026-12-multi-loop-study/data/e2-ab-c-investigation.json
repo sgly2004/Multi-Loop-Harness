@@ -1,0 +1,188 @@
+{
+  "writtenAt": "2026-12-07T03:22:45.477111+08:00",
+  "scope": "engineering investigation only; no outcome analysis",
+  "AB": {
+    "n": 16,
+    "status_counts": {
+      "not_replayable": 16
+    },
+    "reason_class": "not_replayable",
+    "facts": [
+      "Reconstructed E2 controls set nativeSession=null by design (e1-controls / handoff protocol for offline reconstruction).",
+      "handoff.ts requires nativeSessionRestored for strategies A and B; otherwise status=not_replayable.",
+      "checkpoint-probe-01: restored=false because session artifact is .jsonl.zstd while backend compression=none.",
+      "checkpoint-probe-02: restored=false because session persistence backend not configured.",
+      "checkpoint-probe-03: restored=false because target was a subagent session; must resume root session instead."
+    ],
+    "probe_results": {
+      "checkpoint-probe-03": {
+        "type": "native resume only; no model calls",
+        "sessionId": "f87cd916-5cd9-40b4-8b95-0eb958a57fc5",
+        "sourceSha256": "fb31c0c82f69d19df81bd32cd7ece2a99a6c05e3a6e6c0be22d5aea71d2c2346",
+        "restored": false,
+        "workingDirectory": null,
+        "error": "subagent session \"f87cd916-5cd9-40b4-8b95-0eb958a57fc5\" cannot be resumed directly; resume its root session instead"
+      },
+      "checkpoint-probe-02": {
+        "type": "native resume only; no model calls",
+        "sessionId": "f87cd916-5cd9-40b4-8b95-0eb958a57fc5",
+        "sourceSha256": "fb31c0c82f69d19df81bd32cd7ece2a99a6c05e3a6e6c0be22d5aea71d2c2346",
+        "restored": false,
+        "workingDirectory": null,
+        "error": "cannot resume: session persistence is not configured (load a dsh-session-persistence backend)"
+      },
+      "checkpoint-probe-01": {
+        "type": "native resume only; no model calls",
+        "sessionId": "f87cd916-5cd9-40b4-8b95-0eb958a57fc5",
+        "sourceSha256": "fb31c0c82f69d19df81bd32cd7ece2a99a6c05e3a6e6c0be22d5aea71d2c2346",
+        "restored": false,
+        "workingDirectory": null,
+        "error": "session artifact \"$WORKSPACE/multi-loop-study/checkpoint-probe-01$HOME/--Users-liuqiyuan-Documents-RSI-auto-research--/f87cd916-5cd9-40b4-8b95-0eb958a57fc5/session.v4.jsonl.zstd\" uses .jsonl.zstd, but this backend is configured for compression \"none\"; use a separate root or select the matching compression mode"
+      }
+    },
+    "sample_raw_error": "原生 DSH 会话未能在隔离环境中恢复（重建对照无 nativeSession；checkpoint-probe-01/02/03 均 restored=false）"
+  },
+  "C": {
+    "n": 8,
+    "status_counts": {
+      "failed": 8
+    },
+    "reason_class": "engineering_adapter_missing_with_history_bytes_present",
+    "facts": [
+      "For all 8 first-batch controls, adjudicated.session_logs paths resolve to existing e1/session-logs/*.jsonl.zstd files.",
+      "No live Flash C runner existed yet (native-d.mjs is D-only); prior C rows remain engineering failures, not model failures.",
+      "A minimal C runner can be added without inventing substitute states; it must feed actual history bytes into an isolated new session.",
+      "A/B stay not_replayable: reconstructed controls have nativeSession=null; checkpoint probes failed (compression mismatch / persistence missing / subagent-not-root)."
+    ],
+    "per_state": [
+      {
+        "trialId": "816ec9bd-b64e-4d2a-b7ca-50b841e596bc",
+        "stateId": "L26-1",
+        "folder": "control-07",
+        "strategy": "C",
+        "status": "failed",
+        "raw": "816ec9bd-b64e-4d2a-b7ca-50b841e596bc/raw.json",
+        "resolved": 1,
+        "missing": 0
+      },
+      {
+        "trialId": "f3430734-b612-4d0d-8d72-87d38127825f",
+        "stateId": "L28-5",
+        "folder": "control-08",
+        "strategy": "C",
+        "status": "failed",
+        "raw": "f3430734-b612-4d0d-8d72-87d38127825f/raw.json",
+        "resolved": 1,
+        "missing": 0
+      },
+      {
+        "trialId": "75c62837-eb42-4a9b-8e89-04bdaead635a",
+        "stateId": "L21-3",
+        "folder": "control-10",
+        "strategy": "C",
+        "status": "failed",
+        "raw": "75c62837-eb42-4a9b-8e89-04bdaead635a/raw.json",
+        "resolved": 1,
+        "missing": 0
+      },
+      {
+        "trialId": "005f06b4-a47b-4624-9b6c-9aaa330187d5",
+        "stateId": "L23-5",
+        "folder": "control-04",
+        "strategy": "C",
+        "status": "failed",
+        "raw": "005f06b4-a47b-4624-9b6c-9aaa330187d5/raw.json",
+        "resolved": 1,
+        "missing": 0
+      },
+      {
+        "trialId": "9ac6000a-e8cc-42a5-8c19-48b32318ee48",
+        "stateId": "L25-12",
+        "folder": "control-06",
+        "strategy": "C",
+        "status": "failed",
+        "raw": "9ac6000a-e8cc-42a5-8c19-48b32318ee48/raw.json",
+        "resolved": 1,
+        "missing": 0
+      },
+      {
+        "trialId": "c6dbd1c1-ebd1-4a0b-a5cf-3f1618a3fe7a",
+        "stateId": "L25-10",
+        "folder": "control-13",
+        "strategy": "C",
+        "status": "failed",
+        "raw": "c6dbd1c1-ebd1-4a0b-a5cf-3f1618a3fe7a/raw.json",
+        "resolved": 1,
+        "missing": 0
+      },
+      {
+        "trialId": "04809571-dfc8-4e31-a097-8f2e744ef87d",
+        "stateId": "L28-2",
+        "folder": "control-14",
+        "strategy": "C",
+        "status": "failed",
+        "raw": "04809571-dfc8-4e31-a097-8f2e744ef87d/raw.json",
+        "resolved": 1,
+        "missing": 0
+      },
+      {
+        "trialId": "6f638574-40ad-46d3-a4bd-7a32a71477de",
+        "stateId": "L20-5",
+        "folder": "control-02",
+        "strategy": "C",
+        "status": "failed",
+        "raw": "6f638574-40ad-46d3-a4bd-7a32a71477de/raw.json",
+        "resolved": 1,
+        "missing": 0
+      }
+    ],
+    "session_logs_dir_count": 51
+  },
+  "D": {
+    "done_index_n": 3,
+    "manifests": [
+      "control-02.json",
+      "control-04.json",
+      "control-06.json",
+      "control-07.json",
+      "control-08.json",
+      "control-10.json",
+      "control-13.json",
+      "control-14.json"
+    ]
+  },
+  "F": {
+    "done_index_n": 8
+  },
+  "E": {
+    "status": "unauthorized_model",
+    "reason": "only BUPT DeepSeek V4 Flash authorized tonight"
+  },
+  "D_runtime": {
+    "first_batch_targets": [
+      "control-07",
+      "control-08",
+      "control-10",
+      "control-04",
+      "control-06",
+      "control-13",
+      "control-14",
+      "control-02"
+    ],
+    "index": "e2-native-d/index.jsonl",
+    "pause_reason": "Repeated engineering hang: model invoked bash and session stalled awaiting tool/result; native-d-plugin allow=[longterm_submit] did not prevent bash. After two hangs (control-13, control-02), further D retries paused."
+  },
+  "C_live_batch": {
+    "runner": "e2-runners/native-c.mjs",
+    "output": "e2-native-c/",
+    "result_counts": {
+      "no_submission": 5,
+      "failed": 3
+    },
+    "notes": [
+      "History bytes were present and loaded (historyMeta on successful raws).",
+      "5/8 ended no_submission; 3/8 engineering_timeout at 180s watchdog.",
+      "Prior e2-c-fullhistory/* rows remain as pre-runner engineering placeholders."
+    ]
+  }
+}

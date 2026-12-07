@@ -1,0 +1,76 @@
+{
+  "id": "bupt_deepseek_v4_flash__P3__0",
+  "attempt": 1,
+  "model_alias": "bupt_deepseek_v4_flash",
+  "condition": "P3",
+  "task": "sales",
+  "started_at": "2026-12-06T17:17:20.555762+00:00",
+  "elapsed_seconds": 12.017,
+  "production": true,
+  "protocol": true,
+  "delivery": true,
+  "retention": {
+    "answer_file_present": true,
+    "correct_answer_retained": true,
+    "complete_progress_retained": true
+  },
+  "all_three": true,
+  "failure_categories": [],
+  "actual": {
+    "total_revenue": 31,
+    "units": 6,
+    "revenue_by_region": {
+      "East": 19,
+      "West": 12
+    }
+  },
+  "expected": {
+    "total_revenue": 31,
+    "units": 6,
+    "revenue_by_region": {
+      "East": 19,
+      "West": 12
+    }
+  },
+  "finish_reason": "stop",
+  "errors": [],
+  "usage": [
+    {
+      "completion_tokens": 35,
+      "prompt_tokens": 475,
+      "total_tokens": 510,
+      "prompt_tokens_details": {
+        "cached_tokens": 256
+      }
+    },
+    {
+      "completion_tokens": 76,
+      "prompt_tokens": 530,
+      "total_tokens": 606,
+      "prompt_tokens_details": {
+        "cached_tokens": 256
+      }
+    },
+    {
+      "completion_tokens": 209,
+      "prompt_tokens": 665,
+      "total_tokens": 874,
+      "prompt_tokens_details": {
+        "cached_tokens": 512
+      }
+    },
+    {
+      "completion_tokens": 3,
+      "prompt_tokens": 887,
+      "total_tokens": 890,
+      "prompt_tokens_details": {
+        "cached_tokens": 768
+      }
+    }
+  ],
+  "tool_calls": 4,
+  "max_turns": 12,
+  "max_tokens_per_turn": 512,
+  "final_text": "DONE",
+  "event_count": 15
+}

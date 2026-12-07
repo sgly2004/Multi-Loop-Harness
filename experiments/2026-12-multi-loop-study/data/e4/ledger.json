@@ -1,0 +1,182 @@
+{
+  "planned_cells": 48,
+  "authorized_model_cells": 24,
+  "other_model_missing_cells": 24,
+  "unique_recorded_cells": 24,
+  "terminal_normal": 24,
+  "attempt_records": 27,
+  "historical_api_errors": 3,
+  "by_condition": {
+    "P0": {
+      "production": 6,
+      "protocol": 0,
+      "delivery": 6
+    },
+    "P1": {
+      "production": 6,
+      "protocol": 6,
+      "delivery": 6
+    },
+    "P2": {
+      "production": 6,
+      "protocol": 6,
+      "delivery": 6
+    },
+    "P3": {
+      "production": 6,
+      "protocol": 6,
+      "delivery": 6
+    }
+  },
+  "reported_usage_completed_attempts": {
+    "prompt_tokens": 87941,
+    "completion_tokens": 10031,
+    "total_tokens": 97972
+  },
+  "missing_ledger": [
+    {
+      "model": "second_unavailable",
+      "condition": "P0",
+      "task": "sales",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P0",
+      "task": "inventory",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P0",
+      "task": "logs",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P0",
+      "task": "grades",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P0",
+      "task": "schedule",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P0",
+      "task": "dedupe",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P1",
+      "task": "sales",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P1",
+      "task": "inventory",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P1",
+      "task": "logs",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P1",
+      "task": "grades",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P1",
+      "task": "schedule",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P1",
+      "task": "dedupe",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P2",
+      "task": "sales",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P2",
+      "task": "inventory",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P2",
+      "task": "logs",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P2",
+      "task": "grades",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P2",
+      "task": "schedule",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P2",
+      "task": "dedupe",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P3",
+      "task": "sales",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P3",
+      "task": "inventory",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P3",
+      "task": "logs",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P3",
+      "task": "grades",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P3",
+      "task": "schedule",
+      "status": "not_run_no_second_authorized_model"
+    },
+    {
+      "model": "second_unavailable",
+      "condition": "P3",
+      "task": "dedupe",
+      "status": "not_run_no_second_authorized_model"
+    }
+  ]
+}

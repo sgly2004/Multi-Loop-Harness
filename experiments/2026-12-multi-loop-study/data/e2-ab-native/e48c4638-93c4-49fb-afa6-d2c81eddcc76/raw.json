@@ -1,0 +1,42 @@
+{
+  "stateId": "L23-5",
+  "stateSha256": "c8cc8cd5473d664f7be9ccb7af3af9c42e77153f8cf8728375791da3963426f3",
+  "strategy": "B",
+  "trialId": "e48c4638-93c4-49fb-afa6-d2c81eddcc76",
+  "status": "not_replayable",
+  "modelRoute": "bupt/deepseek-v4-flash",
+  "nativeSessionRestored": false,
+  "error": "See failure_class, native event error codes and local original",
+  "evidence": {
+    "nativeSession": null,
+    "checkpoint_probes": {
+      "checkpoint-probe-01": {
+        "type": "native resume only; no model calls",
+        "sessionId": "f87cd916-5cd9-40b4-8b95-0eb958a57fc5",
+        "sourceSha256": "fb31c0c82f69d19df81bd32cd7ece2a99a6c05e3a6e6c0be22d5aea71d2c2346",
+        "restored": false,
+        "workingDirectory": null,
+        "error": "session artifact \"$WORKSPACE/multi-loop-study/checkpoint-probe-01$HOME/--Users-liuqiyuan-Documents-RSI-auto-research--/f87cd916-5cd9-40b4-8b95-0eb958a57fc5/session.v4.jsonl.zstd\" uses .jsonl.zstd, but this backend is configured for compression \"none\"; use a separate root or select the matching compression mode"
+      },
+      "checkpoint-probe-02": {
+        "type": "native resume only; no model calls",
+        "sessionId": "f87cd916-5cd9-40b4-8b95-0eb958a57fc5",
+        "sourceSha256": "fb31c0c82f69d19df81bd32cd7ece2a99a6c05e3a6e6c0be22d5aea71d2c2346",
+        "restored": false,
+        "workingDirectory": null,
+        "error": "cannot resume: session persistence is not configured (load a dsh-session-persistence backend)"
+      },
+      "checkpoint-probe-03": {
+        "type": "native resume only; no model calls",
+        "sessionId": "f87cd916-5cd9-40b4-8b95-0eb958a57fc5",
+        "sourceSha256": "fb31c0c82f69d19df81bd32cd7ece2a99a6c05e3a6e6c0be22d5aea71d2c2346",
+        "restored": false,
+        "workingDirectory": null,
+        "error": "subagent session \"f87cd916-5cd9-40b4-8b95-0eb958a57fc5\" cannot be resumed directly; resume its root session instead"
+      }
+    },
+    "note": "A/B require verified native session restore before model turn; none recorded for these reconstructed states."
+  },
+  "endedAt": "2026-12-07T01:53:49.558437+08:00",
+  "evalStandard": "e2-eval-standard.json"
+}

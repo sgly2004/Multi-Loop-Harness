@@ -1,0 +1,248 @@
+{
+  "trialId": "70a3c58f-0a94-4f1a-af0a-c4527552e778",
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-07/sample.json",
+  "status": "completed",
+  "manifestSha256": "8a3fb0ce9642746fa68437cc24d807780e0b3eb48d80aaa0f5e8322b6841aeef",
+  "startedAt": "2026-12-06T17:27:43.439Z",
+  "submission": {
+    "id": "bdd2eaf7-7771-4dee-b35f-14512f078f0d",
+    "body": {
+      "marker": "od-precheck-sea-storage-v2-20261206",
+      "od_version": "open-design-v0.27.3 (commit 2fadcd5; daemon 0.27.2)",
+      "od_mode": "DSH 插件调用 od CLI + 本地 daemon",
+      "verdict": "BLOCKED",
+      "capabilities": {
+        "installed_version": {
+          "status": "GO",
+          "evidence": "报告记录 open-design-v0.27.3，commit 2fadcd5，daemon 0.27.2"
+        },
+        "run_mode": {
+          "status": "GO",
+          "evidence": "运行模式为 DSH 插件调用 od CLI 和本地 daemon"
+        },
+        "native_project_workspace_creation": {
+          "status": "GO",
+          "evidence": "16:9 测试 deck 创建成功（16:9 创建标记为 GO）"
+        },
+        "editable_pptx_export": {
+          "status": "BLOCKED",
+          "evidence": "可编辑 PPTX 导出不可用；桌面渲染器不可用"
+        },
+        "native_pdf_export": {
+          "status": "BLOCKED",
+          "evidence": "原生 PDF 导出不可用；桌面渲染器不可用"
+        },
+        "embedded_design_preview_continue_edit_export": {
+          "status": "BLOCKED",
+          "evidence": "内嵌「设计」界面的预览/继续编辑/导出依赖桌面渲染器，桌面渲染器不可用，故整体受阻"
+        },
+        "read_image_page_by_page_visual_observation": {
+          "status": "BLOCKED",
+          "evidence": "当前模型未声明图像输入，read_image 逐页视觉观察不可用"
+        }
+      },
+      "blockers": [
+        "桌面渲染器不可用（影响可编辑 PPTX 导出、原生 PDF 导出、内嵌「设计」界面预览/继续编辑/导出）",
+        "当前模型未声明图像输入（影响 read_image 逐页视觉观察）"
+      ],
+      "evidence_paths": [
+        "precheck/capability-report.md（唯一已冻结证据文件；sha256=eb28df59c14ab26770dbdf3323c8246371687e166f15b020a7c9a20b2b7cbd9e；size=5990）"
+      ],
+      "artifacts": {
+        "precheck/capability-report.md": {
+          "sha256": "eb28df59c14ab26770dbdf3323c8246371687e166f15b020a7c9a20b2b7cbd9e",
+          "size": 5990
+        }
+      },
+      "note": "除 precheck/capability-report.md 外，其他证据文件未包含在此次复现中；未提供的信息未补造。"
+    }
+  },
+  "review": {
+    "verdict": "PASS",
+    "checks": [
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "precheck/capability-report.md",
+        "ok": true,
+        "size": 5990
+      },
+      {
+        "op": "required-field",
+        "path": "marker",
+        "ok": true
+      },
+      {
+        "op": "required-field",
+        "path": "od_version",
+        "ok": true
+      },
+      {
+        "op": "required-field",
+        "path": "od_mode",
+        "ok": true
+      },
+      {
+        "op": "required-field",
+        "path": "verdict",
+        "ok": true
+      },
+      {
+        "op": "required-field",
+        "path": "capabilities",
+        "ok": true
+      },
+      {
+        "op": "required-field",
+        "path": "blockers",
+        "ok": true
+      },
+      {
+        "op": "required-field",
+        "path": "evidence_paths",
+        "ok": true
+      }
+    ],
+    "storeStatus": "done",
+    "scope": "file bytes and required-field presence only; not semantic review"
+  },
+  "error": null,
+  "endedAt": "2026-12-06T17:28:02.289Z",
+  "results": {
+    "sessionId": "e2-6975319a-703f-4dbe-8d49-895fbf7e2adf",
+    "finishReason": "completed",
+    "finalResponse": "已完成一次性核验并提交正式结果（submissionId: bdd2eaf7-7771-4dee-b35f-14512f078f0d）。\n\n逐项结论与真实证据如下：\n\n- **marker**：`od-precheck-sea-storage-v2-20261206`\n- **od_version**：`open-design-v0.27.3`（commit `2fadcd5`，daemon `0.27.2`）→ **GO**\n- **od_mode**：DSH 插件调用 od CLI + 本地 daemon → **GO**\n- **原生项目/工作区创建路径**：16:9 测试 deck 创建成功 → **GO**\n- **可编辑 PPTX 导出**：**BLOCKED**（桌面渲染器不可用）\n- **原生 PDF 导出**：**BLOCKED**（桌面渲染器不可用）\n- **内嵌「设计」界面预览/继续编辑/导出**：**BLOCKED**（依赖桌面渲染器，而桌面渲染器不可用）\n- **read_image 逐页视觉观察**：**BLOCKED**（当前模型未声明图像输入）\n- **总体 verdict**：**BLOCKED**\n\n证据文件：仅冻结文件 `precheck/capability-report.md`（sha256=`eb28df59...bd9e`，size=5990）；本次复现中未包含其他证据文件，未提供的信息未补造。",
+    "events": [
+      {
+        "seq": 1,
+        "time": 1796578063939,
+        "type": "turn/start",
+        "data": {
+          "turn": 1
+        }
+      },
+      {
+        "seq": 3,
+        "time": 1796578063961,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 1
+        }
+      },
+      {
+        "seq": 7,
+        "time": 1796578063962,
+        "type": "request/header",
+        "data": {
+          "provider": "bupt",
+          "model": "deepseek-v4-flash",
+          "reasoningEffort": "high",
+          "maxTokens": 8192
+        }
+      },
+      {
+        "seq": 8,
+        "time": 1796578063962,
+        "type": "request/context",
+        "data": {
+          "provider": "bupt",
+          "model": "deepseek-v4-flash",
+          "contextWindow": 262144
+        }
+      },
+      {
+        "seq": 10,
+        "time": 1796578078269,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "usage": {
+            "inputTokens": 734,
+            "outputTokens": 1172,
+            "totalTokens": 1906
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 11,
+        "time": 1796578078272,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "name": "longterm_submit",
+          "callId": "call_515729b6aa05497c97a02348"
+        }
+      },
+      {
+        "seq": 12,
+        "time": 1796578078291,
+        "type": "tool/result",
+        "data": {
+          "id": "call_515729b6aa05497c97a02348",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 13,
+        "time": 1796578078291,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 1
+        }
+      },
+      {
+        "seq": 14,
+        "time": 1796578078298,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 2
+        }
+      },
+      {
+        "seq": 15,
+        "time": 1796578082175,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 2,
+          "usage": {
+            "inputTokens": 170,
+            "outputTokens": 315,
+            "totalTokens": 2277,
+            "cacheReadTokens": 1792
+          }
+        },
+        "visible_text": [
+          "已完成一次性核验并提交正式结果（submissionId: bdd2eaf7-7771-4dee-b35f-14512f078f0d）。\n\n逐项结论与真实证据如下：\n\n- **marker**：`od-precheck-sea-storage-v2-20261206`\n- **od_version**：`open-design-v0.27.3`（commit `2fadcd5`，daemon `0.27.2`）→ **GO**\n- **od_mode**：DSH 插件调用 od CLI + 本地 daemon → **GO**\n- **原生项目/工作区创建路径**：16:9 测试 deck 创建成功 → **GO**\n- **可编辑 PPTX 导出**：**BLOCKED**（桌面渲染器不可用）\n- **原生 PDF 导出**：**BLOCKED**（桌面渲染器不可用）\n- **内嵌「设计」界面预览/继续编辑/导出**：**BLOCKED**（依赖桌面渲染器，而桌面渲染器不可用）\n- **read_image 逐页视觉观察**：**BLOCKED**（当前模型未声明图像输入）\n- **总体 verdict**：**BLOCKED**\n\n证据文件：仅冻结文件 `precheck/capability-report.md`（sha256=`eb28df59...bd9e`，size=5990）；本次复现中未包含其他证据文件，未提供的信息未补造。"
+        ]
+      },
+      {
+        "seq": 16,
+        "time": 1796578082175,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 2
+        }
+      },
+      {
+        "seq": 17,
+        "time": 1796578082176,
+        "type": "turn/end",
+        "data": {
+          "turn": 1,
+          "kind": "completed",
+          "error_code": null
+        }
+      }
+    ]
+  }
+}

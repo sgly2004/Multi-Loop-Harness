@@ -1,0 +1,15 @@
+bec04492a2a43bbc429e007a9418730861ad029f4d475e6679074d17b899e94a  $WORKSPACE/dsh-rsi/plugins/open-design/bin/dsh-headless-project.mjs
+038f99af2c725b4d1ebf327dce53f983fe0c4e788656fa49c42edd90444d577c  $WORKSPACE/dsh-rsi/plugins/open-design/bin/dsh-open-design.mjs
+f0c96dbeb172c4d571b31ad6e9d9d9ecfe32fccbfcd6846f074334cfea40b09f  $WORKSPACE/dsh-rsi/plugins/open-design/client.js
+bb79997d7b1c9b1d25dc3c954ceac7388de5cfb14d51831c072ebb33fed8439c  $WORKSPACE/dsh-rsi/plugins/open-design/cordis.patch.yml
+175910afe7d3622053ebef5135a4300b96bbc0cafb2f5948a648a257f987c248  $WORKSPACE/dsh-rsi/plugins/open-design/icon.svg
+1da70f9378aff9ccdc6d821b0acb49c5ebe3759e45cf6887653563c21943db1c  $WORKSPACE/dsh-rsi/plugins/open-design/locale/en.json
+92c6a3af81680b77c2c34947574987b7d1e1bf4991650e4cf5b7f349c56b3806  $WORKSPACE/dsh-rsi/plugins/open-design/locale/zh.json
+b148270e49e58af23fff66592dfffd43425d2d1bb858949e8ee07452110dba47  $WORKSPACE/dsh-rsi/plugins/open-design/package.json
+361b0ecb04ce995cbe1d0a1c8cc0d991accad51d4a0b53cd9293102e12120150  $WORKSPACE/dsh-rsi/plugins/open-design/scripts/ensure-upstream.sh
+07bf444f873b79aae6fbcc907776e91ffe0678cabe4df7cf982e181d86ffaff6  $WORKSPACE/dsh-rsi/plugins/open-design/skills/open-design/SKILL.md
+07d88cf56cc9dfe1e7ee2d5becf20ab01262e95e22655cb6cd2ddc635ff81cf2  $WORKSPACE/dsh-rsi/plugins/open-design/src/builtin-studio.ts
+dad35f1a991ffe4e594d2abc6fd6fe89835c3c7147ccaaf37b36129d30a516a6  $WORKSPACE/dsh-rsi/plugins/open-design/src/cli.ts
+b4398de43e7cf51a7d30bbc1100150ec91dbd62d2d16762b1586dc5548086fc5  $WORKSPACE/dsh-rsi/plugins/open-design/src/index.ts
+6c42f7b8379b2737d6f1d77a93e7725f163fe6185a7aaf3087d89e868f7cb288  $WORKSPACE/dsh-rsi/plugins/open-design/src/runtime.ts
+4f68ff2007fc6788731330473f4783c1c63ab1dc335bbd47c10e30da354109c1  $WORKSPACE/dsh-rsi/plugins/open-design/test/cli.test.ts

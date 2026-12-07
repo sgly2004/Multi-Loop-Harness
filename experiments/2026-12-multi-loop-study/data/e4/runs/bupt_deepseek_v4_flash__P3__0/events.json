@@ -1,0 +1,97 @@
+[
+  {
+    "type": "external_state",
+    "phase": "started"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "11",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 0,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "list_files",
+    "arguments": {},
+    "result": "[\"progress.json\", \"sales.csv\"]"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "10",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 1,
+    "finish_reason": "tool_calls",
+    "tool_count": 2
+  },
+  {
+    "type": "tool",
+    "name": "read_file",
+    "arguments": {
+      "path": "sales.csv"
+    },
+    "result": "item,region,qty,price\na,East,2,7\nb,West,3,4\nc,East,1,5\n"
+  },
+  {
+    "type": "external_state",
+    "phase": "input_read"
+  },
+  {
+    "type": "tool",
+    "name": "read_file",
+    "arguments": {
+      "path": "progress.json"
+    },
+    "result": "{\"phase\": \"input_read\"}"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "29",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 2,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "write_file",
+    "arguments": {
+      "path": "answer.json",
+      "content": "{\n  \"total_revenue\": 31,\n  \"units\": 6,\n  \"revenue_by_region\": {\n    \"East\": 19,\n    \"West\": 12\n  }\n}\n"
+    },
+    "result": "OK"
+  },
+  {
+    "type": "external_state",
+    "phase": "complete"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "28",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 3,
+    "finish_reason": "stop",
+    "tool_count": 0
+  }
+]

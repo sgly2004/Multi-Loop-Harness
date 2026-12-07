@@ -1,0 +1,41 @@
+{
+  "population": {
+    "failures": 120,
+    "normal_submissions": 96
+  },
+  "selected": {
+    "failure": 40,
+    "control": 20
+  },
+  "requested_routes": {
+    "cursor-cli/composer-2.5/None": 6,
+    "step/step-5/off": 4,
+    "step/deepseek-v4-flash/high": 21,
+    "openlux/deepseek-v4.1-flash/high": 11,
+    "bupt/deepseek-v4-flash/high": 12
+  },
+  "by_historical_status": {
+    "contract_invalid": 3,
+    "exit_without_submission": 33,
+    "canceled": 1,
+    "orphaned": 3,
+    "submitted": 20
+  },
+  "failure_classification": {
+    "F4": 3,
+    "UNKNOWN": 25,
+    "F0": 12
+  },
+  "with_native_session_log": 54,
+  "with_timed_native_events": 54,
+  "with_original_contract_messages": 54,
+  "with_historical_verified_files": 12,
+  "terminal_api_errors": {
+    "TRANSPORT": 11,
+    "TIMEOUT": 17,
+    "SERVER": 12,
+    "AUTH": 30,
+    "RATE_LIMIT": 2
+  },
+  "cost_rows_with_session_match": 44
+}

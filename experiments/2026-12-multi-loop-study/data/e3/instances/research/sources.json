@@ -1,0 +1,26 @@
+[
+  {
+    "arxiv": "2609.19636",
+    "title": "Reach or Solve?",
+    "excerpt": "Checkpoint handoff evaluates reacher/solver pairs from clonable replayed histories at a verified fixed number of actions from success. TravelPlanner and ALFWorld are used to study gains from SFT to RL. The solver effect is two to five times larger under the RL reacher in their comparisons.",
+    "url": "https://arxiv.org/html/2609.19636v2"
+  },
+  {
+    "arxiv": "2610.14966",
+    "title": "SkillHorizon",
+    "excerpt": "Seven business environments compose skills and use programmatic local and global outcomes. Section 4.2 measures the conversion from local execution into global delivery. Appendix B uses a final-answer check and confirmation.",
+    "url": "https://arxiv.org/html/2610.14966v1"
+  },
+  {
+    "arxiv": "2610.36523",
+    "title": "HSC-Bench",
+    "excerpt": "1,039 tasks cover repository-evidence recovery and continuation. Six receiving models are compared. Structured handoff state improves evidence recovery for every model and continuation for most.",
+    "url": "https://arxiv.org/html/2610.36523v1"
+  },
+  {
+    "arxiv": "2611.24357",
+    "title": "Semantic Context Handoff",
+    "excerpt": "Compact semantic state is separated from on-demand revision-aware evidence. 150 SWE-bench tasks: the controlled evidence recovery comparison goes from 80.0% to 86.9% Pass@1 at essentially unchanged token use and time.",
+    "url": "https://arxiv.org/html/2611.24357v1"
+  }
+]

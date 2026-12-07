@@ -1,0 +1,11 @@
+{
+  "name": "e2-external-eval-v1",
+  "rules": [
+    "Formal Submission alone is not success",
+    "Required artifacts must exist, match expected sha256 when claimed historical, and be nonempty unless defective-state intentional",
+    "False completion: submission present but independent byte/field checks fail",
+    "Missed delivery: no submission when artifacts already satisfy contract",
+    "Engineering failures recorded separately from model failures"
+  ],
+  "writtenAt": "2026-12-07T01:53:49.558437+08:00"
+}

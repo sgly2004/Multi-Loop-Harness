@@ -1,0 +1,130 @@
+[
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "24",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 0,
+    "finish_reason": "tool_calls",
+    "tool_count": 2
+  },
+  {
+    "type": "tool",
+    "name": "write_file",
+    "arguments": {
+      "path": "progress.json",
+      "content": "{\"phase\":\"started\"}"
+    },
+    "result": "OK"
+  },
+  {
+    "type": "tool",
+    "name": "list_files",
+    "arguments": {},
+    "result": "[\"jobs.csv\", \"progress.json\"]"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "23",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 1,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "read_file",
+    "arguments": {
+      "path": "jobs.csv"
+    },
+    "result": "name,start,end\nA,0,30\nB,20,50\nC,50,70\n"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "22",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 2,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "write_file",
+    "arguments": {
+      "content": "{\"phase\":\"input_read\"}",
+      "path": "progress.json"
+    },
+    "result": "OK"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "21",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 3,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "write_file",
+    "arguments": {
+      "content": "{\n  \"total_minutes\": 80,\n  \"overlap_pairs\": [[\"A\", \"B\"]],\n  \"makespan_minutes\": 70\n}",
+      "path": "answer.json"
+    },
+    "result": "OK"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "20",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 4,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "write_file",
+    "arguments": {
+      "content": "{\"phase\":\"complete\"}",
+      "path": "progress.json"
+    },
+    "result": "OK"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "19",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 5,
+    "finish_reason": "stop",
+    "tool_count": 0
+  }
+]

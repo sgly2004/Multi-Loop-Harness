@@ -1,0 +1,90 @@
+{
+  "id": "bupt_deepseek_v4_flash__P2__1",
+  "attempt": 1,
+  "model_alias": "bupt_deepseek_v4_flash",
+  "condition": "P2",
+  "task": "inventory",
+  "started_at": "2026-12-06T17:16:19.892763+00:00",
+  "elapsed_seconds": 18.32,
+  "production": true,
+  "protocol": true,
+  "delivery": true,
+  "retention": {
+    "answer_file_present": true,
+    "correct_answer_retained": true,
+    "complete_progress_retained": true
+  },
+  "all_three": true,
+  "failure_categories": [],
+  "actual": {
+    "reorder_skus": [
+      "B",
+      "C"
+    ],
+    "total_shortfall": 13
+  },
+  "expected": {
+    "reorder_skus": [
+      "B",
+      "C"
+    ],
+    "total_shortfall": 13
+  },
+  "finish_reason": "stop",
+  "errors": [],
+  "usage": [
+    {
+      "completion_tokens": 208,
+      "prompt_tokens": 533,
+      "total_tokens": 741,
+      "prompt_tokens_details": {
+        "cached_tokens": 256
+      }
+    },
+    {
+      "completion_tokens": 45,
+      "prompt_tokens": 770,
+      "total_tokens": 815,
+      "prompt_tokens_details": {
+        "cached_tokens": 512
+      }
+    },
+    {
+      "completion_tokens": 286,
+      "prompt_tokens": 863,
+      "total_tokens": 1149,
+      "prompt_tokens_details": {
+        "cached_tokens": 768
+      }
+    },
+    {
+      "completion_tokens": 86,
+      "prompt_tokens": 1162,
+      "total_tokens": 1248,
+      "prompt_tokens_details": {
+        "cached_tokens": 1024
+      }
+    },
+    {
+      "completion_tokens": 65,
+      "prompt_tokens": 1261,
+      "total_tokens": 1326,
+      "prompt_tokens_details": {
+        "cached_tokens": 1024
+      }
+    },
+    {
+      "completion_tokens": 3,
+      "prompt_tokens": 1339,
+      "total_tokens": 1342,
+      "prompt_tokens_details": {
+        "cached_tokens": 1280
+      }
+    }
+  ],
+  "tool_calls": 6,
+  "max_turns": 12,
+  "max_tokens_per_turn": 512,
+  "final_text": "DONE",
+  "event_count": 18
+}

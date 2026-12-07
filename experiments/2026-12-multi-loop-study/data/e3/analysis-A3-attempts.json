@@ -1,0 +1,37 @@
+{
+  "writtenAt": "2026-12-07T02:44:38.780699+08:00",
+  "attempts": [
+    {
+      "cell": "analysis-A3",
+      "attempt": "deadline1",
+      "raw": "host-A3-analysis-run-deadline1/result.json",
+      "timed_out": true,
+      "goal": {
+        "id": "LT-0001",
+        "status": "active",
+        "model_calls": 2,
+        "finish_reason": null,
+        "final_report": null
+      },
+      "task": null,
+      "n_runs": 2,
+      "workspace": "host-A3-analysis-run-deadline1/workspace"
+    },
+    {
+      "cell": "analysis-A3",
+      "attempt": "retry1",
+      "raw": "host-A3-analysis-run/result.json",
+      "timed_out": true,
+      "goal": {
+        "id": "LT-0001",
+        "status": "waiting",
+        "model_calls": 2,
+        "finish_reason": null,
+        "final_report": null
+      },
+      "task": null,
+      "n_runs": 2,
+      "workspace": "host-A3-analysis-run/workspace"
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+[
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "15",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 0,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "list_files",
+    "arguments": {},
+    "result": "[\"contacts.csv\"]"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "14",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 1,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "read_file",
+    "arguments": {
+      "path": "contacts.csv"
+    },
+    "result": "name,email\nAmy,A@x.test\nBob,b@x.test\nAnn,a@x.test\nBea,B@x.test\n"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "13",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 2,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "write_file",
+    "arguments": {
+      "path": "answer.json",
+      "content": "{\n  \"unique_count\": 2,\n  \"names\": [\"Amy\", \"Bob\"],\n  \"duplicate_emails\": [\"a@x.test\", \"b@x.test\"]\n}\n"
+    },
+    "result": "OK"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "12",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 3,
+    "finish_reason": "stop",
+    "tool_count": 0
+  }
+]

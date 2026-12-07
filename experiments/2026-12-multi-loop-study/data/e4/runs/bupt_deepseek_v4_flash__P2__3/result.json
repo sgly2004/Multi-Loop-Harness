@@ -1,0 +1,44 @@
+{
+  "id": "bupt_deepseek_v4_flash__P2__3",
+  "model_alias": "bupt_deepseek_v4_flash",
+  "condition": "P2",
+  "task": "grades",
+  "started_at": "2026-12-06T17:12:55.180825+00:00",
+  "elapsed_seconds": 3.184,
+  "production": false,
+  "protocol": false,
+  "delivery": false,
+  "retention": {
+    "answer_file_present": false,
+    "correct_answer_retained": false,
+    "complete_progress_retained": false
+  },
+  "all_three": false,
+  "failure_categories": [
+    "production",
+    "protocol",
+    "delivery",
+    "api_error"
+  ],
+  "actual": null,
+  "expected": {
+    "mean_by_student": {
+      "Mia": 70,
+      "Noah": 90
+    },
+    "passed": [
+      "Mia",
+      "Noah"
+    ]
+  },
+  "finish_reason": "api_error",
+  "errors": [
+    "HTTPError: HTTP Error 429: Too Many Requests"
+  ],
+  "usage": [],
+  "tool_calls": 0,
+  "max_turns": 12,
+  "max_tokens_per_turn": 512,
+  "final_text": "",
+  "event_count": 2
+}

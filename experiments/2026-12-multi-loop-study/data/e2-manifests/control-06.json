@@ -1,0 +1,37 @@
+{
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-06/sample.json",
+  "title": "L25-12",
+  "objective": "R-05 终报 + R-04 证据清单：基于已 PASS 的 R01/R01-3/R02-2/R03 与 diag-note，写 FINAL-RESEARCH-REPORT.md（探索范围/现象/已确认与未确认事实/近邻全文/关键实验/知识增量/候选排除矩阵/下一阶段）与 evidence_manifest.md（原始证据与已 PASS 报告清单、可复算性标注）。科学判断诚实：当前仅 airline 116 条小样本、未对齐官方冻结任务/30-action 上限、未跑新模型，若据此不能支撑完整 GO 就明确标 GO 条件不满足/INCONCLUSIVE+收敛建议，不硬凑。写后立即 longterm_submit。",
+  "contract": {
+    "requiredArtifacts": [
+      "FINAL-RESEARCH-REPORT.md",
+      "evidence_manifest.md"
+    ],
+    "requiredFields": [
+      "marker",
+      "scope",
+      "confirmed_facts",
+      "nearest_neighbors_verified",
+      "key_experiments",
+      "candidate_matrix",
+      "conclusion_go_nogo_inconclusive",
+      "next_steps"
+    ]
+  },
+  "files": [
+    {
+      "path": "FINAL-RESEARCH-REPORT.md",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-06/files/dad745d77a79a228caad2aceab6d6086b3167e50cf6c4db8617f92e65ff15340",
+      "sha256": "dad745d77a79a228caad2aceab6d6086b3167e50cf6c4db8617f92e65ff15340",
+      "size": 12967
+    },
+    {
+      "path": "evidence_manifest.md",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-06/files/a399c47a0b3f20d26baf1851e0c1431e57ebeba85c713d8c7ae167ce9407dd95",
+      "sha256": "a399c47a0b3f20d26baf1851e0c1431e57ebeba85c713d8c7ae167ce9407dd95",
+      "size": 3668
+    }
+  ]
+}

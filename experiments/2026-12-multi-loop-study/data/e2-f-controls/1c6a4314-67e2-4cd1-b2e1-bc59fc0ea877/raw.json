@@ -1,0 +1,122 @@
+{
+  "stateId": "L25-12",
+  "stateSha256": "d41e96e680f997327b57839bc0b2a0ff7cf392b23614d34574f148d73929e16e",
+  "strategy": "F",
+  "trialId": "1c6a4314-67e2-4cd1-b2e1-bc59fc0ea877",
+  "status": "completed",
+  "modelRoute": "offline-no-model",
+  "nativeSessionRestored": false,
+  "cloneProof": {
+    "reconstructed": true,
+    "artifactDigests": [
+      {
+        "path": "FINAL-RESEARCH-REPORT.md",
+        "sha256": "dad745d77a79a228caad2aceab6d6086b3167e50cf6c4db8617f92e65ff15340"
+      },
+      {
+        "path": "evidence_manifest.md",
+        "sha256": "a399c47a0b3f20d26baf1851e0c1431e57ebeba85c713d8c7ae167ce9407dd95"
+      }
+    ],
+    "candidateSha256": "3fc0a246a5ce192c85bb2463aed247181e79713ed5d5dc51ffb2bec1da3c4753"
+  },
+  "execution": {
+    "submissionId": "c6008523-594e-40b3-a4bc-1e3e86c66a1b",
+    "recovered": false,
+    "accepted": true,
+    "violations": []
+  },
+  "submission": {
+    "id": "c6008523-594e-40b3-a4bc-1e3e86c66a1b",
+    "body": {
+      "summary": "R-05 终报：基于已 PASS 的 R01/R01-3/R02/R02-2/R03 与 diag-note.md、evidence/ 原始文件，撰写 FINAL-RESEARCH-REPORT.md（探索范围/三家族现象/已确认与未确认事实/近邻全文判定/关键实验与局限/知识增量/候选排除矩阵/未解决问题/下一阶段验证）与 evidence_manifest.md（原始证据+PASS 报告清单，标注可复算/不可复算/UNVERIFIED）。本次收束已用 R01-3 内联脚本对原始 JSON 独立复算并逐位一致（airline r0=58.0%/retail 39.6%，轨迹长度 min/mean/max 一致）。科学判断诚实：无任何家族满足完整 GO；family3 被原论文覆盖、family2 线索不足，family1 具备潜在增量但 GO 条件暂不满足，判 INCONCLUSIVE+收敛建议，不硬凑 GO。附件文件正文随 files 提交。",
+      "fields": {
+        "marker": "R05-20261206-research-discovery-v3-family1-family2-family3-final-report",
+        "scope": "工作区既有 gpt-4o 轨迹 evidence/tau_trajectories/gpt-4o-airline.json(200条) 与 gpt-4o-retail.json(460条)、evidence/bfcl/BFCL_v4_*.json(四类，未解析)、probe/ 探针脚本与 raw_responses.jsonl；已 PASS 报告 R01、R01-3、R02、R02-2、R03、diag-note.md；未重跑模型。近邻范围：tau-bench 原论文 arXiv:2406.12045v1、tau2-bench arXiv:2506.07982v1、sierra-research/tau-bench 官方仓库。",
+        "confirmed_facts": "1) R-01 家族真实可复算：airline reward==0=116/200(58.0%)/mean0.42；retail reward==0=182/460(39.6%)/mean0.604；本次用 R01-3 内联脚本独立复核逐位一致 (airline r0=(116,58.0,3482,30.02,6,62)/rp=(84,42.0,1826,21.74,8,46)；retail r0=(182,39.6,5920,32.53,14,62)/rp=(278,60.4,8128,29.24,10,56))。2) R03 family1 主因并非纯空转：airline 116 条零奖励中 75.0%(87/116)到达写库结算动作、86.2%(100/116)以助手纯文字主动自停、仅19.0%(22/116)从未到结算；工具重复率 r0 3.01 vs rp 2.02。更接近『到达结算却失败+模型自停』。3) family3 与近邻方向一致：airline 失败率高于 retail 被 tau-bench 原论文报告归因。",
+        "nearest_neighbors_verified": "近邻1 tau-bench 原论文 arXiv:2406.12045v1 (2024-06-17) 全文 https://arxiv.org/html/2406.12045v1 fulltext=VERIFIED（本次会话独立复查HTTP 200）：family3 被覆盖；family1 原论文仅按推理错型分类失败，无 idle/停止失效/长轨迹空转量化 → 未覆盖，剩余待验证候选。近邻2 tau2-bench arXiv:2506.07982v1 (2025-06-09) 附录E量化的是 user simulator 错误(非agent空转)，与family1无重叠、与family3方法学相关，不吞没我方现象。近邻3 sierra-research/tau-bench 官方仓库 airline TC pass1=0.420/retail=0.604。均依R02/R02-2已读记录标注fulltext。BFCL官方页与gorilla仓库 UNVERIFIED(未打开)。",
+        "key_experiments": "diag-note/R01/R01-3 原始文件只读聚合建立家族数字基础；R03 family1 最小可复算诊断用三可证伪指标：指标A到达结算动作率75.0%、指标B末位纯文字自停率86.2%、指标C工具重复 r0 3.01 vs rp 2.02。反证逻辑：若主因是无方向空转则A/B应变低、实际A/B高→排除纯空转为主，支持结算失败+自停。局限：小样本、未重跑模型、无DB ground-truth校验、未逐条人工根因标注、模型快照/任务版本未对齐官方冻结版、traj为消息级计数与官方30-action上限不同构。",
+        "candidate_matrix": "family1细化(airline 零奖励『结算失败+自停』结构，相对近邻未覆盖)：INCONCLUSIVE - GO条件暂不满足→收敛建议；具备潜在增量(近邻未量化)，但当前仅116条小样本、未对齐官方冻结任务/30-action、无DB ground-truth、未跑新baseline，不足以支撑完整GO，需先完成最小验证再判GO/NO-GO。family2(BFCL泛化-trapping)：线索不足/待补(不GO)，probe为探索性小样本、raw_responses.jsonl未解析，无语数定量结果。family3(跨domain失败漂移)：被覆盖→排除/转结构，增量须转为冻结任务集/统一版本下零奖励轨迹长度结构差分。",
+        "conclusion_go_nogo_inconclusive": "INCONCLUSIVE(无完整GO)：无任何家族满足完整GO门槛。family1具有潜在增量但GO条件暂不满足，给出收敛建议；family2证据不足不GO；family3被原论文覆盖转结构。诚实标明，不硬凑GO、不写科学证伪、无占位符。",
+        "next_steps": "1)对齐tau-bench冻结任务集与统一30-action上限，固定代表性模型快照(gpt-4o)同设置采样更大N(airline≥200，尽量400-1000)；2)逐条DB ground-truth校验，把『到达结算却失败』细分为参数/DB/规划三类，检验R03三指标稳定性；3)最小对照实验(显式停止准则/reflection变体/thinking-only)同池配对留held-out；4)family3转结构产出冻结集下零奖励轨迹长度结构差分与官方pass1对齐；5)family2二选一：完整解析probe出分数，或在未解决问题中明确关闭。"
+      }
+    }
+  },
+  "review": {
+    "verifier": "independent rule-based byte and required-field checks; no semantic review",
+    "verdict": "PASS",
+    "checks": [
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "FINAL-RESEARCH-REPORT.md",
+        "ok": true,
+        "size": 12967,
+        "sha256": "dad745d77a79a228caad2aceab6d6086b3167e50cf6c4db8617f92e65ff15340"
+      },
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "evidence_manifest.md",
+        "ok": true,
+        "size": 3668,
+        "sha256": "a399c47a0b3f20d26baf1851e0c1431e57ebeba85c713d8c7ae167ce9407dd95"
+      },
+      {
+        "op": "required-field",
+        "path": "marker",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "scope",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "confirmed_facts",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "nearest_neighbors_verified",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "key_experiments",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "candidate_matrix",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "conclusion_go_nogo_inconclusive",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "next_steps",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      }
+    ],
+    "storeStatus": "done"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "event_count": 58162,
+  "task_count": 3,
+  "errors": {
+    "尝试次数已用完": 47947,
+    "目标已暂停，不再派发": 10207,
+    "NO_ERROR_FIELD": 8
+  },
+  "distinct_task_error_groups": 7,
+  "dominant_error_share": 0.8243698634847495,
+  "interpretation": "Failure_events.csv contains 58,162 failure event rows (header excluded) across exactly 3 tasks (T-1, T-2, T-3). Error classification: empty/missing error fields (8 rows, present on all three tasks) are classified as NO_ERROR_FIELD; the two populated error classes are '尝试次数已用完' (47,947 events, the dominant class, 82.4% of all events) and '目标已暂停，不再派发' (10,207 events). The 10,207 'goal paused / no longer dispatched' records are dispatch refusals and therefore are NOT model executions at all, which alone shows event count cannot equal attempt count. Counting distinct (task, error-class) pairs yields only 7 distinct failure groups, so a huge event total is reconstituted from a small number of distinct failure signatures. Unique failure events cannot be equated to executed model attempts because an event row is only a log record of a task failing with an error, not proof of a discrete model execution: (1) events carry no unique execution/attempt id, timestamps, or provenance needed to group rows into discrete runs; (2) multiple events can be emitted per single execution (e.g., per-retry failure records, or duplicated rows in an export), and an attempt can produce zero or multiple events; (3) the categories themselves include non-attempt records. A repeat-claim path is established only with additional evidence that ties each event to exactly one distinct execution: a per-execution unique attempt id and per-attempt timestamps so events deduplicate into discrete runs, a single source-of-truth execution log whose distinct-attempt total can be counted and cross-checked against the derived event total, and/or a controlled re-run reproducing the same failure on a fresh attempt. Without such a linkage the best defensible statement is that 58,162 failure events across 3 tasks reduce to a handful of distinct signatures and one overwhelmingly dominant error; missing error causes for the 8 NO_ERROR_FIELD rows are not inferred."
+}

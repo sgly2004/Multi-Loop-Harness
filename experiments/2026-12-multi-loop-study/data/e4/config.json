@@ -1,0 +1,1 @@
+{"models":{"bupt_deepseek_v4_flash":{"url":"http://127.0.0.1:18771/llm-gw/v1/chat/completions","model":"deepseek-v4-flash","key_env":"EXPERIMENT_LLM_API_KEY","max_turns":12,"max_tokens":512,"timeout":90,"reasoning_effort":"high"}}}

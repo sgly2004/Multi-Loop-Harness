@@ -1,0 +1,8 @@
+{
+  "error_count": 2,
+  "users_with_errors": ["u1", "u2"],
+  "counts_by_level": {
+    "info": 2,
+    "error": 2
+  }
+}

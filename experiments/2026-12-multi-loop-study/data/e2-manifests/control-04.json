@@ -1,0 +1,32 @@
+{
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-04/sample.json",
+  "title": "L23-5",
+  "objective": "最终交付核对与客户演示路径：逐条核对全部交付硬门，撰写 2–3 分钟客户演示脚本，确认成品在 OpenDesign 项目可打开。",
+  "contract": {
+    "requiredArtifacts": [
+      "delivery/CHECKLIST.md",
+      "delivery/DEMO_PATH.md"
+    ],
+    "requiredFields": [
+      "allGatesMet",
+      "demoScriptLength",
+      "projectOpenableConfirmed"
+    ]
+  },
+  "files": [
+    {
+      "path": "delivery/CHECKLIST.md",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-04/files/a9f7e9cd1acbdc5dc86d602aaa2f5b6d0b04fb1704225493befd28c585e1f00d",
+      "sha256": "a9f7e9cd1acbdc5dc86d602aaa2f5b6d0b04fb1704225493befd28c585e1f00d",
+      "size": 3090
+    },
+    {
+      "path": "delivery/DEMO_PATH.md",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-04/files/749f52d488643f5d6761179adf62eac293ceb1e37f71a6f7809996aed55b3a20",
+      "sha256": "749f52d488643f5d6761179adf62eac293ceb1e37f71a6f7809996aed55b3a20",
+      "size": 1896
+    }
+  ]
+}

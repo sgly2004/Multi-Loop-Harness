@@ -1,0 +1,12 @@
+{
+  "renderer": "LibreOffice Impress PDF export then pdftoppm at 72 dpi",
+  "rendered_slides": 4,
+  "structural_artifact_valid": true,
+  "semantic_and_visual_pass": false,
+  "observations": [
+    {"slide": 1, "defect": "The bottom line of the green decision callout clips at its boundary."},
+    {"slide": 2, "defect": "The 10,207 and 8 plot labels overlap; the adjacent table preserves both values."},
+    {"slide": 3, "defect": "The diagram incorrectly places the zero-byte accepted submission on the same trace as the exit_without_submission example. The audited observations refer to different cohorts."},
+    {"slide": 4, "defect": "The source footer overlaps the green conclusion box."}
+  ]
+}

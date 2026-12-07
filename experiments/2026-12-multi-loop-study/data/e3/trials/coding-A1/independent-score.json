@@ -1,0 +1,1 @@
+{"returncode": 0, "stdout": "{\"real_source\": true, \"duplicate_once\": true, \"unknown_not_zero\": true, \"conflicting_usage\": true, \"negative_rejected\": true, \"invalid_rejected\": true}\n", "stderr": "", "cli_correct": true, "cli_stderr": ""}

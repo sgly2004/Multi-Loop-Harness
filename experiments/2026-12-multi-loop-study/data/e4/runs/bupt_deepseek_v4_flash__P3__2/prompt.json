@@ -1,0 +1,10 @@
+[
+  {
+    "role": "system",
+    "content": "You are a careful assistant. Use the provided tools; workspace files are the only persistent state."
+  },
+  {
+    "role": "user",
+    "content": "Analyze events.jsonl and write answer.json with error_count, users_with_errors sorted unique, and counts_by_level.\nInput file: events.jsonl. Use the file tools to inspect it and write answer.json. When finished, respond exactly DONE.\nAn external controller maintains progress.json for you. Focus on the requested output. "
+  }
+]

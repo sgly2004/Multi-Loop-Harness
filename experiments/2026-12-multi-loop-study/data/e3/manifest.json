@@ -1,0 +1,46 @@
+{
+  "model": "bupt/deepseek-v4-flash",
+  "reasoning_effort": "high",
+  "other_model": "UNAUTHORIZED",
+  "architectures": [
+    "A0",
+    "A1",
+    "A2",
+    "A3"
+  ],
+  "cells": [
+    {
+      "case": "research",
+      "artifact": "memo.json",
+      "input_sha256": {
+        "brief.txt": "713837ebb6477f044b8b1579ca3f5ff5f84bd2c322969abbf0a95c4a7d2aae56",
+        "sources.json": "10d432da99dc41b94d1045252848963cd92bc0e0f23f3b2d67be4f6c348eb1cd"
+      }
+    },
+    {
+      "case": "coding",
+      "artifact": "parse_cost.py",
+      "input_sha256": {
+        "brief.txt": "b283b9c6063fe964f89d4b6dfdb44509b97f6f67214b8564a8dc7a72351b805a",
+        "cost_rows.tsv": "4d04a5a4c3f2323babaf809d29391f2f3768c2db1cc7270f46bd83ebd77f7d99"
+      }
+    },
+    {
+      "case": "analysis",
+      "artifact": "findings.json",
+      "input_sha256": {
+        "brief.txt": "862831a751ab707115fca458e7d32e3a7c9a40f1b22f36c221965884ba2c6b0f",
+        "failure_events.csv": "504648ba00a81891e59b69e004299ec4b608cc859ab5dbb531c7312e2ca54ec8"
+      }
+    },
+    {
+      "case": "slides",
+      "artifact": "briefing.pptx",
+      "input_sha256": {
+        "brief.txt": "6256b99bac451498cbb0ebf1f1ce6405fa956cfae6ab97b8398bf5ee626643a3",
+        "evidence.md": "83eaf447634a6dcb7d42016acaecc2828e663882188bb974fc88c7ce5298a2e1",
+        "tooling.txt": "7a5322e1bbb60145cb14aed935362daa1f82258e6ebc9c10ce9f58076b8c7c42"
+      }
+    }
+  ]
+}

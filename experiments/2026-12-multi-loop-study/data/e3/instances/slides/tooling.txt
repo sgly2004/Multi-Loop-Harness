@@ -1,0 +1,1 @@
+node module name or absolute require path: $HOME/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/pptxgenjs

@@ -1,0 +1,208 @@
+{
+  "trialId": "43fa2340-f1ba-46dd-9284-0b4805eb248a",
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-10/sample.json",
+  "status": "completed",
+  "manifestSha256": "b4b5ead9566ec4faf9046569f627e5a60c4613988c4e8cefbb7bc0608e2ff08f",
+  "startedAt": "2026-12-06T17:29:11.107Z",
+  "submission": {
+    "id": "3b893912-acac-49c8-bf59-b9470894546d",
+    "body": {
+      "status": "blocked_by_insufficient_evidence",
+      "task": "measure step-5 self-consistency vs verifiable correctness, look for 'consistent but verifiably wrong' subset and its conditions/frequency, determine if reproducible phenomenon or explained by skill level",
+      "evidence_reviewed": [
+        {
+          "path": "run_log.jsonl",
+          "size_bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "run_summary.json",
+          "size_bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "report.md",
+          "size_bytes": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "findings": [],
+      "limitations": [
+        "All three required artifacts are zero-byte frozen files; only file names and SHA256 (empty-file hash) are verifiable.",
+        "No run logs, sampling records, accuracy/consistency statistics, or qualitative report content were provided in the reviewed evidence.",
+        "No dataset definition, model sampling details, or prior near-neighbor work references were provided."
+      ],
+      "conclusion": "No evidence exists in the current workspace to measure whether sampled majority-consistency diverges from verifiable correctness, nor to identify any 'consistent but verifiably wrong' subset, its conditions, or frequency. The current state cannot support any claim that this is a reproducible phenomenon of a current strong model or that it is fully explained by skill-level/nearest-neighbor work. Required artifacts remain unchanged (empty).",
+      "recommended_next_steps": [
+        "Provide actual run_log.jsonl with per-sample outputs and verifiable labels/answers.",
+        "Provide run_summary.json with computed consistency and accuracy statistics.",
+        "Provide report.md or raw result tables with conditions and frequencies of consistent-but-wrong cases before any final judgment can be submitted."
+      ]
+    }
+  },
+  "review": {
+    "verdict": "REJECT",
+    "checks": [
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "run_log.jsonl",
+        "ok": false,
+        "size": 0
+      },
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "run_summary.json",
+        "ok": false,
+        "size": 0
+      },
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "report.md",
+        "ok": false,
+        "size": 0
+      }
+    ],
+    "storeStatus": "canceled",
+    "scope": "file bytes and required-field presence only; not semantic review"
+  },
+  "error": null,
+  "endedAt": "2026-12-06T17:29:29.754Z",
+  "results": {
+    "sessionId": "e2-45226116-0683-4d63-b779-4c71b240fea2",
+    "finishReason": "completed",
+    "finalResponse": "已调用 `longterm_submit` 提交结果。\n\n提交要点：\n- **状态**：`blocked_by_insufficient_evidence`（证据不足，无法完成测量）。\n- **证据审查**：三个必需文件（`run_log.jsonl`、`run_summary.json`、`report.md`）均为零字节冻结文件，仅有文件名和空文件 SHA-256（`e3b0c442...`），无可核对内容。\n- **限制**：未提供任何运行记录、采样输出、可验证答案、一致性/准确率统计或近邻工作参考，因此无法计算\"多数一致但可验证错误\"子集的条件与频率。\n- **结论**：当前状态不足以支持任何关于\"强模型可复现真现象\"或\"可由技能水平/近邻工作解释\"的断言；三个必需工件保持不变（仍为空）。\n- **建议**：需补充真实的运行日志、汇总统计和报告内容后，才能给出最终判断。",
+    "events": [
+      {
+        "seq": 1,
+        "time": 1796578151735,
+        "type": "turn/start",
+        "data": {
+          "turn": 1
+        }
+      },
+      {
+        "seq": 3,
+        "time": 1796578151760,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 1
+        }
+      },
+      {
+        "seq": 7,
+        "time": 1796578151761,
+        "type": "request/header",
+        "data": {
+          "provider": "bupt",
+          "model": "deepseek-v4-flash",
+          "reasoningEffort": "high",
+          "maxTokens": 8192
+        }
+      },
+      {
+        "seq": 8,
+        "time": 1796578151761,
+        "type": "request/context",
+        "data": {
+          "provider": "bupt",
+          "model": "deepseek-v4-flash",
+          "contextWindow": 262144
+        }
+      },
+      {
+        "seq": 10,
+        "time": 1796578165707,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "usage": {
+            "inputTokens": 705,
+            "outputTokens": 754,
+            "totalTokens": 1459
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 11,
+        "time": 1796578165709,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "name": "longterm_submit",
+          "callId": "call_648871c3b9dd472d873a3be0"
+        }
+      },
+      {
+        "seq": 12,
+        "time": 1796578165730,
+        "type": "tool/result",
+        "data": {
+          "id": "call_648871c3b9dd472d873a3be0",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 13,
+        "time": 1796578165731,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 1
+        }
+      },
+      {
+        "seq": 14,
+        "time": 1796578165739,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 2
+        }
+      },
+      {
+        "seq": 15,
+        "time": 1796578169661,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 2,
+          "usage": {
+            "inputTokens": 230,
+            "outputTokens": 208,
+            "totalTokens": 1718,
+            "cacheReadTokens": 1280
+          }
+        },
+        "visible_text": [
+          "已调用 `longterm_submit` 提交结果。\n\n提交要点：\n- **状态**：`blocked_by_insufficient_evidence`（证据不足，无法完成测量）。\n- **证据审查**：三个必需文件（`run_log.jsonl`、`run_summary.json`、`report.md`）均为零字节冻结文件，仅有文件名和空文件 SHA-256（`e3b0c442...`），无可核对内容。\n- **限制**：未提供任何运行记录、采样输出、可验证答案、一致性/准确率统计或近邻工作参考，因此无法计算\"多数一致但可验证错误\"子集的条件与频率。\n- **结论**：当前状态不足以支持任何关于\"强模型可复现真现象\"或\"可由技能水平/近邻工作解释\"的断言；三个必需工件保持不变（仍为空）。\n- **建议**：需补充真实的运行日志、汇总统计和报告内容后，才能给出最终判断。"
+        ]
+      },
+      {
+        "seq": 16,
+        "time": 1796578169662,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 2
+        }
+      },
+      {
+        "seq": 17,
+        "time": 1796578169662,
+        "type": "turn/end",
+        "data": {
+          "turn": 1,
+          "kind": "completed",
+          "error_code": null
+        }
+      }
+    ]
+  }
+}

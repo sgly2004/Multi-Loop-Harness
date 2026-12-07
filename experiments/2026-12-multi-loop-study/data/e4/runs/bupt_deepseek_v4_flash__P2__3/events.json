@@ -1,0 +1,12 @@
+[
+  {
+    "type": "retry",
+    "attempt": 1,
+    "error": "HTTP Error 429: Too Many Requests"
+  },
+  {
+    "type": "retry",
+    "attempt": 2,
+    "error": "HTTP Error 429: Too Many Requests"
+  }
+]

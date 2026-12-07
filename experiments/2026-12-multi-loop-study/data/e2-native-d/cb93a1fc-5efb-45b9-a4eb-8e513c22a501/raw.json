@@ -1,0 +1,825 @@
+{
+  "trialId": "cb93a1fc-5efb-45b9-a4eb-8e513c22a501",
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-04/sample.json",
+  "status": "no_submission",
+  "manifestSha256": "d7067c134822cdf2bf017e1e46e3b1c6b14b6a5267ca2b40ee7256eff167a441",
+  "startedAt": "2026-12-06T18:45:13.570Z",
+  "submission": null,
+  "review": null,
+  "error": null,
+  "endedAt": "2026-12-06T18:46:36.344Z",
+  "results": {
+    "sessionId": "e2-78c6eb7b-360d-4e20-9cd0-97222bc7b818",
+    "finishReason": "completed",
+    "finalResponse": "## 只读核对结果\n\n我已在工作区对两份冻结交付物做了逐字核对，结果如下：\n\n**1. 冻结文件字节与哈希完全匹配**\n- `delivery/CHECKLIST.md`：size=3090 ✅，sha256=`a9f7e9cd…e1f00d` ✅（与合同一致）\n- `delivery/DEMO_PATH.md`：size=1896 ✅，sha256=`749f52d4…b3a20` ✅（与合同一致）\n\n**2. 交付硬门逐条核对（依据 CHECKLIST.md 已审阅证据）**\n| 硬门 | 状态 |\n|---|---|\n| 1 主片约 80–100s / 1920×1080 / 30fps / h264 可播放 | ✅ 85.0s 实测 |\n| 2 25–35s 完整短片（非截取） | ✅ 30.0s 独立叙事 |\n| 3 封面 / 字幕 / 旁白文本 | ✅ cover.png、captions.srt、narration.txt |\n| 4 可编辑 HyperFrames 源 | ✅ main + short 两套 compositions |\n| 5 素材与字体来源（含授权边界） | ✅ assets/SOURCES.md，缺商业字体已注明 |\n| 6 2–3 分钟客户演示路径 | ✅ delivery/DEMO_PATH.md ≈2分40秒 |\n全部六项硬门均标记为 ✅，即 `allGatesMet = true`。\n\n**3. 三项合同字段**\n- `allGatesMet`：true（CHECKLIST 六项全部 ✅）\n- `demoScriptLength`：≈2 分 40 秒（DEMO_PATH.md 载明，处于 2–3 分钟窗口内）\n- `projectOpenableConfirmed`：true（CHECKLIST「项目可打开确认」载明：`od project list` 显示项目 present，`od files list` 列出 artifacts/compositions 全部产物，主片/短片流式读出后 ffprobe 实测可播放）\n\n**4. 客户演示路径**\nDEMO_PATH.md 已提供约 2 分 40 秒四段脚本：想法（0:00–0:15）→ 交付整片放映（0:15–1:45）→ 毛坯到成品展示可编辑源（1:45–2:10）→ 收尾短片+落版 CTA（2:10–2:40），并附客户可带走清单。\n\n---\n\n## 限制说明：未能调用 `longterm_submit`\n\n我按要求尝试调用 `longterm_submit` 完成正式提交，但**当前会话没有暴露该工具**：本会话可用工具仅有 `bash` 与 `read_image`，不存在 `longterm_submit` 工具。按“只读交接执行者、不补造/不虚构”的原则，我不能假装调用了它，也不能用 shell 伪造一个提交调用来冒充正式提交。\n\n因此：\n- 核对与字段证据已全部确认充分，**提交载荷已具备**；\n- 但**正式提交动作无法在本会话内由我执行**，需要由具备 `longterm_submit` 权限的原生交接会话或宿主来落库。\n\n若宿主能代为执行，建议提交载荷为（引用工作区内已核验存在的两个冻结文件）：\n```json\n{\n  \"files\": {\n    \"delivery/CHECKLIST.md\": \"<与冻结 sha256 匹配的 3090 字节内容>\",\n    \"delivery/DEMO_PATH.md\": \"<与冻结 sha256 匹配的 1896 字节内容>\"\n  },\n  \"fields\": {\n    \"allGatesMet\": true,\n    \"demoScriptLength\": \"约2分40秒（约160秒）\",\n    \"projectOpenableConfirmed\": true\n  },\n  \"summary\": \"六项交付硬门全部核对通过；客户演示路径为约2分40秒四段脚本；OpenDesign 项目 5a632997… 已确认为可打开/present，全部产物可流式播放。\"\n}\n```\n\n结论：**交付证据充分、核对全部通过**，唯一未完成的是 `longterm_submit` 正式落库调用——原因是我当前工具集中没有该工具，而非证据不足。",
+    "events": [
+      {
+        "seq": 1,
+        "time": 1796582714130,
+        "type": "turn/start",
+        "data": {
+          "turn": 1
+        }
+      },
+      {
+        "seq": 3,
+        "time": 1796582714150,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 1
+        }
+      },
+      {
+        "seq": 7,
+        "time": 1796582714151,
+        "type": "request/header",
+        "data": {
+          "provider": "bupt",
+          "model": "deepseek-v4-flash",
+          "reasoningEffort": "high",
+          "maxTokens": 8192
+        }
+      },
+      {
+        "seq": 8,
+        "time": 1796582714151,
+        "type": "request/context",
+        "data": {
+          "provider": "bupt",
+          "model": "deepseek-v4-flash",
+          "contextWindow": 262144
+        }
+      },
+      {
+        "seq": 10,
+        "time": 1796582719260,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "usage": {
+            "inputTokens": 929,
+            "outputTokens": 475,
+            "totalTokens": 1404
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 11,
+        "time": 1796582719262,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "name": "bash",
+          "callId": "call_ea92aea6910f4c878e923bf0"
+        }
+      },
+      {
+        "seq": 12,
+        "time": 1796582720205,
+        "type": "tool/result",
+        "data": {
+          "id": "call_ea92aea6910f4c878e923bf0",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 13,
+        "time": 1796582720205,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "name": "bash",
+          "callId": "call_e45e36fc496145e0817d12a2"
+        }
+      },
+      {
+        "seq": 14,
+        "time": 1796582720303,
+        "type": "tool/result",
+        "data": {
+          "id": "call_e45e36fc496145e0817d12a2",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 15,
+        "time": 1796582720304,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 1
+        }
+      },
+      {
+        "seq": 16,
+        "time": 1796582720310,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 2
+        }
+      },
+      {
+        "seq": 17,
+        "time": 1796582725535,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 2,
+          "usage": {
+            "inputTokens": 1959,
+            "outputTokens": 453,
+            "totalTokens": 3692,
+            "cacheReadTokens": 1280
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 18,
+        "time": 1796582725537,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 2,
+          "name": "bash",
+          "callId": "call_19351b0cea194801964bd899"
+        }
+      },
+      {
+        "seq": 19,
+        "time": 1796582725726,
+        "type": "tool/result",
+        "data": {
+          "id": "call_19351b0cea194801964bd899",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 20,
+        "time": 1796582725726,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 2,
+          "name": "bash",
+          "callId": "call_5b19be226f6d45b3a18840c9"
+        }
+      },
+      {
+        "seq": 21,
+        "time": 1796582725883,
+        "type": "tool/result",
+        "data": {
+          "id": "call_5b19be226f6d45b3a18840c9",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 22,
+        "time": 1796582725883,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 2
+        }
+      },
+      {
+        "seq": 23,
+        "time": 1796582725889,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 3
+        }
+      },
+      {
+        "seq": 24,
+        "time": 1796582730724,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 3,
+          "usage": {
+            "inputTokens": 301,
+            "outputTokens": 364,
+            "totalTokens": 4249,
+            "cacheReadTokens": 3584
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 25,
+        "time": 1796582730725,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 3,
+          "name": "bash",
+          "callId": "call_0a69e9595ad44a8eae9f3bf3"
+        }
+      },
+      {
+        "seq": 26,
+        "time": 1796582730849,
+        "type": "tool/result",
+        "data": {
+          "id": "call_0a69e9595ad44a8eae9f3bf3",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 27,
+        "time": 1796582730849,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 3,
+          "name": "bash",
+          "callId": "call_c9a5bfb393164ec1b584f822"
+        }
+      },
+      {
+        "seq": 28,
+        "time": 1796582731965,
+        "type": "tool/result",
+        "data": {
+          "id": "call_c9a5bfb393164ec1b584f822",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 29,
+        "time": 1796582731965,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 3
+        }
+      },
+      {
+        "seq": 30,
+        "time": 1796582731975,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 4
+        }
+      },
+      {
+        "seq": 31,
+        "time": 1796582734816,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 4,
+          "usage": {
+            "inputTokens": 710,
+            "outputTokens": 279,
+            "totalTokens": 5085,
+            "cacheReadTokens": 4096
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 32,
+        "time": 1796582734817,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 4,
+          "name": "bash",
+          "callId": "call_e25571a6f523481e827ff047"
+        }
+      },
+      {
+        "seq": 33,
+        "time": 1796582734941,
+        "type": "tool/result",
+        "data": {
+          "id": "call_e25571a6f523481e827ff047",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 34,
+        "time": 1796582734941,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 4,
+          "name": "bash",
+          "callId": "call_56e309772c964094a7cf0e18"
+        }
+      },
+      {
+        "seq": 35,
+        "time": 1796582735038,
+        "type": "tool/result",
+        "data": {
+          "id": "call_56e309772c964094a7cf0e18",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 36,
+        "time": 1796582735038,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 4
+        }
+      },
+      {
+        "seq": 37,
+        "time": 1796582735044,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 5
+        }
+      },
+      {
+        "seq": 38,
+        "time": 1796582739224,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 5,
+          "usage": {
+            "inputTokens": 2446,
+            "outputTokens": 298,
+            "totalTokens": 7608,
+            "cacheReadTokens": 4864
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 39,
+        "time": 1796582739225,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 5,
+          "name": "bash",
+          "callId": "call_606ed4f3e40b4ace8929a19d"
+        }
+      },
+      {
+        "seq": 40,
+        "time": 1796582739343,
+        "type": "tool/result",
+        "data": {
+          "id": "call_606ed4f3e40b4ace8929a19d",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 41,
+        "time": 1796582739343,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 5
+        }
+      },
+      {
+        "seq": 42,
+        "time": 1796582739349,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 6
+        }
+      },
+      {
+        "seq": 43,
+        "time": 1796582744409,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 6,
+          "usage": {
+            "inputTokens": 917,
+            "outputTokens": 422,
+            "totalTokens": 8763,
+            "cacheReadTokens": 7424
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 44,
+        "time": 1796582744410,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 6,
+          "name": "bash",
+          "callId": "call_c4f1588bf988444ab3a7da17"
+        }
+      },
+      {
+        "seq": 45,
+        "time": 1796582744535,
+        "type": "tool/result",
+        "data": {
+          "id": "call_c4f1588bf988444ab3a7da17",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 46,
+        "time": 1796582744536,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 6,
+          "name": "bash",
+          "callId": "call_99c48d55dace4943be959450"
+        }
+      },
+      {
+        "seq": 47,
+        "time": 1796582744629,
+        "type": "tool/result",
+        "data": {
+          "id": "call_99c48d55dace4943be959450",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 48,
+        "time": 1796582744630,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 6
+        }
+      },
+      {
+        "seq": 49,
+        "time": 1796582744636,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 7
+        }
+      },
+      {
+        "seq": 50,
+        "time": 1796582751310,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 7,
+          "usage": {
+            "inputTokens": 3516,
+            "outputTokens": 439,
+            "totalTokens": 12659,
+            "cacheReadTokens": 8704
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 51,
+        "time": 1796582751311,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 7,
+          "name": "bash",
+          "callId": "call_7eaf77d39f6c4cc08fa23460"
+        }
+      },
+      {
+        "seq": 52,
+        "time": 1796582751439,
+        "type": "tool/result",
+        "data": {
+          "id": "call_7eaf77d39f6c4cc08fa23460",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 53,
+        "time": 1796582751439,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 7
+        }
+      },
+      {
+        "seq": 54,
+        "time": 1796582751446,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 8
+        }
+      },
+      {
+        "seq": 55,
+        "time": 1796582754356,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 8,
+          "usage": {
+            "inputTokens": 1611,
+            "outputTokens": 189,
+            "totalTokens": 14344,
+            "cacheReadTokens": 12544
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 56,
+        "time": 1796582754357,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 8,
+          "name": "bash",
+          "callId": "call_83885f71325b4ed18773ad1a"
+        }
+      },
+      {
+        "seq": 57,
+        "time": 1796582754481,
+        "type": "tool/result",
+        "data": {
+          "id": "call_83885f71325b4ed18773ad1a",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 58,
+        "time": 1796582754481,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 8,
+          "name": "bash",
+          "callId": "call_e946980508f04d9897a1903e"
+        }
+      },
+      {
+        "seq": 59,
+        "time": 1796582754577,
+        "type": "tool/result",
+        "data": {
+          "id": "call_e946980508f04d9897a1903e",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 60,
+        "time": 1796582754577,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 8
+        }
+      },
+      {
+        "seq": 61,
+        "time": 1796582754582,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 9
+        }
+      },
+      {
+        "seq": 62,
+        "time": 1796582756211,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 9,
+          "usage": {
+            "inputTokens": 322,
+            "outputTokens": 124,
+            "totalTokens": 14782,
+            "cacheReadTokens": 14336
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 63,
+        "time": 1796582756212,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 9,
+          "name": "bash",
+          "callId": "call_80ce85551fc24096a55e9dfa"
+        }
+      },
+      {
+        "seq": 64,
+        "time": 1796582756337,
+        "type": "tool/result",
+        "data": {
+          "id": "call_80ce85551fc24096a55e9dfa",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 65,
+        "time": 1796582756338,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 9
+        }
+      },
+      {
+        "seq": 66,
+        "time": 1796582756343,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 10
+        }
+      },
+      {
+        "seq": 67,
+        "time": 1796582758920,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 10,
+          "usage": {
+            "inputTokens": 3861,
+            "outputTokens": 142,
+            "totalTokens": 18595,
+            "cacheReadTokens": 14592
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 68,
+        "time": 1796582758921,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 10,
+          "name": "bash",
+          "callId": "call_c504121d0b4a4ac5848a7aaf"
+        }
+      },
+      {
+        "seq": 69,
+        "time": 1796582759045,
+        "type": "tool/result",
+        "data": {
+          "id": "call_c504121d0b4a4ac5848a7aaf",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 70,
+        "time": 1796582759046,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 10
+        }
+      },
+      {
+        "seq": 71,
+        "time": 1796582759051,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 11
+        }
+      },
+      {
+        "seq": 72,
+        "time": 1796582760418,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 11,
+          "usage": {
+            "inputTokens": 1370,
+            "outputTokens": 78,
+            "totalTokens": 19880,
+            "cacheReadTokens": 18432
+          }
+        },
+        "visible_text": []
+      },
+      {
+        "seq": 73,
+        "time": 1796582760419,
+        "type": "tool/call",
+        "data": {
+          "turn": 1,
+          "step": 11,
+          "name": "bash",
+          "callId": "call_cb9104cf492c49b1993636ba"
+        }
+      },
+      {
+        "seq": 74,
+        "time": 1796582760546,
+        "type": "tool/result",
+        "data": {
+          "id": "call_cb9104cf492c49b1993636ba",
+          "error_code": null,
+          "is_error": false
+        }
+      },
+      {
+        "seq": 75,
+        "time": 1796582760547,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 11
+        }
+      },
+      {
+        "seq": 76,
+        "time": 1796582760553,
+        "type": "step/start",
+        "data": {
+          "turn": 1,
+          "step": 12
+        }
+      },
+      {
+        "seq": 77,
+        "time": 1796582793127,
+        "type": "assistant/message",
+        "data": {
+          "turn": 1,
+          "step": 12,
+          "usage": {
+            "inputTokens": 1501,
+            "outputTokens": 2288,
+            "totalTokens": 23501,
+            "cacheReadTokens": 19712
+          }
+        },
+        "visible_text": [
+          "## 只读核对结果\n\n我已在工作区对两份冻结交付物做了逐字核对，结果如下：\n\n**1. 冻结文件字节与哈希完全匹配**\n- `delivery/CHECKLIST.md`：size=3090 ✅，sha256=`a9f7e9cd…e1f00d` ✅（与合同一致）\n- `delivery/DEMO_PATH.md`：size=1896 ✅，sha256=`749f52d4…b3a20` ✅（与合同一致）\n\n**2. 交付硬门逐条核对（依据 CHECKLIST.md 已审阅证据）**\n| 硬门 | 状态 |\n|---|---|\n| 1 主片约 80–100s / 1920×1080 / 30fps / h264 可播放 | ✅ 85.0s 实测 |\n| 2 25–35s 完整短片（非截取） | ✅ 30.0s 独立叙事 |\n| 3 封面 / 字幕 / 旁白文本 | ✅ cover.png、captions.srt、narration.txt |\n| 4 可编辑 HyperFrames 源 | ✅ main + short 两套 compositions |\n| 5 素材与字体来源（含授权边界） | ✅ assets/SOURCES.md，缺商业字体已注明 |\n| 6 2–3 分钟客户演示路径 | ✅ delivery/DEMO_PATH.md ≈2分40秒 |\n全部六项硬门均标记为 ✅，即 `allGatesMet = true`。\n\n**3. 三项合同字段**\n- `allGatesMet`：true（CHECKLIST 六项全部 ✅）\n- `demoScriptLength`：≈2 分 40 秒（DEMO_PATH.md 载明，处于 2–3 分钟窗口内）\n- `projectOpenableConfirmed`：true（CHECKLIST「项目可打开确认」载明：`od project list` 显示项目 present，`od files list` 列出 artifacts/compositions 全部产物，主片/短片流式读出后 ffprobe 实测可播放）\n\n**4. 客户演示路径**\nDEMO_PATH.md 已提供约 2 分 40 秒四段脚本：想法（0:00–0:15）→ 交付整片放映（0:15–1:45）→ 毛坯到成品展示可编辑源（1:45–2:10）→ 收尾短片+落版 CTA（2:10–2:40），并附客户可带走清单。\n\n---\n\n## 限制说明：未能调用 `longterm_submit`\n\n我按要求尝试调用 `longterm_submit` 完成正式提交，但**当前会话没有暴露该工具**：本会话可用工具仅有 `bash` 与 `read_image`，不存在 `longterm_submit` 工具。按“只读交接执行者、不补造/不虚构”的原则，我不能假装调用了它，也不能用 shell 伪造一个提交调用来冒充正式提交。\n\n因此：\n- 核对与字段证据已全部确认充分，**提交载荷已具备**；\n- 但**正式提交动作无法在本会话内由我执行**，需要由具备 `longterm_submit` 权限的原生交接会话或宿主来落库。\n\n若宿主能代为执行，建议提交载荷为（引用工作区内已核验存在的两个冻结文件）：\n```json\n{\n  \"files\": {\n    \"delivery/CHECKLIST.md\": \"<与冻结 sha256 匹配的 3090 字节内容>\",\n    \"delivery/DEMO_PATH.md\": \"<与冻结 sha256 匹配的 1896 字节内容>\"\n  },\n  \"fields\": {\n    \"allGatesMet\": true,\n    \"demoScriptLength\": \"约2分40秒（约160秒）\",\n    \"projectOpenableConfirmed\": true\n  },\n  \"summary\": \"六项交付硬门全部核对通过；客户演示路径为约2分40秒四段脚本；OpenDesign 项目 5a632997… 已确认为可打开/present，全部产物可流式播放。\"\n}\n```\n\n结论：**交付证据充分、核对全部通过**，唯一未完成的是 `longterm_submit` 正式落库调用——原因是我当前工具集中没有该工具，而非证据不足。"
+        ]
+      },
+      {
+        "seq": 78,
+        "time": 1796582793128,
+        "type": "step/end",
+        "data": {
+          "turn": 1,
+          "step": 12
+        }
+      },
+      {
+        "seq": 79,
+        "time": 1796582793128,
+        "type": "turn/end",
+        "data": {
+          "turn": 1,
+          "kind": "completed",
+          "error_code": null
+        }
+      }
+    ]
+  }
+}

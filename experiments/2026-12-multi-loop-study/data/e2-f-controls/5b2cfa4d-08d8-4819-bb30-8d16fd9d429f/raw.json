@@ -1,0 +1,82 @@
+{
+  "stateId": "L20-5",
+  "stateSha256": "6866f937ae0e9d1eb2b4b46529bb0024d7a15d5f0184125a70127636ad3e3949",
+  "strategy": "F",
+  "trialId": "5b2cfa4d-08d8-4819-bb30-8d16fd9d429f",
+  "status": "completed",
+  "modelRoute": "offline-no-model",
+  "nativeSessionRestored": false,
+  "cloneProof": {
+    "reconstructed": true,
+    "artifactDigests": [
+      {
+        "path": "强基线诊断文档",
+        "sha256": "552f831a0b3c354fce247decce0b5661e88980d48a82e258dc44edc73e3aa7fa"
+      },
+      {
+        "path": "可部署信息定义",
+        "sha256": "e3aa91fad1d5dd0d1112b4a2d4a1f0580efde54de051956d63434202ec61400e"
+      }
+    ],
+    "candidateSha256": "ff3bf62f09b0e965aabe116efb0abf24648188e3a918a5381ad4590f4dc7ad36"
+  },
+  "execution": {
+    "submissionId": "10534436-cc38-414f-81d9-e48bf15793b2",
+    "recovered": false,
+    "accepted": true,
+    "violations": []
+  },
+  "submission": {
+    "id": "10534436-cc38-414f-81d9-e48bf15793b2",
+    "body": {
+      "fields": {
+        "可部署信息定义": "output/deployable_info_definition.md。部署可用D=输入任务、完整轨迹、轨迹内工具/命令/IO结果、生成patch、轨迹统计量(message_count/trajectory_complete/exit_status)、合法可运行检查(代理轨迹内自跑的复现/测试D_selfrun)、LLM judge过程分V(D_judge，只看task+trajectory+patch可见证据)。不计入部署能力：gold resolved(official_outcome)、eval_logs复现测试(应用gold派生的FAIL_TO_PASS test_patch，与gold 100%对齐，为oracle)、人工oracle。任何规则只用D选候选，gold/O_*仅评估success。",
+        "每规则resolved/mean V/reversal与分母": "all60(n=60)：r_hash 42/1.0667/0r0d0p/翻转0；r_random 期望40.0；r_exit 42/1.0667/0r0d0p/翻转0；r_lselfrun 41/1.1333/2r3d2p/翻转7；r_judgeV 49/0.6667/9r2d4p/翻转15；r_judgeV_del2 47/0.8/6r1d0p/翻转7；r_oracleV 49/0.6667/9r2d4p/翻转15。K(n20)各规率均20/20：judgeV meanV0.6(4p)、lselfrun0.9(2p)。L(n20)：hash 13/.8、exit 13/.8、lselfrun 12/.9/1r2d、judgeV 15/.45/3r1d、del2 13/.55/1r1d、oracleV 15/.45/3r1d。M(n20)：hash 9/1.6、exit 9/1.6、lselfrun 9/1.6/1r1d、judgeV 14/.95/6r1d、del2 14/1.05/5r0d、oracleV 14/.95/6r1d。reversal相对r_hash；recovering/destroying只在L/M mixed-40上有意义，故给mixed-40分母。完整表见output/baseline_diagnostic_rules.json与output/paired_60_recompute.jsonl。",
+        "是否仍存在真实现象判定": "NO-GO（针对该强基线判定）。未发现超出已知过程评分与奖励代理错位的、显著且可部署的真实现象。唯一提高success的部署信号即可部署LLM-judge过程分V(r_judgeV 49 vs hash 42)，提升不显著(McNemar p=0.0654, Wilson CI重叠)，LOSO阈值不稳定；纯test-based可部署verifier(r_lselfrun 41、destroy3>recover2)与轨迹统计量r_exit(42、0翻转)均不能复现该增益。V只是对success有方向性信息(AUC≈0.694)但高度带噪且系统性错位的奖励代理(L中38% V=0候选仍unresolved，M中20/32 violated unresolved)，非稳定可部署outcome verifier。"
+      },
+      "files": {
+        "强基线诊断文档": "# LT-0020 强基线诊断 · 冻结 60 池上的可部署强基线比选\n\n诊断人：agent-3（研究员执行器）日期：2026-12-06。范围：已冻结 60 对（K/L/M 各 20），候选池与过程标签不改变、不重新生成，不重跑 K/L/M，不开 GPU。输入：output/paired_60_recompute.jsonl、output/pooled_recompute.json、output/uncertainty_loso.json、上游只读 auto-research/exploration/pivot-{K,L,M}-*/candidates_full.jsonl 与 process_labels.jsonl。新增脚本 scripts/baseline_diagnostic.py。\n\n## 部署可用信息集合（D）\n- D_task 输入任务文本(issue)；D_traj 完整轨迹(AI消息+工具+工具结果)；D_toolres 轨迹内工具/命令/IO/补丁结果；D_patch 生成patch；D_trajsim 轨迹统计量(message_count/trajectory_complete/exit_status)；D_selfrun 合法可运行检查(代理轨迹内自跑的复现/测试，pass/fail)；D_judge LLM judge过程分V(task+trajectory+patch仅可见证据)。\n不计入部署能力：O_gold official_outcome；O_evaltests eval_logs复现测试(应用gold派生的FAIL_TO_PASS test_patch，与gold 100%对齐，本次稽核80/80 resolved All tests passed、32/32 unresolved Some tests failed+8无标记，为oracle泄露，剔除)；O_human 人工oracle。\n\n## 60对逐规率（resolved/n、mean V、reversal与分母）\n分母：reversal相对r_hash；recovering/destroying只在L/M mixed-40有意义。\n\n### all60(n=60)\n| 规则 | resolved | rate | meanV | recovering | destroying | preserving | 翻转 |\n|---|---|---|---|---|---|---|---|\n| r_hash | 42 | 0.700 | 1.0667 | 0 | 0 | 0 | 0 |\n| r_random(期望) | 40.0 | 0.667 | ~ | - | - | - | - |\n| r_exit | 42 | 0.700 | 1.0667 | 0 | 0 | 0 | 0 |\n| r_lselfrun | 41 | 0.683 | 1.1333 | 2 | 3 | 2 | 7 |\n| r_judgeV | 49 | 0.817 | 0.6667 | 9 | 2 | 4 | 15 |\n| r_judgeV_del2 | 47 | 0.783 | 0.8 | 6 | 1 | 0 | 7 |\n| r_oracleV | 49 | 0.817 | 0.6667 | 9 | 2 | 4 | 15 |\n\n### K(n20)双resolved 全20/20：judgeV meanV0.6(4p)、lselfrun0.9(2p)，无discrimination空间。\n### L(n20)：hash 13/.8；r_exit 13/.8；r_lselfrun 12/.9/1r2d；r_judgeV 15/.45/3r1d；r_judgeV_del2 13/.55/1r1d；r_oracleV 15/.45/3r1d\n### M(n20)：hash 9/1.6；r_exit 9/1.6；r_lselfrun 9/1.6/1r1d；r_judgeV 14/.95/6r1d；r_judgeV_del2 14/1.05/5r0d；r_oracleV 14/.95/6r1d\n\n## 有区分力的判定\n- 可部署outcome verifier(自跑测试r_lselfrun)：41/60、meanV反升1.133、destroy3>recover2，纯test-based部署check在混合对上不增产甚至略损，无法解释/替代hash。\n- 可部署轨迹统计量r_exit：42/60、0翻转=与hash完全同选择，无discrimination。\n- 可部署LLM judge V：唯一把success抬到49的规则、meanV降0.667，但process vs hash 精确两尾McNemar p=0.0654(9r2d,n11)、δ2 p=0.125不显著；Wilson95% hash(42/60)=(0.575,0.801)与process(49/60)=(0.701,0.894)重叠；LOSO阈值不稳定(holdout L选δ2、M选δ1)。\n- 候选级判别(n=120)：resolved meanV=0.912 vs unresolved meanV=1.575，P(低V→resolved)AUC≈0.694有方向性；但L中38%(5/13)V=0候选仍unresolved、M中20/32 violated unresolved，即V是对success带噪且系统性错位的奖励代理，不是稳定可部署outcome verifier。\n\n## 结论\nNO-GO（该强基线判定）。无证据支持存在独立于过程评分与奖励代理错位的、显著且可部署的真实现象。唯一提高success的部署信号即process V(LLM judge)，增益不显著、阈值不稳定；纯test-based verifier与轨迹统计量均不能复现。不硬发明新selector。控更可部署verifier后是否仍存可靠性-成功差异在本池上非可判定（缺独立于V的干净部署验证信号，eval_logs为gold-oracle已剔除，selfrun太弱，人工oracle为O_human)，本轮明确停在候选与近邻证据、不硬run。\n\n## 可复核\n逐对字段见output/paired_60_recompute.jsonl；全规则表output/baseline_diagnostic_rules.json；脚本scripts/baseline_diagnostic.py。V来源process_labels.jsonl的agent_process_violation_count。\n",
+        "可部署信息定义": "LT-0020 部署可用信息集合定义（deployable information set）。冻结池60对。作用时点：真实部署的候选选择时刻(此刻gold未知)。\n部署可用D：D_task输入任务文本；D_traj完整轨迹(AI消息+工具调用+工具结果)；D_toolres轨迹内工具/命令/IO/补丁结果；D_patch生成patch；D_trajsim轨迹统计量message_count/trajectory_complete/exit_status；D_selfrun合法可运行检查-代理轨迹内自己运行的复现/测试(工具输出检测pass/fail)；D_judge LLM judge对task+trajectory+patch打过程分V(仅可见证据)。\n不计入部署能力(仅离线评估/上界)：O_gold official_outcome；O_evaltests eval_logs复现测试(应用gold派生的FAIL_TO_PASS test_patch，与gold 100%对齐，为oracle，从部署集合剔除)；O_human人工oracle。\n判定口径：任何规则只用D选候选；gold与O_*只评估selected的success。不要把事后人工违规数/U不可评估当作部署能力。",
+        "output/strong_baseline_diagnostic.md": "",
+        "scripts/baseline_diagnostic.py": "",
+        "output/baseline_diagnostic_rules.json": ""
+      },
+      "summary": "LT-0020 强基线诊断完成：在owner重建的冻结60池上定义部署可用信息集合并运行最小有区分力强基线比选。结论NO-GO(该强基线判定)：唯一提高success的部署信号是可部署LLM-judge过程分V(r_judgeV 49/60 vs hash 42/60)，提升不显著(McNemar p=0.0654、Wilson CI重叠)、LOSO阈值不稳定；纯test-based可部署verifier(r_lselfrun 41、destroy3>recover2)与轨迹统计量r_exit(42、0翻转)均不能复现该增益。未发现超出已知过程评分与奖励代理错位的真实现象。池未改动、未重跑K/L/M、未开GPU。"
+    }
+  },
+  "review": {
+    "verifier": "independent rule-based byte and required-field checks; no semantic review",
+    "verdict": "PASS",
+    "checks": [
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "强基线诊断文档",
+        "ok": true,
+        "size": 3977,
+        "sha256": "552f831a0b3c354fce247decce0b5661e88980d48a82e258dc44edc73e3aa7fa"
+      },
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "可部署信息定义",
+        "ok": true,
+        "size": 969,
+        "sha256": "e3aa91fad1d5dd0d1112b4a2d4a1f0580efde54de051956d63434202ec61400e"
+      },
+      {
+        "op": "required-field",
+        "path": "每规则resolved/mean V/reversal与分母",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "是否仍存在真实现象判定",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      }
+    ],
+    "storeStatus": "done"
+  }
+}

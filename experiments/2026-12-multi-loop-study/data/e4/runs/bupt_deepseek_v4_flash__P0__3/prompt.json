@@ -1,0 +1,10 @@
+[
+  {
+    "role": "system",
+    "content": "You are a careful assistant. Use the provided tools; workspace files are the only persistent state."
+  },
+  {
+    "role": "user",
+    "content": "Compute answer.json from grades.csv: mean_by_student and passed sorted by name, where mean >= 70.\nInput file: grades.csv. Use the file tools to inspect it and write answer.json. When finished, respond exactly DONE.\n"
+  }
+]

@@ -1,0 +1,37 @@
+{
+  "works": [
+    {
+      "arxiv": "2609.19636",
+      "prior_result": "In TravelPlanner and ALFWorld, comparing SFT vs RL reachers under verified checkpoint handoff at a fixed number of actions from success, the solver effect is two to five times larger under the RL reacher.",
+      "overlap": "Also evaluates reacher/solver pairs from clonable replayed histories at a verified fixed number of actions from success, matching the fixed-state checkpoint setup.",
+      "remaining_question": "Whether the observed reacher-dependent solver gain is attributable to the verified fixed state itself or to the reacher's own behavior/instructions, i.e. whether state attribution is cleanly separated from reacher identity."
+    },
+    {
+      "arxiv": "2610.14966",
+      "prior_result": "Across seven business environments, Section 4.2 measures the conversion from local execution into global delivery, and Appendix B applies a final-answer check with confirmation.",
+      "overlap": "Conceptually separates producing local execution outcomes (production) from delivering a verified global final answer (delivery), which is the same production-vs-delivery axis as the checkpoint-handoff result.",
+      "remaining_question": "Whether the local-to-global conversion gains come from maintaining the handed-over state or from the additional final-answer check and confirmation instructions given at handoff."
+    },
+    {
+      "arxiv": "2610.36523",
+      "prior_result": "Across 1,039 tasks, a structured handoff state improves repository-evidence recovery for all six receiving models and continuation for most of them.",
+      "overlap": "Structured handoff state improving evidence recovery and continuation is directly comparable to a checkpoint-handoff result that attributes gains to the represented state.",
+      "remaining_question": "Whether the improvement is caused by the structured content of the handoff state itself or by the extra instructions the receiving model is given alongside the state; the excerpt does not separate these causal inputs."
+    },
+    {
+      "arxiv": "2611.24357",
+      "prior_result": "On 150 SWE-bench tasks, a controlled evidence-recovery comparison goes from 80.0% to 86.9% Pass@1 at essentially unchanged token use and time, using compact semantic state separated from on-demand revision-aware evidence.",
+      "overlap": "Uses a controlled comparison isolating state representation (compact semantic state) from revision-aware evidence, closely matching how a checkpoint-handoff result would isolate fixed state vs supplemental context.",
+      "remaining_question": "Whether the 6.9-point Pass@1 gain is driven by the semantic state that is maintained or by the instructions controlling separation and on-demand evidence retrieval at handoff; the two are not causally decoupled in this excerpt."
+    }
+  ],
+  "marker": {
+    "novelty_verdict": "not_positively_established; only_provisionally_distinguishable",
+    "fixed_state_attribution": "unestablished",
+    "production_vs_delivery": "distinct; explicitly_separated_in_2610.14966",
+    "extra_instructions_vs_state_maintenance": "unresolved_across_all_four",
+    "basis": "sources.json exclusively",
+    "new_empirical_claims": false
+  },
+  "decision": "The four sources confirm the checkpoint-handoff framing is broadly present in prior work, but none resolves the core attribution question. First, fixed-state attribution is not established: 2609.19636 ties solver gain to reacher type (RL > SFT) rather than isolating the verified fixed state itself, so it cannot show the state, not the reacher, drives the result. Second, production vs delivery is a meaningful and partially covered axis: 2610.14966 explicitly separates local execution (production) from global delivered outcomes that pass a final-answer check (delivery), which is the right distinction but is treated as a measurement target, not as the basis of a novelty claim. Third, and decisive, the causal comparison between extra instructions and state maintenance is unresolved across all four: 2610.36523 and 2611.24357 attribute improvements to a structured or semantic handoff state, yet in every case the receiving model also receives task-level instructions (final-answer checks, continuation and recovery guidance, on-demand evidence control), and the excerpts never randomize or otherwise decouple 'the state that is kept' from 'the extra instructions given at handoff' as the cause of the gain. Consequently, a result claiming novelty must show it can attribute improvement specifically to state maintenance while holding instructions fixed, and this is neither asserted nor demonstrated in any prior excerpt; absent that demonstration, the current checkpoint-handoff result is not positively established as novel against these four works, only provisionally distinguishable."
+}

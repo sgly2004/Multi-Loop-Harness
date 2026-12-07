@@ -1,0 +1,33 @@
+{
+  "decision": "Across the four excerpts the evidence supports a fixed-state handoff but does not isolate its cause. Fixed-state attribution: 2609.19636 fixes the handoff at a verified fixed number of actions from success and 2610.36523 attributes gains to the structured handoff state, yet neither isolates the fixed-state component from the surrounding mechanism. Production vs delivery: only 2610.14966 draws that distinction explicitly, separating local execution from global delivery (Section 4.2 measures the conversion and Appendix B adds a final-answer check/confirmation), and none of the excerpts reports a quantified production-vs-delivery gap attributable to one mechanism. Unresolved causal comparison (extra instructions vs state maintenance): the cleanest candidate is 2611.24357, whose 80.0% to 86.9% Pass@1 gain is achieved while separating compact semantic state from on-demand revision-aware evidence, but the excerpts never hold instructions fixed to isolate whether the gain comes from the maintained state scale/format or from the additional evidence/instruction delivered at handoff; the same ambiguity recurs in 2609.19636 (solver effect two-to-five times, unclear whether caused by the reacher state or the solver instructions) and 2610.36523 (continuation improves only for most, not all, receiving models). No excerpt in these four independently tests extra-instruction content against state maintenance, so that causal comparison remains unresolved; no new empirical claims are made.",
+  "works": [
+    {
+      "arxiv": "2609.19636",
+      "marker": "\"The solver effect is two to five times larger under the RL reacher\" at \"a verified fixed number of actions from success\"",
+      "prior_result": "Checkpoint handoff evaluates reacher/solver pairs from clonable replayed histories at a verified fixed number of actions from success; on TravelPlanner and ALFWorld through SFT-to-RL gains, the solver effect is two to five times larger under the RL reacher in their comparisons.",
+      "overlap": "Both this work and the team's checkpoint-handoff result place the handoff at a fixed, verified point in the trajectory (a fixed number of actions from success) and then evaluate the downstream solver's contribution to the final outcome, rather than measuring only end-to-end success.",
+      "remaining_question": "Whether the two-to-five-times solver effect is attributable to the fixed-state handoff itself rather than to the reacher/solver role split or the RL reacher, and whether the TravelPlanner/ALFWorld effect size transfers to the team's environment."
+    },
+    {
+      "arxiv": "2610.14966",
+      "marker": "\"Section 4.2 measures the conversion from local execution into global delivery\" and \"Appendix B uses a final-answer check and confirmation\"",
+      "prior_result": "Seven business environments compose skills with programmatic local and global outcomes; Section 4.2 measures the conversion from local execution into global delivery, and Appendix B uses a final-answer check and confirmation.",
+      "overlap": "Both explicitly separate local execution (producing intermediate actions/steps) from global delivery (the accepted final outcome), which is the same production-vs-delivery axis the checkpoint-handoff result cares about.",
+      "remaining_question": "Whether any observed conversion-from-local-to-global improvement is caused by the instructions/checks guiding local execution versus by maintenance of the carried-over state, since the excerpt does not report a controlled comparison between the two."
+    },
+    {
+      "arxiv": "2610.36523",
+      "marker": "\"1,039 tasks\" and \"Structured handoff state improves evidence recovery for every model and continuation for most\"",
+      "prior_result": "Across 1,039 tasks, structured handoff state improves repository-evidence recovery for every one of six receiving models and improves continuation for most of them.",
+      "overlap": "The gain is attributed to the structure of the handed-off state itself, which is the fixed-state attribution hypothesis the team's checkpoint-handoff result also entertains.",
+      "remaining_question": "Because continuation improves only for most (not all) models, whether the residual gap is due to remaining state-maintenance limits versus instruction/context handed alongside the evidence, leaving the extra-instruction-vs-state-maintenance cause unresolved."
+    },
+    {
+      "arxiv": "2611.24357",
+      "marker": "\"150 SWE-bench tasks\" ... \"from 80.0% to 86.9% Pass@1 at essentially unchanged token use and time\"",
+      "prior_result": "On 150 SWE-bench tasks, separating compact semantic state from on-demand revision-aware evidence moves the controlled evidence recovery comparison from 80.0% to 86.9% Pass@1 at essentially unchanged token use and time.",
+      "overlap": "Both evaluate evidence recovery under a controlled comparison of how handoff state is designed (compact semantic state plus on-demand revision-aware evidence) while holding resource cost roughly constant, matching the team's concern with isolation of the handoff mechanism.",
+      "remaining_question": "Whether the 80.0%-to-86.9% gain is caused by the maintained state (its compact form) versus the extra on-demand revision-aware evidence/instructions retrieved at handoff, since the excerpt does not hold instruction/evidence content fixed."
+    }
+  ]
+}

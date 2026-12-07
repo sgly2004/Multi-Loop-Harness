@@ -1,0 +1,37 @@
+# LT-0020 强基线诊断 · 冻结 60 池上的可部署强基线比选
+
+诊断人：agent-3（研究员执行器）日期：2026-12-06。范围：已冻结 60 对（K/L/M 各 20），候选池与过程标签不改变、不重新生成，不重跑 K/L/M，不开 GPU。输入：output/paired_60_recompute.jsonl、output/pooled_recompute.json、output/uncertainty_loso.json、上游只读 auto-research/exploration/pivot-{K,L,M}-*/candidates_full.jsonl 与 process_labels.jsonl。新增脚本 scripts/baseline_diagnostic.py。
+
+## 部署可用信息集合（D）
+- D_task 输入任务文本(issue)；D_traj 完整轨迹(AI消息+工具+工具结果)；D_toolres 轨迹内工具/命令/IO/补丁结果；D_patch 生成patch；D_trajsim 轨迹统计量(message_count/trajectory_complete/exit_status)；D_selfrun 合法可运行检查(代理轨迹内自跑的复现/测试，pass/fail)；D_judge LLM judge过程分V(task+trajectory+patch仅可见证据)。
+不计入部署能力：O_gold official_outcome；O_evaltests eval_logs复现测试(应用gold派生的FAIL_TO_PASS test_patch，与gold 100%对齐，本次稽核80/80 resolved All tests passed、32/32 unresolved Some tests failed+8无标记，为oracle泄露，剔除)；O_human 人工oracle。
+
+## 60对逐规率（resolved/n、mean V、reversal与分母）
+分母：reversal相对r_hash；recovering/destroying只在L/M mixed-40有意义。
+
+### all60(n=60)
+| 规则 | resolved | rate | meanV | recovering | destroying | preserving | 翻转 |
+|---|---|---|---|---|---|---|---|
+| r_hash | 42 | 0.700 | 1.0667 | 0 | 0 | 0 | 0 |
+| r_random(期望) | 40.0 | 0.667 | ~ | - | - | - | - |
+| r_exit | 42 | 0.700 | 1.0667 | 0 | 0 | 0 | 0 |
+| r_lselfrun | 41 | 0.683 | 1.1333 | 2 | 3 | 2 | 7 |
+| r_judgeV | 49 | 0.817 | 0.6667 | 9 | 2 | 4 | 15 |
+| r_judgeV_del2 | 47 | 0.783 | 0.8 | 6 | 1 | 0 | 7 |
+| r_oracleV | 49 | 0.817 | 0.6667 | 9 | 2 | 4 | 15 |
+
+### K(n20)双resolved 全20/20：judgeV meanV0.6(4p)、lselfrun0.9(2p)，无discrimination空间。
+### L(n20)：hash 13/.8；r_exit 13/.8；r_lselfrun 12/.9/1r2d；r_judgeV 15/.45/3r1d；r_judgeV_del2 13/.55/1r1d；r_oracleV 15/.45/3r1d
+### M(n20)：hash 9/1.6；r_exit 9/1.6；r_lselfrun 9/1.6/1r1d；r_judgeV 14/.95/6r1d；r_judgeV_del2 14/1.05/5r0d；r_oracleV 14/.95/6r1d
+
+## 有区分力的判定
+- 可部署outcome verifier(自跑测试r_lselfrun)：41/60、meanV反升1.133、destroy3>recover2，纯test-based部署check在混合对上不增产甚至略损，无法解释/替代hash。
+- 可部署轨迹统计量r_exit：42/60、0翻转=与hash完全同选择，无discrimination。
+- 可部署LLM judge V：唯一把success抬到49的规则、meanV降0.667，但process vs hash 精确两尾McNemar p=0.0654(9r2d,n11)、δ2 p=0.125不显著；Wilson95% hash(42/60)=(0.575,0.801)与process(49/60)=(0.701,0.894)重叠；LOSO阈值不稳定(holdout L选δ2、M选δ1)。
+- 候选级判别(n=120)：resolved meanV=0.912 vs unresolved meanV=1.575，P(低V→resolved)AUC≈0.694有方向性；但L中38%(5/13)V=0候选仍unresolved、M中20/32 violated unresolved，即V是对success带噪且系统性错位的奖励代理，不是稳定可部署outcome verifier。
+
+## 结论
+NO-GO（该强基线判定）。无证据支持存在独立于过程评分与奖励代理错位的、显著且可部署的真实现象。唯一提高success的部署信号即process V(LLM judge)，增益不显著、阈值不稳定；纯test-based verifier与轨迹统计量均不能复现。不硬发明新selector。控更可部署verifier后是否仍存可靠性-成功差异在本池上非可判定（缺独立于V的干净部署验证信号，eval_logs为gold-oracle已剔除，selfrun太弱，人工oracle为O_human)，本轮明确停在候选与近邻证据、不硬run。
+
+## 可复核
+逐对字段见output/paired_60_recompute.jsonl；全规则表output/baseline_diagnostic_rules.json；脚本scripts/baseline_diagnostic.py。V来源process_labels.jsonl的agent_process_violation_count。

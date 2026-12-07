@@ -1,0 +1,1 @@
+{"models":{"model_a":{"url":"https://example.invalid/v1/chat/completions","model":"replace-with-verified-free-model","key_env":"E4_MODEL_A_KEY","max_turns":12,"max_tokens":512,"timeout":90},"model_b":{"url":"https://example.invalid/v1/chat/completions","model":"replace-with-verified-free-model","key_env":"E4_MODEL_B_KEY","max_turns":12,"max_tokens":512,"timeout":90}}}

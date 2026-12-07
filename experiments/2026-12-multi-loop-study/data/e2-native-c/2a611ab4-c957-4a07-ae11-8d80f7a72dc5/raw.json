@@ -1,0 +1,16 @@
+{
+  "trialId": "2a611ab4-c957-4a07-ae11-8d80f7a72dc5",
+  "strategy": "C",
+  "source": "samples/control-14/sample.json",
+  "status": "failed",
+  "failure_class": "engineering",
+  "error": "See failure_class, native event error codes and local original",
+  "endedAt": "2026-12-07T03:22:34.894825+08:00",
+  "workspace_files": [
+    "docs/od-project.md",
+    "docs/preflight-report.md"
+  ],
+  "historyMeta": {
+    "historyBytes": 260537
+  }
+}

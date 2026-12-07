@@ -1,0 +1,37 @@
+{
+  "goal": {
+    "id": "LT-0001",
+    "status": "waiting",
+    "model_calls": 2,
+    "finish_reason": null,
+    "final_report": null
+  },
+  "runs": [
+    {
+      "id": "f4ba53fc-90dc-40f5-9d80-213335e8f32d",
+      "task_id": "task-55676694-a766-455e-82fb-054b0e57cf30",
+      "attempt_id": "09c62ef2-ff6c-4e45-b0ee-ae8d89371c3c",
+      "session_id": "4d0433ec-da64-497a-9437-5261073b1322",
+      "model_route": "bupt/deepseek-v4-flash",
+      "role": "executor",
+      "state": "finished",
+      "started_at": 1796582263859,
+      "ended_at": 1796582336834,
+      "trace_json": "{\"sessionId\":\"4d0433ec-da64-497a-9437-5261073b1322\",\"fromSeq\":null,\"toSeq\":null,\"unavailable\":\"子会话日志还不能读取\",\"telemetry\":null}"
+    },
+    {
+      "id": "e6f4de81-89af-4176-8807-32791cb9620e",
+      "task_id": "task-55676694-a766-455e-82fb-054b0e57cf30",
+      "attempt_id": "3b07eecb-6c4b-4295-9a7e-9bb94116f040",
+      "session_id": "a43ea339-8959-41b6-a56c-154ae8a736f4",
+      "model_route": "bupt/deepseek-v4-flash",
+      "role": "reviewer",
+      "state": "finished",
+      "started_at": 1796582336847,
+      "ended_at": 1796582428758,
+      "trace_json": "{\"sessionId\":\"a43ea339-8959-41b6-a56c-154ae8a736f4\",\"fromSeq\":null,\"toSeq\":null,\"unavailable\":\"子会话日志还不能读取\",\"telemetry\":null}"
+    }
+  ],
+  "elapsed_ms": 539019,
+  "timed_out": true
+}

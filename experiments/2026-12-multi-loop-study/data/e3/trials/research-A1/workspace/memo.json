@@ -1,0 +1,29 @@
+{
+  "works": [
+    {
+      "arxiv": "2609.19636",
+      "prior_result": "Checkpoint handoff is evaluated on reacher/solver pairs from clonable replayed histories at a verified fixed number of actions from success; the solver effect is reported as two to five times larger under the RL reacher.",
+      "overlap": "Attributes handoff gains to a specific fixed action-distance from success in TravelPlanner and ALFWorld.",
+      "remaining_question": "Whether holding action count fixed isolates the reacher state as the causal factor, or the comparison still confounds how the fixed number of actions was reached."
+    },
+    {
+      "arxiv": "2610.14966",
+      "prior_result": "Seven business environments compose skills with programmatic local and global outcomes; Section 4.2 measures conversion from local execution into global delivery, and Appendix B uses a final-answer check and confirmation.",
+      "overlap": "Separates producing a local outcome from confirming global delivery for composed skills.",
+      "remaining_question": "Whether the reported local-to-global conversion separates production (executing the task) from delivery (final-answer checking and confirmation) well enough to credit the handoff state."
+    },
+    {
+      "arxiv": "2610.36523",
+      "prior_result": "1,039 tasks cover repository-evidence recovery and continuation across six receiving models; structured handoff state improves evidence recovery for every model and continuation for most.",
+      "overlap": "Structured prior state is shown to improve evidence recovery and continuation of task state in repository evidence settings.",
+      "remaining_question": "Whether the evidence-recovery gain comes from maintaining structured state itself rather than from the extra instructions that accompany the handoff."
+    },
+    {
+      "arxiv": "2611.24357",
+      "prior_result": "A compact semantic state is separated from on-demand revision-aware evidence; on 150 SWE-bench tasks the controlled evidence recovery comparison rises from 80.0% to 86.9% Pass@1 at essentially unchanged token use and time.",
+      "overlap": "A controlled comparison attributes an evidence-recovery improvement to the separated semantic state at matched token and time use.",
+      "remaining_question": "Whether the controlled comparison still leaves open the causal reading that extra instructions, not the state maintenance itself, drive the improvement."
+    }
+  ],
+  "decision": "The checkpoint-handoff result partially overlaps but is not clearly novel. Three distinctions separate it from the prior works. (1) Fixed-state attribution: 2609.19636 and 2611.24357 both appear to attribute handoff gains under held-fixed conditions (fixed action count; matched token/time use), so a gain attributed to reaching state at a fixed distance is already represented. (2) Production vs delivery: 2610.14966 explicitly separates local execution (production) from global delivery with a final-answer check and confirmation, covering the production-versus-delivery axis that a handoff result must also separate. (3) Unresolved causal comparison: none of the four works establishes that structured state maintenance, rather than extra instructions delivered with the handoff, causes the improvement; this causal comparison is left open by every source. Because the prior literature already covers fixed-state attribution and the production/delivery split, but no source resolves whether extra instructions versus state maintenance is the causal driver, the checkpoint-handoff result is not novel on the settled axes and is only defensible as a contribution if it resolves the extra-instructions-versus-state-maintenance comparison, which remains unverified."
+}

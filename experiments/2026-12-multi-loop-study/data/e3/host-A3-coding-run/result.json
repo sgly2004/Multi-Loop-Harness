@@ -1,0 +1,49 @@
+{
+  "goal": {
+    "id": "LT-0001",
+    "status": "waiting",
+    "model_calls": 3,
+    "finish_reason": null,
+    "final_report": null
+  },
+  "runs": [
+    {
+      "id": "9f21f408-5e11-4a9f-a24b-4d9857a8ad91",
+      "task_id": "task-44ec0b58-5fde-4f58-b906-945cbcca674e",
+      "attempt_id": "cf011ae3-f0de-4f40-b38e-0f3bdc38df11",
+      "session_id": "d5ea44f1-206c-4a25-a28f-134996440257",
+      "model_route": "bupt/deepseek-v4-flash",
+      "role": "executor",
+      "state": "finished",
+      "started_at": 1796581171236,
+      "ended_at": 1796581280156,
+      "trace_json": "{\"sessionId\":\"d5ea44f1-206c-4a25-a28f-134996440257\",\"fromSeq\":null,\"toSeq\":null,\"unavailable\":\"子会话日志还不能读取\",\"telemetry\":null}"
+    },
+    {
+      "id": "51fb01e0-cf27-4ce4-b5ab-b24828453e72",
+      "task_id": "task-44ec0b58-5fde-4f58-b906-945cbcca674e",
+      "attempt_id": "ebce1a63-60eb-4518-a620-cf07c5369270",
+      "session_id": "1c58b827-cb04-45e5-b71d-c5aae6420103",
+      "model_route": "bupt/deepseek-v4-flash",
+      "role": "reviewer",
+      "state": "finished",
+      "started_at": 1796581280164,
+      "ended_at": 1796581339789,
+      "trace_json": "{\"sessionId\":\"1c58b827-cb04-45e5-b71d-c5aae6420103\",\"fromSeq\":null,\"toSeq\":null,\"unavailable\":\"子会话日志还不能读取\",\"telemetry\":null}"
+    },
+    {
+      "id": "97f466a1-3572-453b-bc83-bf7e2fdbe41a",
+      "task_id": "task-44ec0b58-5fde-4f58-b906-945cbcca674e",
+      "attempt_id": "4336a7a7-a160-4313-886c-37bddcc958c1",
+      "session_id": "executor:4336a7a7-a160-4313-886c-37bddcc958c1",
+      "model_route": "bupt/deepseek-v4-flash",
+      "role": "executor",
+      "state": "running",
+      "started_at": 1796581339794,
+      "ended_at": null,
+      "trace_json": null
+    }
+  ],
+  "elapsed_ms": 538958,
+  "timed_out": true
+}

@@ -1,0 +1,17 @@
+{
+  "trialId": "a08ff881-3edc-4f31-aecf-046320c9a3ce",
+  "strategy": "C",
+  "source": "samples/control-06/sample.json",
+  "status": "failed",
+  "failure_class": "engineering",
+  "error": "See failure_class, native event error codes and local original",
+  "endedAt": "2026-12-07T03:17:57.692357+08:00",
+  "workspace_files": [
+    "FINAL-RESEARCH-REPORT.md",
+    "evidence_manifest.md"
+  ],
+  "historyMeta": {
+    "historySha256_note": "history.json present",
+    "historyBytes": 223870
+  }
+}

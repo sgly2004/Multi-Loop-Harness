@@ -1,0 +1,15 @@
+{
+  "trialId": "5d888607-9ea9-4aff-b245-8dfff0f98a56",
+  "strategy": "C",
+  "source": "samples/control-13/sample.json",
+  "status": "failed",
+  "failure_class": "engineering",
+  "error": "See failure_class, native event error codes and local original",
+  "endedAt": "2026-12-07T03:18:17.904954+08:00",
+  "workspace_files": [
+    "R02-2.md"
+  ],
+  "historyMeta": {
+    "historyBytes": 227438
+  }
+}

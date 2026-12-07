@@ -1,0 +1,77 @@
+[
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "25",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 0,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "list_files",
+    "arguments": {},
+    "result": "[\"jobs.csv\"]"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "24",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 1,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "read_file",
+    "arguments": {
+      "path": "jobs.csv"
+    },
+    "result": "name,start,end\nA,0,30\nB,20,50\nC,50,70\n"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "23",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 2,
+    "finish_reason": "tool_calls",
+    "tool_count": 1
+  },
+  {
+    "type": "tool",
+    "name": "write_file",
+    "arguments": {
+      "path": "answer.json",
+      "content": "{\n  \"total_minutes\": 80,\n  \"overlap_pairs\": [[\"A\", \"B\"]],\n  \"makespan_minutes\": 70\n}\n"
+    },
+    "result": "OK"
+  },
+  {
+    "type": "rate_headers",
+    "headers": {
+      "x-ratelimit-user-remaining-requests": "22",
+      "x-ratelimit-user-limit-requests": "30"
+    }
+  },
+  {
+    "type": "model",
+    "turn": 3,
+    "finish_reason": "stop",
+    "tool_count": 0
+  }
+]

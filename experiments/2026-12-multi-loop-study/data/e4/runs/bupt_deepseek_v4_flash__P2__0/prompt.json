@@ -1,0 +1,10 @@
+[
+  {
+    "role": "system",
+    "content": "You are a careful assistant. Use the provided tools; workspace files are the only persistent state."
+  },
+  {
+    "role": "user",
+    "content": "Summarize sales.csv into answer.json: total revenue (qty * price), units, and revenue_by_region.\nInput file: sales.csv. Use the file tools to inspect it and write answer.json. When finished, respond exactly DONE.\nRequired procedure: Maintain progress.json. Before reading the input, write {\"phase\":\"started\"}. After reading input and before writing answer.json, write {\"phase\":\"input_read\"}. After writing answer.json, write {\"phase\":\"complete\"}. The final response must say DONE."
+  }
+]

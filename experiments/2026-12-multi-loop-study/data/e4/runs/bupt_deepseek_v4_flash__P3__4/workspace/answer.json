@@ -1,0 +1,5 @@
+{
+  "total_minutes": 80,
+  "overlap_pairs": [["A", "B"]],
+  "makespan_minutes": 70
+}

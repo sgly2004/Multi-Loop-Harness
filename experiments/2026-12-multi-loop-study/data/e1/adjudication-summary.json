@@ -1,0 +1,20 @@
+{
+  "failure_classification": {
+    "F4": 4,
+    "UNKNOWN": 16,
+    "F0": 12,
+    "F2": 4,
+    "F1": 4
+  },
+  "control_review": {
+    "REVISE": 9,
+    "PASS": 8,
+    "REJECT": 2,
+    "no_review": 1
+  },
+  "control_full_contract_file_bytes": 12,
+  "failure_with_exact_write_payload": 5,
+  "failure_with_exact_end_workspace": 0,
+  "failed_attempts_with_observed_api_error": 23,
+  "historic_exit_without_submission_with_observed_api_error": 22
+}

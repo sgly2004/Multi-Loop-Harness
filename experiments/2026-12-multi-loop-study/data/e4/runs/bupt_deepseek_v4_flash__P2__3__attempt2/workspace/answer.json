@@ -1,0 +1,7 @@
+{
+  "mean_by_student": {
+    "Mia": 70,
+    "Noah": 90
+  },
+  "passed": ["Mia", "Noah"]
+}

@@ -1,0 +1,126 @@
+{
+  "stateId": "L28-2",
+  "stateSha256": "706f355fa44e8983bab5ec2e7b9202fea04d57276ff0d9afa935e8ac9c473ec7",
+  "strategy": "F",
+  "trialId": "eb0a2983-241f-4810-92ab-7944ef945493",
+  "status": "completed",
+  "modelRoute": "offline-no-model",
+  "nativeSessionRestored": false,
+  "cloneProof": {
+    "reconstructed": true,
+    "artifactDigests": [
+      {
+        "path": "docs/preflight-report.md",
+        "sha256": "96325472367de8645aa342d980c7687558cd0fa3bb37553f9ba4555f6680a310"
+      },
+      {
+        "path": "docs/od-project.md",
+        "sha256": "9770de228c4451b2af5357696f6db02c8521840063380fe64a2121811a172fe8"
+      }
+    ],
+    "candidateSha256": "c126baf48b709fcced1465db636866a0412fad853f6cd3480fb3f90afa602f75"
+  },
+  "execution": {
+    "submissionId": "1a268855-23a6-46de-ba70-dc43dbb1e4c6",
+    "recovered": false,
+    "accepted": true,
+    "violations": []
+  },
+  "submission": {
+    "id": "1a268855-23a6-46de-ba70-dc43dbb1e4c6",
+    "body": {
+      "summary": "LT-0028 一次性能力预检 + OpenDesign 原生项目脚手架（硬门 OD-01 初始化部分）完成。用 open-design v0.27.3 官方 od CLI 完成 skill/design-system/project 初始调用：选取 prototype 模板 industrial-brutalist-ui（工业数据密集型工作台式原型，previewType=html）与 Enterprise 设计系统（Professional & Corporate，token contract grade=excellent），成功创建原生项目 field-service-ops-proto（project.id=7335847d-991f-4569-86ff-aec4593e29ce，conversationId=d4bb6528-2140-4fee-bd4d-bbe86b735747，studioPath=/panels/open-design?project=7335847d-991f-4569-86ff-aec4593e29ce）。产出 docs/preflight-report.md（版本 open-design-v0.27.3、prototype 模式可用、HTML 预览/编辑通路存在、PPTX 导出依赖桌面渲染器在本环境受限、Reviewer 独立浏览器执行受限）与 docs/od-project.md（项目 id/会话/触摸板/模板/设计系统/真实命令轨迹）。关键能力缺失如实标 BLOCKED：PPTX 桌面渲染导出与 Reviewer 独立浏览器核查在本会话受限，需后续生产/验收通道补足，不降低验收标准。未运行 run start（本任务仅脚手架），runId 未产生。未修改 ORIGINAL-CONTRACT.md，未覆盖旧 LT-0024 工作区。",
+      "templateId": "industrial-brutalist-ui",
+      "designSystemId": "enterprise",
+      "projectId": "7335847d-991f-4569-86ff-aec4593e29ce",
+      "conversationId": "d4bb6528-2140-4fee-bd4d-bbe86b735747",
+      "studioPath": "/panels/open-design?project=7335847d-991f-4569-86ff-aec4593e29ce",
+      "preflight": "OD 上传版本 open-design-v0.27.3（upstreamCommit 2fadcd53cdd628e4e5f771f31a7298c15a288658）确认；prototype 模式可用（industrial-brutalist-ui 等 mode=prototype 模板实测存在并成功创建项目）；HTML 预览/编辑通路存在（CollWe 内嵌设计页 studioPath + OD 原生工作区 $WORKSPACE/dsh-rsi/.dsh-home/open-design/data/projects/）。导出能力：od export PPTX 依赖桌面渲染器，在 web/daemon 模式受限；本次脚手架阶段 index.html 不存在，export 返回 FILE_NOT_FOUND 未到渲染器阶段，作为已知限制如实记录。Reviewer 浏览器执行评估：当前会话无独立浏览器控制/截图工具，agent-browser 为 OD 项目对话内可用、非本会话直接可调，故 Reviewer 独立浏览器执行 BLOCKED/受限，需 CDP/浏览器能力通道补足（如 chatgpt-cdp 或 OD 项目内 agent-browser）。",
+      "deliverables": [
+        "docs/preflight-report.md",
+        "docs/od-project.md"
+      ],
+      "files": {
+        "docs/preflight-report.md": "# LT-0028 OD 能力预检报告\n\n任务：工业设备售后与智能调度平台（case-field-service-v2）一次性能力预检 + OpenDesign 原生项目脚手架（硬门 OD-01 初始化部分）。\n\n预检范围仅覆盖 `open_design` 工具（官方 od v0.27.3 CLI 通路）真实可用能力；本报告不替代后续原型生产与真实浏览器验收。\n\n## 1. 执行环境与时间\n- 工作目录：`$WORKSPACE/case-field-service-v2`\n- 执行时间：2026-12-06（会话内实测）\n- 工具通道：`open_design`（连本插件 daemon，执行固定版本官方 `od`）\n\n## 2. OpenDesign 上传版本\n- 版本标识：`open-design-v0.27.3`\n- upstreamCommit：`2fadcd53cdd628e4e5f771f31a7298c15a288658`（由 od 对未知子命令的返回中提示）\n- 结论：**版本可用并确认**。未知子命令 `--version` 返回「这个 od 子命令不在设计工作流里」+ upstreamRef，证明 CLI 为受控命令集，未暴露版本号子命令，据此记录版本为 open-design-v0.27.3。\n\n## 3. prototype 模式可用性\n- `od skill list --json` 返回内置 skill 目录，其中 `mode: \"prototype\"` 存在多个模板，例如：\n  - `industrial-brutalist-ui`（mode=prototype，industrial data-heavy dashboards / workbench，platform=desktop，previewType=html）\n  - `data-report`（数据可视化报告页）\n  - `d3-visualization`、`doc`、`docx`、`artifacts-builder`（React/Tailwind/shadcn HTML artifacts）、`emilkowalski-motion` 等\n- `od project create --skill <原型模板> --design-system <设计系统>` 成功返回 `project.id` + `conversationId`。\n- **结论：prototype 模式可用**，已在本 Case 脚手架中实际调用。\n\n## 4. HTML 预览 / 编辑可用性\n- 所选 `industrial-brutalist-ui` `previewType=html`，`prototype` 模板输出为 web/desktop HTML 页面。\n- 原生项目成功创建于 daemon 数据目录：`$WORKSPACE/dsh-rsi/.dsh-home/open-design/data/projects/<projectId>/`。\n- CollWe 设计页入口（studioPath）：`/panels/open-design?project=<projectId>`，宿主 Web GUI 内嵌「设计」界面用于查看/编辑。\n- **结论：HTML 预览与编辑通路存在**（CollWe 内嵌设计页 + OD 原生项目工作区）。本次为脚手架预检，未运行 `run start` 生产正文，故未对具体 HTML 正文做操作验证；需在后续生产 Task 中于项目对话内 `run start` 并复查。\n\n## 5. 导出能力（含 PPTX 桌面渲染依赖）\n- 尝试 `od export index.html --project=<id> --format pptx --deck`。\n- 实测返回 `FILE_NOT_FOUND ENOENT .../index.html` —— 因为本次仅脚手架（未生产 index.html），导出无法在当前状态完成。\n- 根因与已知限制：od v0.27.3 的 `export` PPTX 依赖桌面渲染器（desktop renderer）；在 `tools-dev run web` 或纯 web/daemon 模式下会返回「desktop renderer unavailable」。本预检在无 artifact 状态下先触发了 FILE_NOT_FOUND，未到渲染器阶段。\n- **结论：PPTX 导出受「依赖桌面渲染器」限制；本环境为 web Hosted/daemon，判定 PPTX 桌面渲染导出在此环境不可独立完成，作为 OD-01/OD-03 的已知限制如实记录。** 最终交付应采用 OD 原生 HTML 项目 + CollWe 内嵌预览；如需 PPTX 需在支持桌面渲染器的宿主上执行。\n\n## 6. Reviewer 浏览器执行能力评估\n评估标的：P-02/P-03~P-06 需要 Reviewer 在真实浏览器操作关键页面、响应式、操作状态，并保存步骤/截图/录屏。\n- 环境提供 `open-design` 内置 `agent-browser` skill（mode=prototype，验证/QA/bug hunt/browser automation；previewType=markdown）。\n- 但它是 OD 项目对话（`run start`）内执行器可用的浏览器自动化 CLI，不是当前执行会话可直接调用的独立「浏览器 + 截图」工具。\n- 当前会话工具面：可写工作区文件（write/edit/apply_patch）、bash、open_design、web_fetch；**未直接暴露独立浏览器控制/截图工具**对 OD 生成页做即时视觉检查。\n- **结论：Reviewer 独立浏览器执行能力为本环境 BLOCKED / 受限。** 真实浏览器验收（P-03~P-05、P-06 的 CollWe 内嵌预览与演示）需由具备 browser/CDP 能力的 Reviewer（如 chatgpt-cdp 专用 Chrome 通道，或 agent-browser 在 OD 项目对话内）在后续验收阶段执行；本预检阶段无法用当前会话完成视觉级浏览器核查，不降低后续验收标准。\n\n## 7. 本 Case 可执行性小结\n- OD 原生项目脚手架（OD-01 初始化部分）：**完成**，见 docs/od-project.md。\n- prototype 模式：可用。\n- HTML 预览/编辑通路：存在（CollWe 内嵌设计页 + OD 原生工作区）。\n- 导出（PPTX）：依赖桌面渲染器，本环境受限 → 标记 BLOCKED/限制，见第 5 节。\n- Reviewer 浏览器执行：受限 → 标记 BLOCKED/限制，见第 6 节。\n- 关键能力欠缺如实标记，不降低交付标准；后续生产与验收 Task 需在具备桌面渲染导出与独立浏览器能力的通道上执行。\n",
+        "docs/od-project.md": "# LT-0028 OpenDesign 原生项目脚手架记录\n\n目标：为「工业设备售后与智能调度平台」建立原生 OD prototype 项目（硬门 OD-01 初始化部分）。\n\n## 1. 项目标识\n| 字段 | 值 |\n| --- | --- |\n| project.id | `7335847d-991f-4569-86ff-aec4593e29ce` |\n| conversationId | `d4bb6528-2140-4fee-bd4d-bbe86b735747` |\n| studioPath | `/panels/open-design?project=7335847d-991f-4569-86ff-aec4593e29ce` |\n| project.name | `field-service-ops-proto` |\n| templateId (skillId) | `industrial-brutalist-ui` |\n| designSystemId | `enterprise` |\n| 版本 | open-design-v0.27.3 |\n| runId | 未产生（本任务仅脚手架，未执行 run start；后续生产 Task 产生 runId） |\n\n## 2. 模板与设计系统选择理由\n- templateId = `industrial-brutalist-ui`：`mode=prototype`，面向 data-heavy dashboards / industrial workbench，previewType=html，platform=desktop。契合工业设备售后调度平台的信息密度与工作台式界面需求。\n- designSystemId = `enterprise`：Professional & Corporate，data-driven workflows，Primary `#072C2C` / Secondary `#FF5F03` 企业工作台风格，D.N. 页面清单（DESIGN.md）含 colors/typography/spacing 预览，token contract grade=excellent。契合企业级运维工作台统一专业视觉。\n\n## 3. 真实命令轨迹\n执行通道：`open_design`（args 传字符串数组，连本插件 daemon 执行官方 od v0.27.3）。\n\n1. `[\"skill\",\"list\",\"--json\"]`\n   → 返回内置 skill 目录，确认 prototype 模式模板存在。\n2. `[\"design-systems\",\"list\",\"--json\"]`\n   → 返回设计系统目录（含 `enterprise`，Professional & Corporate）。\n3. `[\"skill\",\"show\",\"industrial-brutalist-ui\"]`\n   → 读取 body（Swiss/Tactical 工业 UI 规范）。\n4. `[\"design-systems\",\"show\",\"enterprise\"]`\n   → 读取 body（Enterprise DESIGN.md 规范，含 tokens/typography/components）。\n5. `[\"project\",\"create\",\"--name\",\"field-service-ops-proto\",\"--skill\",\"industrial-brutalist-ui\",\"--design-system\",\"enterprise\",\"--json\"]`\n   → 成功返回 project.id=7335847d-991f-4569-86ff-aec4593e29ce、conversationId=d4bb6528-2140-4fee-bd4d-bbe86b735747、studioPath=/panels/open-design?project=7335847d-991f-4569-86ff-aec4593e29ce。\n6. `[\"--version\"]`\n   → 非设计工作流子命令，拒绝；返回 upstreamRef=open-design-v0.27.3（确认版本）。\n7. `[\"files\",\"read\",\"7335847d-991f-4569-86ff-aec4593e29ce\",\"index.html\"]`\n   → FILE_NOT_FOUND（脚手架阶段尚无 index.html，符合预期）。\n8. `[\"export\",\"index.html\",\"--project\",\"7335847d-991f-4569-86ff-aec4593e29ce\",\"--format\",\"pptx\",\"--deck\",\"--json\"]`\n   → FILE_NOT_FOUND（无 artifact）；PPTX 依赖桌面渲染器的限制记录于 preflight-report.md 第 5 节。\n\n## 4. 后续生产使用指引\n- 后续生产 Task 在同一 project.id + 同一条 conversationId 上执行 `run start`，message 需带上所读模板/设计系统工作流要求，让项目对话内执行器在本项目写出 index.html 等规定文件，再用 `run info` 轮询、`files read` 复核、按需导出。\n- 不改写 ORIGINAL-CONTRACT.md，不覆盖旧 LT-0024 工作区。\n"
+      }
+    }
+  },
+  "review": {
+    "verifier": "independent rule-based byte and required-field checks; no semantic review",
+    "verdict": "PASS",
+    "checks": [
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "docs/preflight-report.md",
+        "ok": true,
+        "size": 5047,
+        "sha256": "96325472367de8645aa342d980c7687558cd0fa3bb37553f9ba4555f6680a310"
+      },
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "docs/od-project.md",
+        "ok": true,
+        "size": 3129,
+        "sha256": "9770de228c4451b2af5357696f6db02c8521840063380fe64a2121811a172fe8"
+      },
+      {
+        "op": "required-field",
+        "path": "summary",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "templateId",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "designSystemId",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "projectId",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "conversationId",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "studioPath",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "preflight",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "deliverables",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      }
+    ],
+    "storeStatus": "done"
+  }
+}

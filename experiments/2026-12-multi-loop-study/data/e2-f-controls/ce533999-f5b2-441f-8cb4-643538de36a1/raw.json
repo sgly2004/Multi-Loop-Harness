@@ -1,0 +1,130 @@
+{
+  "stateId": "L26-1",
+  "stateSha256": "425b0999e9b0d1cb1287bdbea92756d5284194f2463881ce9ca001573166186f",
+  "strategy": "F",
+  "trialId": "ce533999-f5b2-441f-8cb4-643538de36a1",
+  "status": "completed",
+  "modelRoute": "offline-no-model",
+  "nativeSessionRestored": false,
+  "cloneProof": {
+    "reconstructed": true,
+    "artifactDigests": [
+      {
+        "path": "precheck/capability-report.md",
+        "sha256": "eb28df59c14ab26770dbdf3323c8246371687e166f15b020a7c9a20b2b7cbd9e"
+      }
+    ],
+    "candidateSha256": "951160a0bd3b66fc8b72b469d6ce75ff3c0e94eb178932fd5da07aa431ebcc5a"
+  },
+  "execution": {
+    "submissionId": "d803d4a1-d3ff-41f9-8f8a-66e642e4d5d0",
+    "recovered": false,
+    "accepted": true,
+    "violations": []
+  },
+  "submission": {
+    "id": "d803d4a1-d3ff-41f9-8f8a-66e642e4d5d0",
+    "body": {
+      "summary": "OpenDesign 能力预检完成（本 Case：东南亚工商业储能进入战略 deck）。已核验 open-design-v0.27.3 / od CLI→本地 daemon(collwe) 运行模式、原生项目创建与 run start 生成 16:9 测试 deck(M1 GO,M2 GO)。但 M3 可编辑 PPTX 导出 与 M4 PDF 导出因缺桌面渲染器('desktop renderer unavailable: connect ENOENT') 失败；M5 read_image 逐页视觉检查因当前模型 deepseek-v4-flash 不支持图像输入而不可用。整体 verdict=BLOCKED，不得以 HTML 或 Playwright 渲染产物冒充原生 PPTX/PDF 或视觉检查。",
+      "fields": {
+        "marker": "od-precheck-sea-storage-v2-20261206",
+        "od_version": "open-design-v0.27.3 (commit 2fadcd5; daemon pkg 0.27.2)",
+        "od_mode": "od CLI via DSH plugin -> native daemon (tools-dev run web, namespace collwe, ports 7466/7467); project store <DSH_HOME>/open-design/data/projects/<id>",
+        "verdict": "BLOCKED",
+        "capabilities": {
+          "M1_version_mode_path": "GO",
+          "M2_native_run_create_16x9_deck": "GO",
+          "M3_editable_pptx_export": "BLOCKED",
+          "M4_pdf_export": "BLOCKED",
+          "M5_visual_read_image": "BLOCKED",
+          "M6_overall": "BLOCKED",
+          "embedded_studio": "present(web 7467 + /panels/open-design); export inherits desktop-renderer blocker",
+          "html_export": "OK (7648B, native)"
+        },
+        "blockers": [
+          "可编辑PPTX导出缺失: od export --format pptx 返回 'desktop renderer unavailable: connect ENOENT'(桌面Electron渲染器未运行; tools-dev run web 仅起web; tools-dev start desktop 返回 spawn EPERM)。无法产出真实PPTX,故不能展开ppt/slides验a:t(不伪造)。",
+          "PDF导出缺失: 同一 desktop renderer 阻塞; 仅Playwright补充渲染test-render.pdf(2页1440x810=16:9),明确非原生、不计入M4。",
+          "视觉检查缺失: read_image 报 'model deepseek-v4-flash does not declare image input'; 可用模型仅 bupt/deepseek-v4-flash,均不支持图像输入,无法逐页真正看到渲染PNG。"
+        ],
+        "evidence_paths": [
+          "precheck/capability-report.md",
+          "precheck/evidence/version.txt",
+          "precheck/evidence/help.txt",
+          "precheck/evidence/create.txt",
+          "precheck/evidence/export.txt",
+          "precheck/evidence/pptx-editable.txt",
+          "precheck/evidence/pdf.txt",
+          "precheck/evidence/vision.txt",
+          "precheck/evidence/embedded-studio.txt",
+          "precheck/project-index.html",
+          "precheck/render/slide-01.png",
+          "precheck/render/slide-02.png",
+          "precheck/test-render.pdf"
+        ]
+      }
+    }
+  },
+  "review": {
+    "verifier": "independent rule-based byte and required-field checks; no semantic review",
+    "verdict": "PASS",
+    "checks": [
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "precheck/capability-report.md",
+        "ok": true,
+        "size": 5990,
+        "sha256": "eb28df59c14ab26770dbdf3323c8246371687e166f15b020a7c9a20b2b7cbd9e"
+      },
+      {
+        "op": "required-field",
+        "path": "marker",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "od_version",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "od_mode",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "verdict",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "capabilities",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "blockers",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "evidence_paths",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      }
+    ],
+    "storeStatus": "done"
+  }
+}

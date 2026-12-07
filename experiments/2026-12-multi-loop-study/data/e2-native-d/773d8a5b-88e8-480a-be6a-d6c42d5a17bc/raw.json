@@ -1,0 +1,10 @@
+{
+  "trialId": "773d8a5b-88e8-480a-be6a-d6c42d5a17bc",
+  "strategy": "D",
+  "source": "samples/control-02/sample.json",
+  "status": "failed",
+  "failure_class": "engineering",
+  "error": "See failure_class, native event error codes and local original",
+  "endedAt": "2026-12-07T03:04:56.005701+08:00",
+  "session_log": "home/sessions/--Users-liuqiyuan-Documents-RSI-multi-loop-study-e2-native-d-773d8a5b-88e8-480a-be6a-d6c42d5a17bc-workspace--/e2-7b62813c-e4d9-4f00-be0e-974dec9a8484/session.v4.jsonl"
+}

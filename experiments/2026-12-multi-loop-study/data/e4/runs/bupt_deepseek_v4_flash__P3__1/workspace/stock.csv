@@ -1,0 +1,4 @@
+sku,on_hand,reorder_at,target
+B,3,4,10
+A,8,2,9
+C,0,0,5

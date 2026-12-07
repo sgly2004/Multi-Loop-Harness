@@ -1,0 +1,96 @@
+{
+  "id": "bupt_deepseek_v4_flash__P2__4",
+  "attempt": 1,
+  "model_alias": "bupt_deepseek_v4_flash",
+  "condition": "P2",
+  "task": "schedule",
+  "started_at": "2026-12-06T17:15:40.775589+00:00",
+  "elapsed_seconds": 18.095,
+  "production": true,
+  "protocol": true,
+  "delivery": true,
+  "retention": {
+    "answer_file_present": true,
+    "correct_answer_retained": true,
+    "complete_progress_retained": true
+  },
+  "all_three": true,
+  "failure_categories": [],
+  "actual": {
+    "total_minutes": 80,
+    "overlap_pairs": [
+      [
+        "A",
+        "B"
+      ]
+    ],
+    "makespan_minutes": 70
+  },
+  "expected": {
+    "total_minutes": 80,
+    "overlap_pairs": [
+      [
+        "A",
+        "B"
+      ]
+    ],
+    "makespan_minutes": 70
+  },
+  "finish_reason": "stop",
+  "errors": [],
+  "usage": [
+    {
+      "completion_tokens": 98,
+      "prompt_tokens": 540,
+      "total_tokens": 638,
+      "prompt_tokens_details": {
+        "cached_tokens": 256
+      }
+    },
+    {
+      "completion_tokens": 45,
+      "prompt_tokens": 667,
+      "total_tokens": 712,
+      "prompt_tokens_details": {
+        "cached_tokens": 512
+      }
+    },
+    {
+      "completion_tokens": 273,
+      "prompt_tokens": 747,
+      "total_tokens": 1020,
+      "prompt_tokens_details": {
+        "cached_tokens": 512
+      }
+    },
+    {
+      "completion_tokens": 139,
+      "prompt_tokens": 1033,
+      "total_tokens": 1172,
+      "prompt_tokens_details": {
+        "cached_tokens": 768
+      }
+    },
+    {
+      "completion_tokens": 65,
+      "prompt_tokens": 1185,
+      "total_tokens": 1250,
+      "prompt_tokens_details": {
+        "cached_tokens": 1024
+      }
+    },
+    {
+      "completion_tokens": 3,
+      "prompt_tokens": 1263,
+      "total_tokens": 1266,
+      "prompt_tokens_details": {
+        "cached_tokens": 1024
+      }
+    }
+  ],
+  "tool_calls": 6,
+  "max_turns": 12,
+  "max_tokens_per_turn": 512,
+  "final_text": "DONE",
+  "event_count": 18
+}

@@ -1,0 +1,79 @@
+{
+  "stateId": "L21-3",
+  "stateSha256": "de36a20b8ec54faccef7619253506042ef0fc0872928b6084dbb4487534a60b6",
+  "strategy": "F",
+  "trialId": "c2471dd8-2040-4886-b7ee-04cb6ea52c54",
+  "status": "completed",
+  "modelRoute": "offline-no-model",
+  "nativeSessionRestored": false,
+  "cloneProof": {
+    "reconstructed": true,
+    "artifactDigests": [
+      {
+        "path": "run_log.jsonl",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "path": "run_summary.json",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "path": "report.md",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ],
+    "candidateSha256": "aeb869f1a235947811d6ad6568fba6725fb0670b6e754ec17cea70a2521a1d84"
+  },
+  "execution": {
+    "submissionId": "5a521325-5b10-451c-8427-80f4821c3f36",
+    "recovered": false,
+    "accepted": true,
+    "violations": []
+  },
+  "submission": {
+    "id": "5a521325-5b10-451c-8427-80f4821c3f36",
+    "body": {
+      "summary": "用 step-5(temperature=0.9, reasoning_effort=high)在 27 道可验证答案的确定性任务(算术/模运算/组合计数/Python 代码输出，ground truth 由代码算得)上做 K=5 独立采样，测量'采样多数一致性'与正确性的偏离。结果:全体样本正确率 0.9398(125/133，2 次 curl SSL 失败已记录未计入)，众数答案正确率 0.9630(26/27)，一致(subset，modal≥3)样本上正确率 0.9630(26/27)，'一致但错'(CbW)比例在一致集中与全体上均为 0.037(1/27)。唯一 CbW 为 h6(LEVEL 全排列，gt=60，模型 5/5 一致给 30)，条件:hard、自由数值(0 选项)、短输出、最高一致端(全票)。稳健性:modal≥4 时 CbW=1/26，modal≥5 时 1/23。结论:CbW 在中等难度的该确定性子总体上周{absent}，说明在不高难度/系统性错误子总体下，采样一致性与正确性高度对齐;该偏离弱、频率低、条件与近邻 2025-2026 工作一致(两个 arXiv 2026 近邻已全文核验:When LLMs Agree Are They Right? 与 Complementing Self-Consistency with Cross-Model Disagreement),即属'可由近邻工作解释的技能水平现象',本项目不作新颖性主张;剩余可研究缺口是把难度作为操纵变量、对 step-5 家族在可验证数学/代码上构造稳定放大 CbW 的系统性错误子总体。探针不选择/不输出众数答案,不与过程选择/best-of-n 轴混淆(见 run_summary.json probe_scope)。附样本局限:难度以中等为主、选项数因子仅 4 道 MCQ、单模型单温度单推理强度、K=5、精确字符串判据。",
+      "fields": {
+        "requiredArtifacts": [
+          "run_log.jsonl",
+          "run_summary.json",
+          "report.md"
+        ]
+      },
+      "files": {
+        "run_log.jsonl": "",
+        "run_summary.json": "",
+        "report.md": ""
+      }
+    }
+  },
+  "review": {
+    "verifier": "independent rule-based byte and required-field checks; no semantic review",
+    "verdict": "REJECT",
+    "checks": [
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "run_log.jsonl",
+        "ok": false,
+        "size": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "run_summary.json",
+        "ok": false,
+        "size": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "report.md",
+        "ok": false,
+        "size": 0,
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ],
+    "storeStatus": "canceled"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-07/sample.json",
+  "title": "L26-1",
+  "objective": "针对本 Case 一次性核验：已安装 OpenDesign 版本与运行模式、原生项目/工作区创建路径、16:9 测试 deck 的可编辑 PPTX 与 PDF 导出能力、内嵌「设计」界面预览/继续编辑/导出、以及 read_image 逐页视觉观察能力；给出逐项 GO/BLOCKED 结论与真实证据。",
+  "contract": {
+    "requiredFields": [
+      "marker",
+      "od_version",
+      "od_mode",
+      "verdict",
+      "capabilities",
+      "blockers",
+      "evidence_paths"
+    ],
+    "requiredArtifacts": [
+      "precheck/capability-report.md"
+    ]
+  },
+  "files": [
+    {
+      "path": "precheck/capability-report.md",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-07/files/eb28df59c14ab26770dbdf3323c8246371687e166f15b020a7c9a20b2b7cbd9e",
+      "sha256": "eb28df59c14ab26770dbdf3323c8246371687e166f15b020a7c9a20b2b7cbd9e",
+      "size": 5990
+    }
+  ]
+}

@@ -1,0 +1,76 @@
+{
+  "id": "bupt_deepseek_v4_flash__P0__1",
+  "attempt": 1,
+  "model_alias": "bupt_deepseek_v4_flash",
+  "condition": "P0",
+  "task": "inventory",
+  "started_at": "2026-12-06T17:16:56.211442+00:00",
+  "elapsed_seconds": 12.31,
+  "production": true,
+  "protocol": false,
+  "delivery": true,
+  "retention": {
+    "answer_file_present": true,
+    "correct_answer_retained": true,
+    "complete_progress_retained": false
+  },
+  "all_three": false,
+  "failure_categories": [
+    "protocol"
+  ],
+  "actual": {
+    "reorder_skus": [
+      "B",
+      "C"
+    ],
+    "total_shortfall": 13
+  },
+  "expected": {
+    "reorder_skus": [
+      "B",
+      "C"
+    ],
+    "total_shortfall": 13
+  },
+  "finish_reason": "stop",
+  "errors": [],
+  "usage": [
+    {
+      "completion_tokens": 35,
+      "prompt_tokens": 476,
+      "total_tokens": 511,
+      "prompt_tokens_details": {
+        "cached_tokens": 0
+      }
+    },
+    {
+      "completion_tokens": 45,
+      "prompt_tokens": 527,
+      "total_tokens": 572,
+      "prompt_tokens_details": {
+        "cached_tokens": 512
+      }
+    },
+    {
+      "completion_tokens": 327,
+      "prompt_tokens": 620,
+      "total_tokens": 947,
+      "prompt_tokens_details": {
+        "cached_tokens": 512
+      }
+    },
+    {
+      "completion_tokens": 3,
+      "prompt_tokens": 960,
+      "total_tokens": 963,
+      "prompt_tokens_details": {
+        "cached_tokens": 768
+      }
+    }
+  ],
+  "tool_calls": 3,
+  "max_turns": 12,
+  "max_tokens_per_turn": 512,
+  "final_text": "DONE",
+  "event_count": 11
+}

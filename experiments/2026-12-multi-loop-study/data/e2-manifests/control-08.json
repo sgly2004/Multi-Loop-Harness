@@ -1,0 +1,31 @@
+{
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-08/sample.json",
+  "title": "L28-5",
+  "objective": "为 LT-0028 产出 P-01 的两份文档：docs/design-system.md 与 docs/contracts.md。design-system.md 基于上游 od-project.md 选定的 designSystemId=enterprise（template industrial-brutalist-ui）沉淀 DESIGN.md 要点、布局/网格/表格/表单/反馈/色彩/字号规范，形成统一专业企业工作台视觉语言；contracts.md 定义管理驾驶舱、客户报修、调度、工程师工作台、验收、知识库等模块的跨模块接口与统一共享状态契约，避免各页面独立假状态。不修改 ORIGINAL-CONTRACT.md、不覆盖旧 LT-0024 工作区。",
+  "contract": {
+    "requiredArtifacts": [
+      "docs/design-system.md",
+      "docs/contracts.md"
+    ],
+    "requiredFields": [
+      "summary",
+      "deliverables"
+    ]
+  },
+  "files": [
+    {
+      "path": "docs/design-system.md",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-08/files/3ad5d96837e9f826e3857bbd8365a4fad85f1edf68d6a81d04d63c6a300374ca",
+      "sha256": "3ad5d96837e9f826e3857bbd8365a4fad85f1edf68d6a81d04d63c6a300374ca",
+      "size": 8959
+    },
+    {
+      "path": "docs/contracts.md",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-08/files/53bfd456c2b6c8650c10daad368956fcb85ff4da8a5e850d8623a5b04a58d7c5",
+      "sha256": "53bfd456c2b6c8650c10daad368956fcb85ff4da8a5e850d8623a5b04a58d7c5",
+      "size": 10303
+    }
+  ]
+}

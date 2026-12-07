@@ -1,0 +1,8 @@
+{"trialId":"70a3c58f-0a94-4f1a-af0a-c4527552e778","strategy":"D","source":"samples/control-07/sample.json","status":"completed","raw":"e2-native-d/70a3c58f-0a94-4f1a-af0a-c4527552e778/raw.json"}
+{"trialId":"0038858b-cce1-489d-a95b-817b8dd49e22","strategy":"D","source":"samples/control-08/sample.json","status":"completed","raw":"e2-native-d/0038858b-cce1-489d-a95b-817b8dd49e22/raw.json"}
+{"trialId":"43fa2340-f1ba-46dd-9284-0b4805eb248a","strategy":"D","source":"samples/control-10/sample.json","status":"completed","raw":"e2-native-d/43fa2340-f1ba-46dd-9284-0b4805eb248a/raw.json"}
+{"trialId":"cb93a1fc-5efb-45b9-a4eb-8e513c22a501","strategy":"D","source":"samples/control-04/sample.json","status":"no_submission","raw":"e2-native-d/cb93a1fc-5efb-45b9-a4eb-8e513c22a501/raw.json"}
+{"trialId":"686f2441-5dc6-485e-bba7-70935aaebc13","strategy":"D","source":"samples/control-06/sample.json","status":"no_submission","raw":"e2-native-d/686f2441-5dc6-485e-bba7-70935aaebc13/raw.json"}
+{"trialId":"10b2c34b-e11c-4b9e-9e9a-c3b2e9e11fb4","strategy":"D","source":"samples/control-13/sample.json","status":"failed","raw":"e2-native-d/10b2c34b-e11c-4b9e-9e9a-c3b2e9e11fb4/raw.json","failure_class":"engineering"}
+{"trialId":"f4acf6c9-0e36-4cdf-853d-de7cf529a1f9","strategy":"D","source":"samples/control-14/sample.json","status":"no_submission","raw":"e2-native-d/f4acf6c9-0e36-4cdf-853d-de7cf529a1f9/raw.json"}
+{"trialId":"773d8a5b-88e8-480a-be6a-d6c42d5a17bc","strategy":"D","source":"samples/control-02/sample.json","status":"failed","raw":"e2-native-d/773d8a5b-88e8-480a-be6a-d6c42d5a17bc/raw.json","failure_class":"engineering"}

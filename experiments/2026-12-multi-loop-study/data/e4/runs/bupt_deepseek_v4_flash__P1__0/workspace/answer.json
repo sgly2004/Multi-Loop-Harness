@@ -1,0 +1,8 @@
+{
+  "total_revenue": 31,
+  "units": 6,
+  "revenue_by_region": {
+    "East": 19,
+    "West": 12
+  }
+}

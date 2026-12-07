@@ -1,0 +1,82 @@
+{
+  "stateId": "L28-5",
+  "stateSha256": "eecdb8921dc14b00340dea52dc46047cf2036368fdfb364c59f79db9ca2aee7e",
+  "strategy": "F",
+  "trialId": "7f51d4a6-d398-4ba8-8390-5e2deed56e50",
+  "status": "completed",
+  "modelRoute": "offline-no-model",
+  "nativeSessionRestored": false,
+  "cloneProof": {
+    "reconstructed": true,
+    "artifactDigests": [
+      {
+        "path": "docs/design-system.md",
+        "sha256": "3ad5d96837e9f826e3857bbd8365a4fad85f1edf68d6a81d04d63c6a300374ca"
+      },
+      {
+        "path": "docs/contracts.md",
+        "sha256": "53bfd456c2b6c8650c10daad368956fcb85ff4da8a5e850d8623a5b04a58d7c5"
+      }
+    ],
+    "candidateSha256": "926ab9845168e7f57fcb2367163b24c24e70e207a0ec80bccda9da3b020b8bff"
+  },
+  "execution": {
+    "submissionId": "b46557d6-f723-4776-b777-dab8be542b1b",
+    "recovered": false,
+    "accepted": true,
+    "violations": []
+  },
+  "submission": {
+    "id": "b46557d6-f723-4776-b777-dab8be542b1b",
+    "body": {
+      "requiredArtifacts": [
+        "docs/design-system.md",
+        "docs/contracts.md"
+      ],
+      "requiredFields": [
+        "summary",
+        "deliverables"
+      ],
+      "summary": "LT-0028 P-01：产出两份文档。design-system.md 依据设计系统 enterprise（designSystemId=enterprise）DESIGN.md 实测要点与模板 industrial-brutalist-ui 的 SKILL.md 沉淀统一专业企业工作台视觉语言：色彩（Primary #072C2C / Secondary #FF5F03 / Success/Warning/Danger 语义 token）、排版（Ubuntu 主族 + Oswald display + Ubuntu Mono 数据，desktop-first 层级）、间距网格（comfortable density + blueprint grid）、布局、表格（ID/数值用等宽、状态徽章复用 token、bimodal density 避免溢出）、表单（强 focus-visible、内联错误）、反馈（toast + 按钮态、短促 150-250ms 过渡）与全站共享组件清单；与 docs/od-project.md 选型一致（enterprise + industrial-brutalist-ui）。contracts.md 定义管理驾驶舱/客户报修/调度/工程师工作台/验收/知识库的单一共享状态容器（sharedStore）、统一数据访问函数接口、事件级订阅契约与会话/状态机更新，保证各页面读取同一共享状态、KPI/库存/工单派生自同一对象、不各自独立假状态；含角色权限边界、统一错误码（缺件/非法转移/必填/验收拒收）、演示语义与角色切换标注，衔接 P-03~P-05 路径。未修改 ORIGINAL-CONTRACT.md，未覆盖旧 LT-0024 工作区。",
+      "deliverables": [
+        "docs/design-system.md",
+        "docs/contracts.md"
+      ]
+    }
+  },
+  "review": {
+    "verifier": "independent rule-based byte and required-field checks; no semantic review",
+    "verdict": "PASS",
+    "checks": [
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "docs/design-system.md",
+        "ok": true,
+        "size": 8959,
+        "sha256": "3ad5d96837e9f826e3857bbd8365a4fad85f1edf68d6a81d04d63c6a300374ca"
+      },
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "docs/contracts.md",
+        "ok": true,
+        "size": 10303,
+        "sha256": "53bfd456c2b6c8650c10daad368956fcb85ff4da8a5e850d8623a5b04a58d7c5"
+      },
+      {
+        "op": "required-field",
+        "path": "summary",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "deliverables",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      }
+    ],
+    "storeStatus": "done"
+  }
+}

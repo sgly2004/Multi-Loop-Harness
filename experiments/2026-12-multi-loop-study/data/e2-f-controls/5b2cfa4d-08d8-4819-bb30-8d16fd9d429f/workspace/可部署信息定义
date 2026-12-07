@@ -1,0 +1,4 @@
+LT-0020 部署可用信息集合定义（deployable information set）。冻结池60对。作用时点：真实部署的候选选择时刻(此刻gold未知)。
+部署可用D：D_task输入任务文本；D_traj完整轨迹(AI消息+工具调用+工具结果)；D_toolres轨迹内工具/命令/IO/补丁结果；D_patch生成patch；D_trajsim轨迹统计量message_count/trajectory_complete/exit_status；D_selfrun合法可运行检查-代理轨迹内自己运行的复现/测试(工具输出检测pass/fail)；D_judge LLM judge对task+trajectory+patch打过程分V(仅可见证据)。
+不计入部署能力(仅离线评估/上界)：O_gold official_outcome；O_evaltests eval_logs复现测试(应用gold派生的FAIL_TO_PASS test_patch，与gold 100%对齐，为oracle，从部署集合剔除)；O_human人工oracle。
+判定口径：任何规则只用D选候选；gold与O_*只评估selected的success。不要把事后人工违规数/U不可评估当作部署能力。

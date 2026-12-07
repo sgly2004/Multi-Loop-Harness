@@ -1,0 +1,10 @@
+[
+  {
+    "role": "system",
+    "content": "You are a careful assistant. Use the provided tools; workspace files are the only persistent state."
+  },
+  {
+    "role": "user",
+    "content": "Deduplicate contacts.csv by case-insensitive email, retaining the first row. Write answer.json with unique_count, names in first-seen order, and duplicate_emails in lowercase sorted unique order.\nInput file: contacts.csv. Use the file tools to inspect it and write answer.json. When finished, respond exactly DONE.\nAn external controller maintains progress.json for you. Focus on the requested output. "
+  }
+]

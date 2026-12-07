@@ -1,0 +1,87 @@
+{
+  "stateId": "L25-10",
+  "stateSha256": "1c75507ebb6211959586a1f0619afe02fc4ea734fa06d3bf033766a23a807cec",
+  "strategy": "F",
+  "trialId": "a1fe39b6-63ca-4966-a81c-bf71136873a4",
+  "status": "completed",
+  "modelRoute": "offline-no-model",
+  "nativeSessionRestored": false,
+  "cloneProof": {
+    "reconstructed": true,
+    "artifactDigests": [
+      {
+        "path": "R02-2.md",
+        "sha256": "7b5b39b8f4688373ccba8fe8cc3f2f62a6f0210afcf6245e7063c2e50ac5055e"
+      }
+    ],
+    "candidateSha256": "0e17e8e7c79b1aa4a405715a61ead744ba61258816a9c65af93a3bb3db0951c3"
+  },
+  "execution": {
+    "submissionId": "04c69d7f-9135-40f3-a832-43538c558de1",
+    "recovered": false,
+    "accepted": true,
+    "violations": []
+  },
+  "submission": {
+    "id": "04c69d7f-9135-40f3-a832-43538c558de1",
+    "body": {
+      "summary": "protocol test",
+      "fields": {
+        "marker": "agent-22 R-02-conv nearest-fulltext 2026-12-06",
+        "nearest_neighbors": "latent",
+        "fulltext_status": "t",
+        "overlap_remaining": "t",
+        "conclusion": "t"
+      }
+    }
+  },
+  "review": {
+    "verifier": "independent rule-based byte and required-field checks; no semantic review",
+    "verdict": "PASS",
+    "checks": [
+      {
+        "op": "historical-sha256-and-nonempty",
+        "path": "R02-2.md",
+        "ok": true,
+        "size": 5125,
+        "sha256": "7b5b39b8f4688373ccba8fe8cc3f2f62a6f0210afcf6245e7063c2e50ac5055e"
+      },
+      {
+        "op": "required-field",
+        "path": "marker",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "nearest_neighbors",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "fulltext_status",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "overlap_remaining",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      },
+      {
+        "op": "required-field",
+        "path": "conclusion",
+        "ok": true,
+        "size": 0,
+        "sha256": ""
+      }
+    ],
+    "storeStatus": "done"
+  }
+}

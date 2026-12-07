@@ -1,0 +1,39 @@
+{
+  "writtenAt": "2026-12-07T03:22:35.254968+08:00",
+  "states": [
+    "control-07",
+    "control-08",
+    "control-10",
+    "control-04",
+    "control-06",
+    "control-13",
+    "control-14",
+    "control-02"
+  ],
+  "arms": {
+    "A": {
+      "not_replayable": 8
+    },
+    "B": {
+      "not_replayable": 8
+    },
+    "C_placeholder_before_runner": {
+      "failed": 8
+    },
+    "C": {
+      "no_submission": 5,
+      "failed": 3
+    },
+    "D": {
+      "completed": 3,
+      "no_submission": 3,
+      "failed": 2
+    },
+    "F": {
+      "completed": 8
+    },
+    "E": {
+      "unauthorized_model": 8
+    }
+  }
+}

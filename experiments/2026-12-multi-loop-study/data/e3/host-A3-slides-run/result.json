@@ -1,0 +1,25 @@
+{
+  "goal": {
+    "id": "LT-0001",
+    "status": "waiting",
+    "model_calls": 1,
+    "finish_reason": null,
+    "final_report": null
+  },
+  "runs": [
+    {
+      "id": "9f88e89a-7c69-45d4-8347-b960c25c1e57",
+      "task_id": "task-095f0dba-61f2-4644-9576-e67321921ab9",
+      "attempt_id": "6958e600-b2d7-46f0-a95d-ff81f25cf9ba",
+      "session_id": "executor:6958e600-b2d7-46f0-a95d-ff81f25cf9ba",
+      "model_route": "bupt/deepseek-v4-flash",
+      "role": "executor",
+      "state": "running",
+      "started_at": 1796581958868,
+      "ended_at": null,
+      "trace_json": null
+    }
+  ],
+  "elapsed_ms": 538966,
+  "timed_out": true
+}

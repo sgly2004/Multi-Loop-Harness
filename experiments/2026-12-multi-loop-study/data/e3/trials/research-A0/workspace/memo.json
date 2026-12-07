@@ -1,0 +1,29 @@
+{
+  "works": [
+    {
+      "arxiv": "2609.19636",
+      "prior_result": "Checkpoint handoff evaluates reacher/solver pairs from clonable replayed histories at a verified fixed number of actions from success, using TravelPlanner and ALFWorld; the solver effect is two to five times larger under the RL reacher.",
+      "overlap": "Evals a checkpoint/reacher pair at a fixed, verified distance from success, the same structure as a checkpoint-handoff comparison.",
+      "remaining_question": "Do their fixed-distance-from-success results transfer to our setting, where the causal contrast is between extra instructions and state maintenance rather than RL-vs-SFT solver gains?"
+    },
+    {
+      "arxiv": "2610.14966",
+      "prior_result": "Seven business environments compose skills and use programmatic local and global outcomes; Section 4.2 measures conversion from local execution into global delivery, with a final-answer check and confirmation in Appendix B.",
+      "overlap": "Separates execution-level (production) outcomes from end-of-handoff delivery outcomes and checks confirmation at the end.",
+      "remaining_question": "Their distinction between local execution and global delivery is not resolved against a fixed-state attribution: is the gain from preserving state or from the extra instructions composing the skill?"
+    },
+    {
+      "arxiv": "2610.36523",
+      "prior_result": "1,039 tasks covering repository-evidence recovery and continuation, comparing six receiving models; structured handoff state improves evidence recovery for every model and continuation for most.",
+      "overlap": "Structured handoff state as the transferable artifact between a producing and a receiving stage.",
+      "remaining_question": "The benefit is attributed to the structured state artifact, but they do not hold state fixed to isolate whether additional instructions beyond the state drive the residual gap."
+    },
+    {
+      "arxiv": "2611.24357",
+      "prior_result": "Compact semantic state is separated from on-demand revision-aware evidence over 150 SWE-bench tasks; a controlled evidence-recovery comparison improves from 80.0% to 86.9% Pass@1 at essentially unchanged token use and time.",
+      "overlap": "A controlled comparison of handoff state variants (compact state vs added evidence) at matched cost.",
+      "remaining_question": "Their controlled contrast is between state designs, not between extra instructions and state maintenance; causal attribution of the recovery gain to state vs instructions is left open."
+    }
+  ],
+  "decision": "The reported checkpoint-handoff result is plausibly novel in attribution: the prior work (fixed-state evaluation in 2609.19636, production-vs-delivery framing in 2610.14966, structured-state benefit in 2610.36523, and a cost-matched state-design contrast in 2611.24357) either attributes gains to the fixed state artifact or to execution-versus-delivery framing, but none of them performs the unresolved causal comparison between extra instructions and state maintenance. The one distinguishing question our result must still settle is that causal comparison: prior results leave open whether any observed gain comes from preserving state at a fixed checkpoint or from the additional instructions layered on top of it."
+}

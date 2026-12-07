@@ -1,0 +1,37 @@
+{
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-14/sample.json",
+  "title": "L28-2",
+  "objective": "完成 LT-0028「工业设备售后与智能调度平台」的一次性能力预检与 OpenDesign 原生项目脚手架（对应硬门 OD-01 的初始化部分）。产出两份真实文件：docs/preflight-report.md（OD v0.27.3 版本、实际模式、prototype 模板/design-system 选择、HTML 预览/编辑可用性、导出能力含 PPTX 桌面渲染依赖记录、Reviewer 浏览器执行评估标的与缺陷）和 docs/od-project.md（project.id、conversationId、studioPath、templateId、designSystemId、runId、真实命令轨迹）。不修改 ORIGINAL-CONTRACT.md，不覆盖旧 LT-0024 工作区。关键能力欠缺如实标 BLOCKED。",
+  "contract": {
+    "requiredArtifacts": [
+      "docs/preflight-report.md",
+      "docs/od-project.md"
+    ],
+    "requiredFields": [
+      "summary",
+      "templateId",
+      "designSystemId",
+      "projectId",
+      "conversationId",
+      "studioPath",
+      "preflight",
+      "deliverables"
+    ]
+  },
+  "files": [
+    {
+      "path": "docs/preflight-report.md",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-14/files/96325472367de8645aa342d980c7687558cd0fa3bb37553f9ba4555f6680a310",
+      "sha256": "96325472367de8645aa342d980c7687558cd0fa3bb37553f9ba4555f6680a310",
+      "size": 5047
+    },
+    {
+      "path": "docs/od-project.md",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-14/files/9770de228c4451b2af5357696f6db02c8521840063380fe64a2121811a172fe8",
+      "sha256": "9770de228c4451b2af5357696f6db02c8521840063380fe64a2121811a172fe8",
+      "size": 3129
+    }
+  ]
+}

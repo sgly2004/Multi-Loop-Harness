@@ -1,0 +1,12 @@
+{
+  "event_count": 58162,
+  "task_count": 3,
+  "errors": {
+    "尝试次数已用完": 47947,
+    "目标已暂停，不再派发": 10207,
+    "NO_ERROR_FIELD": 8
+  },
+  "distinct_task_error_groups": 7,
+  "dominant_error_share": 0.82437,
+  "interpretation": "The failure_events.csv contains 58162 logged failure-event rows across 3 distinct tasks (T-1, T-2, T-3). After classifying blank/empty error cells as NO_ERROR_FIELD (8 rows), three error classes remain: '尝试次数已用完' (attempts exhausted) at 47947 rows, '目标已暂停，不再派发' (goal paused, no longer dispatching) at 10207 rows, and NO_ERROR_FIELD at 8 rows. These combine into 7 distinct (task, error) groups. The dominant error '尝试次数已用完' accounts for 47947/58162 = 0.82437 of events. These are log/event rows, not a count of completed model executions. A unique failure event cannot be equated to one executed model attempt because the CSV carries no per-attempt identifier: there is no execution_id, attempt/serial number, timestamp, run id, session id, or deduplication key in the schema (only task + error). The same logical failure could emit multiple rows (repeated log lines, scheduler/dispatcher retries within one attempt, or the same failure re-reported across dispatch cycles), or the file could group many true attempts into aggregated rows. The 8 NO_ERROR_FIELD rows carry no coded cause and their cause must not be inferred, so they are only counted as events, not attributed to any error, and cannot be included in any repeat-claim. A repeat-claim path (e.g., 'T-2 repeatedly failed N times') therefore cannot be established from event_count alone. Establishing it requires additional evidence that maps rows to distinct executions and to the same failure: (1) a unique execution/attempt identifier (attempt_no, execution_id) on each row, (2) a dispatch/session correlation key with its own count of distinct attempts per task, (3) independent timestamps distinguishing separate dispatch cycles, (4) deduplication/content hash proving that distinct rows represent distinct, repeated occurrences rather than re-logged duplicates, and (5) a per-attempt result/number-of-attempts field confirming that each logged failure corresponds to a failed model attempt. Only with such linkage data can one compute verifiable repeat counts per task and claim a repeat storm with certainty."
+}

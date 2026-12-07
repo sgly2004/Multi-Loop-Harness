@@ -1,0 +1,41 @@
+{
+  "goal": {
+    "id": "LT-0001",
+    "status": "active",
+    "model_calls": 2,
+    "finish_reason": null,
+    "final_report": null
+  },
+  "task": {
+    "id": "task-458a1b2a-b80f-4370-8a13-e7454c9c7d75",
+    "status": "done"
+  },
+  "runs": [
+    {
+      "id": "50fc0144-cfe1-4f52-9ddc-2cac34a90ff0",
+      "task_id": "task-458a1b2a-b80f-4370-8a13-e7454c9c7d75",
+      "attempt_id": "4c0d5614-d9f5-4c86-a998-cd5d4a82b813",
+      "session_id": "a9324154-b854-454f-8a39-e9a2a5326970",
+      "model_route": "bupt/deepseek-v4-flash",
+      "role": "executor",
+      "state": "finished",
+      "started_at": 1796578051901,
+      "ended_at": 1796578136068,
+      "trace_json": "{\"sessionId\":\"a9324154-b854-454f-8a39-e9a2a5326970\",\"fromSeq\":null,\"toSeq\":null,\"unavailable\":\"子会话日志还不能读取\",\"telemetry\":null}"
+    },
+    {
+      "id": "e86adf2f-6d1a-4954-bfb7-83f46509cec2",
+      "task_id": "task-458a1b2a-b80f-4370-8a13-e7454c9c7d75",
+      "attempt_id": "5ba516f0-06b4-4def-ba0f-a1bd081ad074",
+      "session_id": "0c96a62e-3ac9-43e3-888e-8c8012bc844e",
+      "model_route": "bupt/deepseek-v4-flash",
+      "role": "reviewer",
+      "state": "finished",
+      "started_at": 1796578136075,
+      "ended_at": 1796578173814,
+      "trace_json": "{\"sessionId\":\"0c96a62e-3ac9-43e3-888e-8c8012bc844e\",\"fromSeq\":null,\"toSeq\":null,\"unavailable\":\"子会话日志还不能读取\",\"telemetry\":null}"
+    }
+  ],
+  "elapsed_ms": 122231,
+  "timed_out": false
+}

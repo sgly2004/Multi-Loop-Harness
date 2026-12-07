@@ -1,0 +1,31 @@
+{
+  "strategy": "D",
+  "provenance": "reconstructed-submitted-control",
+  "source": "samples/control-02/sample.json",
+  "title": "L20-5",
+  "objective": "在 owner 重建的冻结60池上，定义部署可用信息并运行最小有区分力的强基线诊断：比较随机/hash、可部署outcome verifier、test-based/LLM judge、简单过程规则与process oracle上界，判断是否存在超出现有过程评分与奖励代理错位的真实现象，还是应NO-GO。不得改变候选池或重跑K/L/M。",
+  "contract": {
+    "requiredArtifacts": [
+      "强基线诊断文档",
+      "可部署信息定义"
+    ],
+    "requiredFields": [
+      "每规则resolved/mean V/reversal与分母",
+      "是否仍存在真实现象判定"
+    ]
+  },
+  "files": [
+    {
+      "path": "强基线诊断文档",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-02/files/552f831a0b3c354fce247decce0b5661e88980d48a82e258dc44edc73e3aa7fa",
+      "sha256": "552f831a0b3c354fce247decce0b5661e88980d48a82e258dc44edc73e3aa7fa",
+      "size": 3977
+    },
+    {
+      "path": "可部署信息定义",
+      "blob": "$WORKSPACE/multi-loop-study/e1/samples/control-02/files/e3aa91fad1d5dd0d1112b4a2d4a1f0580efde54de051956d63434202ec61400e",
+      "sha256": "e3aa91fad1d5dd0d1112b4a2d4a1f0580efde54de051956d63434202ec61400e",
+      "size": 969
+    }
+  ]
+}
