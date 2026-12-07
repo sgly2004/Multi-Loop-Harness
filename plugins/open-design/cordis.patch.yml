@@ -1,0 +1,8 @@
+- insert:
+    - id: open-design
+      name: "@local/dsh-open-design"
+      config:
+        upstreamRef: open-design-v0.27.3
+        upstreamCommit: 2fadcd53cdd628e4e5f771f31a7298c15a288658
+        daemonPort: 7466
+        webPort: 7467
