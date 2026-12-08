@@ -33,7 +33,7 @@ export function buildOwnerInput(store: LongTermStore, id: string, triggers: Owne
     return {
       id: task.id, title: task.title, status: task.status,
       ready: ready.has(task.id), paused: store.userPaused(task.id),
-      skillBlock: meta['skill_block'] ?? null, reviewBlocked: task.status === 'in_review' && store.reviewResourceBlocked(task.id),
+      skillBlock: meta['skill_block'] ?? null, reviewBlocked: task.status === 'in_review' && (store.reviewResourceBlocked(task.id) || store.reviewInfrastructureBlocked(task.id)),
       blockers: ['backlog', 'todo', 'blocked'].includes(task.status) ? store.blockers(task.id) : [],
     }
   })

@@ -78,6 +78,156 @@ test('回合内记录的验收在回合结束前不推进任务', () => {
   store.close()
 })
 
+test('验收 API 故障前已提交仍保留原提交，并在同一 Reviewer attempt/session 恢复', () => {
+  const { store, goalId, taskId } = setup()
+  const claimed = store.claimExecutor(goalId, taskId)
+  const submitted = store.submit({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
+  const bound = store.beginReview(taskId, submitted.submissionId)
+  store.rememberChat(bound.attemptId, 'review-chat')
+  const original = store.db.prepare('SELECT body_json FROM lt_submissions WHERE id = ?').get(submitted.submissionId) as { body_json: string }
+  assert.equal(store.markReviewerInfrastructureFailure(taskId, bound.attemptId, bound.sessionId, '429', 'api_error'), 'recover')
+  const recovered = store.beginReview(taskId, submitted.submissionId)
+  assert.deepEqual(recovered, bound)
+  assert.equal(store.reviewerChatId(recovered.attemptId), 'review-chat')
+  assert.equal(store.reviewerFailures(taskId, submitted.submissionId), 0)
+  const row = store.db.prepare('SELECT infra_retry_count, recovery_count FROM lt_attempts WHERE id = ?').get(bound.attemptId) as { infra_retry_count: number, recovery_count: number }
+  assert.deepEqual({ ...row }, { infra_retry_count: 1, recovery_count: 0 })
+  assert.equal((store.db.prepare('SELECT body_json FROM lt_submissions WHERE id = ?').get(submitted.submissionId) as { body_json: string }).body_json, original.body_json)
+  store.review({ taskId, submissionId: submitted.submissionId, reviewerSessionId: bound.sessionId, verdict: 'REVISE', defects: ['补充'], evidence: [submitted.submissionId] })
+  assert.equal(store.provider.getTask(taskId).status, 'todo')
+  store.close()
+})
+
+test('验收 verdict 遇 API 故障保持未生效，成功恢复后应用原 verdict', () => {
+  const { store, goalId, taskId } = setup()
+  const claimed = store.claimExecutor(goalId, taskId)
+  const submitted = store.submit({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
+  const bound = store.beginReview(taskId, submitted.submissionId)
+  store.reviewDuringTurn({ taskId, submissionId: submitted.submissionId, reviewerSessionId: bound.sessionId, verdict: 'PASS', defects: [], evidence: [submitted.submissionId] })
+  store.rememberChat(bound.attemptId, 'review-chat')
+  assert.equal(store.provider.getTask(taskId).status, 'in_review')
+  assert.equal(store.markReviewerInfrastructureFailure(taskId, bound.attemptId, bound.sessionId, '429 after longterm_review', 'api_error'), 'recover')
+  const review = store.db.prepare('SELECT verdict, applied, turn_succeeded FROM lt_reviews WHERE submission_id = ?').get(submitted.submissionId) as { verdict: string, applied: number, turn_succeeded: number }
+  assert.deepEqual({ ...review }, { verdict: 'PASS', applied: 0, turn_succeeded: 0 })
+  assert.deepEqual(store.beginReview(taskId, submitted.submissionId), bound)
+  store.markTurnSucceeded(bound.attemptId)
+  assert.equal(store.provider.getTask(taskId).status, 'done')
+  const applied = store.db.prepare('SELECT verdict, applied FROM lt_reviews WHERE submission_id = ?').get(submitted.submissionId) as { verdict: string, applied: number }
+  assert.deepEqual({ ...applied }, { verdict: 'PASS', applied: 1 })
+  store.close()
+})
+
+test('Reviewer 基础设施重试有上限，用户暂停时不计失败或重试次数', () => {
+  const { store, goalId, taskId } = setup()
+  const claimed = store.claimExecutor(goalId, taskId)
+  const submitted = store.submit({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
+  const bound = store.beginReview(taskId, submitted.submissionId)
+  for (let retry = 0; retry < 3; retry += 1) {
+    assert.equal(store.markReviewerInfrastructureFailure(taskId, bound.attemptId, bound.sessionId, '429', 'api_error'), 'recover')
+    if (retry === 1) {
+      assert.equal(store.canRetryReview(taskId), false, '重复故障必须服从 infra backoff')
+      assert.ok(store.recoveryRetryAt(taskId) > Date.now())
+      store.db.prepare('UPDATE lt_attempts SET retry_at = 0 WHERE id = ?').run(bound.attemptId)
+    }
+    store.beginReview(taskId, submitted.submissionId)
+  }
+  assert.equal(store.markReviewerInfrastructureFailure(taskId, bound.attemptId, bound.sessionId, '429', 'api_error'), 'blocked')
+  assert.equal(store.provider.getTask(taskId).status, 'in_review')
+  assert.equal(store.reviewInfrastructureBlocked(taskId), true)
+  const preserved = JSON.parse((store.db.prepare('SELECT body_json FROM lt_submissions WHERE id = ?').get(submitted.submissionId) as { body_json: string }).body_json) as { fields: { result: string } }
+  assert.equal(preserved.fields.result, body.fields.result)
+  assert.equal(store.reviewerFailures(taskId, submitted.submissionId), 0)
+  store.retryBlockedReview(goalId, taskId, store.owner(goalId).sessionId)
+  assert.equal(store.canRetryReview(taskId), true)
+  assert.deepEqual(store.beginReview(taskId, submitted.submissionId), bound)
+  store.close()
+
+  const paused = setup()
+  const executor = paused.store.claimExecutor(paused.goalId, paused.taskId)
+  const submission = paused.store.submit({ taskId: paused.taskId, attemptId: executor.attemptId, sessionId: executor.sessionId, body })
+  const reviewer = paused.store.beginReview(paused.taskId, submission.submissionId)
+  paused.store.pauseGoal(paused.goalId, 'user:ada')
+  assert.equal(paused.store.markReviewerInfrastructureFailure(paused.taskId, reviewer.attemptId, reviewer.sessionId, 'late 429', 'api_error'), 'recover')
+  const pausedAttempt = paused.store.db.prepare('SELECT status, infra_retry_count FROM lt_attempts WHERE id = ?').get(reviewer.attemptId) as { status: string, infra_retry_count: number }
+  assert.deepEqual({ ...pausedAttempt }, { status: 'paused', infra_retry_count: 0 })
+  assert.equal(paused.store.reviewerFailures(paused.taskId, submission.submissionId), 0)
+  paused.store.resumeGoal(paused.goalId, 'user:ada')
+  assert.deepEqual(paused.store.beginReview(paused.taskId, submission.submissionId), reviewer)
+  paused.store.close()
+})
+
+test('引擎恢复 Reviewer API 故障时沿用同一 DSH 会话且不重跑 Executor', async () => {
+  const path = temp()
+  const store = new LongTermStore(path, () => 1_700_000_000_000)
+  const engine = new LongTermEngine(store, join(path, '..', 'loop.jsonl'))
+  const created = store.createGoal({ actorId: 'user:ada', title: 'Reviewer 恢复', goal: '验收恢复', workspace: join(path, '..', 'ws'), mandate: mandate({ maxModelCalls: 2 }) })
+  const owner = store.owner(created.id)
+  const task = store.createTask(created.id, owner.sessionId, {
+    title: '探针', kind: 'execution', objective: '写出 result', rationale: '验证提交',
+    executor: role('执行', 'investigate', '探针'), reviewer: role('验收', 'independent-review', '只看提交'),
+  })
+  store.provider.approve(task.taskId, store.provider.getTask(task.taskId).version, owner)
+  let executorCalls = 0
+  let reviewerCalls = 0
+  let reviewerAttemptId = ''
+  const model = {
+    async complete(turn: { role: string, attemptId?: string, resumeSessionId?: string, submit?: (body: unknown) => unknown }) {
+      if (turn.role === 'executor') {
+        executorCalls += 1
+        turn.submit?.(body)
+        return { text: JSON.stringify(body), sessionId: 'exec-session' }
+      }
+      if (turn.role === 'reviewer') {
+        reviewerCalls += 1
+        reviewerAttemptId = turn.attemptId ?? ''
+        if (reviewerCalls === 1) {
+          const bound = store.db.prepare('SELECT session_id FROM lt_attempts WHERE id = ?').get(reviewerAttemptId) as { session_id: string }
+          const submission = store.db.prepare('SELECT id FROM lt_submissions WHERE task_id = ?').get(task.taskId) as { id: string }
+          store.reviewDuringTurn({ taskId: task.taskId, submissionId: submission.id, reviewerSessionId: bound.session_id, verdict: 'PASS', defects: [], evidence: [submission.id] })
+          store.rememberChat(reviewerAttemptId, 'review-chat')
+          throw Object.assign(new Error('模型请求失败：429'), { failureKind: 'api_error' })
+        }
+        assert.equal(turn.resumeSessionId, 'review-chat')
+        return { text: '', sessionId: 'review-chat', source: 'tool' as const }
+      }
+      return { text: JSON.stringify({ actions: [] }), sessionId: 'owner' }
+    },
+  }
+  await engine.dispatch(created.id, model)
+  await engine.whenIdle(created.id)
+  assert.equal(store.provider.getTask(task.taskId).status, 'done')
+  assert.equal(executorCalls, 1)
+  assert.equal(reviewerCalls, 2)
+  assert.equal(store.db.prepare("SELECT COUNT(*) AS n FROM lt_attempts WHERE task_id = ? AND role = 'reviewer'").get(task.taskId)?.['n'], 1)
+  const attempt = store.db.prepare('SELECT infra_retry_count, recovery_count FROM lt_attempts WHERE id = ?').get(reviewerAttemptId) as { infra_retry_count: number, recovery_count: number }
+  assert.deepEqual({ ...attempt }, { infra_retry_count: 1, recovery_count: 0 })
+  const review = store.db.prepare('SELECT verdict, applied FROM lt_reviews WHERE task_id = ?').get(task.taskId) as { verdict: string, applied: number }
+  assert.deepEqual({ ...review }, { verdict: 'PASS', applied: 1 })
+  assert.equal(Number(store.goal(created.id)['model_calls']), 3, '两次执行调用和一次验收恢复均计入实际调用')
+  assert.equal(Number(store.goal(created.id)['work_calls']), 2, 'Reviewer infra recovery 不计为有效工作')
+  store.close()
+})
+
+test('原 Reviewer 会话消失时保留验收中任务和提交，只有 Owner 授权后才开新 Reviewer session', () => {
+  const { store, goalId, taskId } = setup()
+  const claimed = store.claimExecutor(goalId, taskId)
+  const submitted = store.submit({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
+  const reviewer = store.beginReview(taskId, submitted.submissionId)
+  store.rememberChat(reviewer.attemptId, 'gone-chat')
+  store.reviewDuringTurn({ taskId, submissionId: submitted.submissionId, reviewerSessionId: reviewer.sessionId, verdict: 'REVISE', defects: ['补充'], evidence: [submitted.submissionId] })
+  store.blockReviewerSessionLost(taskId, reviewer.attemptId, reviewer.sessionId, 'continuation unavailable')
+  assert.equal(store.provider.getTask(taskId).status, 'in_review')
+  assert.equal(store.canRetryReview(taskId), false)
+  assert.equal(store.reviewInfrastructureBlocked(taskId), true)
+  assert.ok(store.db.prepare('SELECT id FROM lt_submissions WHERE id = ?').get(submitted.submissionId))
+  store.retryBlockedReview(goalId, taskId, store.owner(goalId).sessionId)
+  assert.equal(store.canRetryReview(taskId), true)
+  const retry = store.beginReview(taskId, submitted.submissionId)
+  assert.notEqual(retry.attemptId, reviewer.attemptId, 'session-lost recovery requires an explicit new reviewer attempt')
+  assert.notEqual(retry.sessionId, reviewer.sessionId)
+  store.close()
+})
+
 test('提交已记录但回合失败时恢复原角色，基础设施故障不消耗语义预算', () => {
   const { store, goalId, taskId } = setup()
   const claimed = store.claimExecutor(goalId, taskId)

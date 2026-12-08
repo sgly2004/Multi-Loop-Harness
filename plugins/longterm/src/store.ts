@@ -639,6 +639,15 @@ export class LongTermStore {
     return true
   }
 
+  reserveInfrastructure(id: string, count: number): boolean {
+    const held = this.reserved.get(id) ?? 0
+    const actual = Number(this.goal(id)['model_calls'])
+    const ceiling = this.mandate(id).maxModelCalls * (1 + INFRA_CALL_ALLOWANCE_RATIO)
+    if (actual + held + count > ceiling) return false
+    this.reserved.set(id, held + count)
+    return true
+  }
+
   release(id: string, count: number): void {
     if (count <= 0) return
     const held = this.reserved.get(id) ?? 0
@@ -1049,6 +1058,19 @@ export class LongTermStore {
     this.requireOwner(goalId, sessionId)
     this.requireActive(goalId)
     if (String(this.meta(taskId)['long_term_id']) !== goalId || this.provider.getTask(taskId).status !== 'in_review') throw new LoopError('STATE', '没有可恢复的验收')
+    const latest = this.db.prepare(`SELECT * FROM lt_attempts WHERE task_id = ? AND role = 'reviewer'
+      AND submission_id = (SELECT id FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1)
+      ORDER BY n DESC LIMIT 1`).get(taskId, taskId) as Row | undefined
+    if (latest?.['status'] === 'infra_blocked') {
+      this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', infra_retry_count = 0, retry_at = 0, ended_at = NULL WHERE id = ?`).run(String(latest['id']))
+      this.note('reviewer.retry', { taskId, attemptId: latest['id'], recovery: 'same_session' })
+      return
+    }
+    if (latest?.['status'] === 'session_lost') {
+      this.db.prepare(`UPDATE lt_attempts SET status = 'authorized_retry' WHERE id = ?`).run(String(latest['id']))
+      this.note('reviewer.retry', { taskId, attemptId: latest['id'], recovery: 'new_session_authorized' })
+      return
+    }
     const review = this.db.prepare(`SELECT r.id FROM lt_reviews r JOIN lt_submissions s ON s.id = r.submission_id WHERE r.task_id = ? AND r.verdict = 'BLOCKED' AND r.applied = 1 AND s.id = (SELECT id FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1)`).get(taskId, taskId) as Row | undefined
     if (!review) throw new LoopError('STATE', '当前提交没有能力阻塞')
     this.db.prepare('UPDATE lt_reviews SET applied = 0, turn_succeeded = 0 WHERE id = ?').run(String(review['id']))
@@ -1446,7 +1468,7 @@ export class LongTermStore {
   }
 
   runningCount(id: string): number {
-    return this.tasks(id).filter(task => task.status === 'in_progress' || (task.status === 'in_review' && !this.reviewResourceBlocked(task.id))).length
+    return this.tasks(id).filter(task => task.status === 'in_progress' || (task.status === 'in_review' && !this.reviewResourceBlocked(task.id) && !this.reviewInfrastructureBlocked(task.id))).length
   }
 
   claimExecutor(id: string, taskId: string): { attemptId: string, sessionId: string, dir: string } {
@@ -1748,6 +1770,28 @@ export class LongTermStore {
         AND verdict = 'BLOCKED' AND applied = 1`).get(taskId))
   }
 
+  reviewInfrastructureBlocked(taskId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM lt_attempts a
+      LEFT JOIN lt_reviews r ON r.submission_id = a.submission_id AND r.applied = 1
+      WHERE a.task_id = ? AND a.role = 'reviewer' AND a.status IN ('infra_blocked', 'session_lost')
+        AND r.id IS NULL AND a.n = (SELECT MAX(newer.n) FROM lt_attempts newer WHERE newer.task_id = a.task_id AND newer.role = 'reviewer' AND newer.submission_id = a.submission_id)
+      LIMIT 1`).get(taskId))
+  }
+
+  reviewerInfrastructureRecovery(attemptId: string): boolean {
+    const row = this.db.prepare('SELECT failure_kind, infra_retry_count FROM lt_attempts WHERE id = ? AND role = \'reviewer\'').get(attemptId) as Row | undefined
+    return Boolean(row && Number(row['infra_retry_count'] ?? 0) > 0 && INFRASTRUCTURE_FAILURES.has(String(row['failure_kind'] ?? '')))
+  }
+
+  reviewerInfraRetryPending(taskId: string): boolean {
+    const pending = this.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1
+      WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(taskId) as Row | undefined
+    if (!pending) return false
+    const attempt = this.db.prepare(`SELECT status, failure_kind FROM lt_attempts
+      WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? ORDER BY n DESC LIMIT 1`).get(taskId, String(pending['id'])) as Row | undefined
+    return attempt?.['status'] === 'needs_recovery' && INFRASTRUCTURE_FAILURES.has(String(attempt['failure_kind'] ?? ''))
+  }
+
   canRetryReview(taskId: string): boolean {
     if (this.provider.getTask(taskId).status !== 'in_review') return false
     // Only a verdict that actually took effect counts as reviewed. A verdict
@@ -1756,6 +1800,11 @@ export class LongTermStore {
       LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1
       WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(taskId) as Row | undefined
     if (!pending) return false
+    const recovery = this.db.prepare(`SELECT status, retry_at FROM lt_attempts
+      WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? ORDER BY n DESC LIMIT 1`).get(taskId, String(pending['id'])) as Row | undefined
+    if (recovery?.['status'] === 'needs_recovery') return Number(recovery['retry_at'] ?? 0) <= Date.now()
+    if (recovery?.['status'] === 'infra_blocked' || recovery?.['status'] === 'session_lost') return false
+    if (recovery?.['status'] === 'authorized_retry') return true
     return this.reviewerFailures(taskId, String(pending['id'])) < 2
   }
 
@@ -1773,6 +1822,8 @@ export class LongTermStore {
 
   /** When the pending recovery may run, or 0 when nothing is waiting. */
   recoveryRetryAt(taskId: string): number {
+    const pendingReviewer = this.pendingReviewerRecovery(taskId)
+    if (pendingReviewer) return Number(pendingReviewer['retry_at'] ?? 0)
     const row = this.db.prepare(`SELECT status, retry_at FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
     if (row?.['status'] !== 'needs_recovery') return 0
     return Number(row['retry_at'] ?? 0)
@@ -1780,6 +1831,7 @@ export class LongTermStore {
 
   /** Whether an attempt is still waiting to be recovered, whatever the backoff says. */
   recoveryPending(taskId: string): boolean {
+    if (this.pendingReviewerRecovery(taskId)) return true
     const row = this.db.prepare(`SELECT status FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
     return row?.['status'] === 'needs_recovery'
   }
@@ -1787,6 +1839,50 @@ export class LongTermStore {
   reviewerFailures(taskId: string, submissionId: string): number {
     const row = this.db.prepare(`SELECT COUNT(*) AS n FROM lt_attempts WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? AND status = 'failed'`).get(taskId, submissionId) as Row
     return Number(row['n'])
+  }
+
+  private pendingReviewerRecovery(taskId: string): Row | undefined {
+    return this.db.prepare(`SELECT a.status, a.retry_at FROM lt_attempts a
+      JOIN lt_submissions s ON s.id = a.submission_id
+      LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1
+      WHERE a.task_id = ? AND a.role = 'reviewer' AND a.status = 'needs_recovery' AND r.id IS NULL
+      ORDER BY a.n DESC LIMIT 1`).get(taskId) as Row | undefined
+  }
+
+  reviewerChatId(attemptId: string): string | undefined {
+    const row = this.db.prepare('SELECT cursor_chat_id FROM lt_attempts WHERE id = ? AND role = \'reviewer\'').get(attemptId) as Row | undefined
+    return row?.['cursor_chat_id'] ? String(row['cursor_chat_id']) : undefined
+  }
+
+  blockReviewerSessionLost(taskId: string, attemptId: string, sessionId: string, reason: string): void {
+    const attempt = this.attempt(attemptId)
+    if (String(attempt['role']) !== 'reviewer' || String(attempt['task_id']) !== taskId || String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '验收会话不匹配')
+    this.db.prepare(`UPDATE lt_attempts SET status = 'session_lost', ended_at = ?, turn_succeeded = 0, failure_kind = 'resume_error' WHERE id = ?`).run(this.now(), attemptId)
+    const goalId = String(this.meta(taskId)['long_term_id'])
+    this.enqueue(goalId, 'reviewer.failed', { taskId, submissionId: attempt['submission_id'], reason, blocked: true }, `review-session-lost:${attemptId}`)
+    this.note('reviewer.session_lost', { taskId, submissionId: attempt['submission_id'], attemptId, reason })
+    this.enqueue(goalId, 'reviewer.blocked', { taskId, submissionId: attempt['submission_id'], reason }, `review-session-blocked:${attemptId}`)
+  }
+
+  markReviewerInfrastructureFailure(taskId: string, attemptId: string, sessionId: string, reason: string, failureKind: 'api_error' | 'startup_error' | 'resume_error'): 'recover' | 'blocked' {
+    const attempt = this.attempt(attemptId)
+    if (String(attempt['role']) !== 'reviewer' || String(attempt['task_id']) !== taskId || String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '验收会话不匹配')
+    const control = this.controlDisposition(taskId, attemptId)
+    if (control) return control === 'paused' ? 'recover' : 'blocked'
+    this.db.prepare('UPDATE lt_attempts SET turn_succeeded = 0, failure_kind = ? WHERE id = ?').run(failureKind, attemptId)
+    const used = Number(attempt['infra_retry_count'] ?? 0)
+    if (used < INFRASTRUCTURE_RETRY_LIMIT && this.provider.getTask(taskId).status === 'in_review') {
+      const retryAt = used > 0 ? Date.now() + infraRetryDelayMs(used) : 0
+      this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', infra_retry_count = ?, retry_at = ?, ended_at = NULL WHERE id = ?`).run(used + 1, retryAt, attemptId)
+      this.note('reviewer.infra_retry', { taskId, submissionId: attempt['submission_id'], attemptId, reason, failureKind, infraRetry: used + 1 })
+      return 'recover'
+    }
+    this.db.prepare(`UPDATE lt_attempts SET status = 'infra_blocked', ended_at = ? WHERE id = ?`).run(this.now(), attemptId)
+    const goalId = String(this.meta(taskId)['long_term_id'])
+    this.enqueue(goalId, 'reviewer.failed', { taskId, submissionId: attempt['submission_id'], reason, failureKind, blocked: true }, `review-infra-blocked:${attemptId}`)
+    this.note('reviewer.infra_blocked', { taskId, submissionId: attempt['submission_id'], attemptId, reason, failureKind })
+    this.enqueue(goalId, 'reviewer.blocked', { taskId, submissionId: attempt['submission_id'], reason }, `review-infra-blocked-event:${attemptId}`)
+    return 'blocked'
   }
 
   blockUnreviewed(taskId: string, reason: string): void {
@@ -1852,6 +1948,11 @@ export class LongTermStore {
     }
     const existing = this.db.prepare(`SELECT * FROM lt_attempts WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? AND status = 'running'`).get(taskId, submissionId) as Row | undefined
     if (existing) return { attemptId: String(existing['id']), sessionId: String(existing['session_id']) }
+    const recovery = this.db.prepare(`SELECT * FROM lt_attempts WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? AND status IN ('needs_recovery', 'paused', 'pause_resume') ORDER BY n DESC LIMIT 1`).get(taskId, submissionId) as Row | undefined
+    if (recovery) {
+      this.db.prepare(`UPDATE lt_attempts SET status = 'running', retry_at = 0 WHERE id = ?`).run(String(recovery['id']))
+      return { attemptId: String(recovery['id']), sessionId: String(recovery['session_id']) }
+    }
     const meta = this.meta(taskId)
     const reviewer = JSON.parse(String(meta['reviewer_json'])) as RoleSpec
     const attemptId = randomUUID()

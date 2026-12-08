@@ -40,6 +40,7 @@ export class CursorRoleModel implements RoleModel {
     if (turn.signal) turn.signal.addEventListener('abort', () => controller.abort(), { once: true })
     try {
       const chatId = turn.resumeSessionId ?? await createChat(this.agentBin, this.timeoutMs, controller.signal)
+      turn.rememberSession?.(chatId)
       // The historical Cursor experiment client has no DSH tool registry.
       // Adapt its response to the same in-turn submission used by the host.
       const prompt = turn.submit

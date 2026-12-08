@@ -15,6 +15,7 @@ export interface RoleTurn {
   goalId?: string
   attemptId?: string
   resumeSessionId?: string
+  rememberSession?: (sessionId: string) => void
   signal?: AbortSignal
   allowedTools?: string[]
   submit?: (body: unknown) => SubmissionResult
@@ -359,7 +360,11 @@ export class LongTermEngine {
           this.store.blockUnreviewed(task.id, '验收连续失败，任务循环停止恢复')
           break
         }
-        if (!this.takeSlot(goalId, task.id, 1)) break
+        if (!this.store.canRetryReview(task.id)) {
+          this.armRecovery(goalId, task.id, model)
+          break
+        }
+        if (!this.takeSlot(goalId, task.id, 1, this.store.reviewerInfraRetryPending(task.id))) break
         await this.reviewOnce(goalId, task.id, pending.id, model, true)
       }
     }
@@ -377,7 +382,7 @@ export class LongTermEngine {
       const ready = this.store.tasks(goalId).filter(task => !this.store.userPaused(task.id) && wave.has(task.id) && !started.has(task.id) && (this.store.ready(goalId).some(item => item.id === task.id) || this.store.needsRecovery(task.id) || this.store.needsPauseResume(task.id) || this.store.canRetryReview(task.id))).slice(0, room)
       for (const task of ready) {
         const reviewing = this.store.canRetryReview(task.id)
-        if (!this.takeSlot(goalId, task.id, reviewing ? 1 : 2)) return
+        if (!this.takeSlot(goalId, task.id, reviewing ? 1 : 2, reviewing && this.store.reviewerInfraRetryPending(task.id))) return
         started.add(task.id)
         const taskId = task.id
         const job = (reviewing
@@ -403,6 +408,10 @@ export class LongTermEngine {
     if (!pending?.id) return
     if (this.store.reviewerFailures(taskId, pending.id) >= 2) {
       this.store.blockUnreviewed(taskId, '验收连续失败，任务循环停止恢复')
+      return
+    }
+    if (!this.store.canRetryReview(taskId)) {
+      this.armRecovery(goalId, taskId, model)
       return
     }
     await this.reviewOnce(goalId, taskId, pending.id, model, true)
@@ -557,7 +566,7 @@ export class LongTermEngine {
   }
 
   async reviewSubmission(goalId: string, taskId: string, submissionId: string, model: RoleModel): Promise<void> {
-    if (!this.takeSlot(goalId, taskId, 1)) return
+    if (!this.takeSlot(goalId, taskId, 1, this.store.reviewerInfraRetryPending(taskId))) return
     await this.reviewOnce(goalId, taskId, submissionId, model, true)
   }
 
@@ -615,7 +624,11 @@ export class LongTermEngine {
         this.finishTask(goalId, task.id)
         continue
       }
-      if (!this.takeSlot(goalId, task.id, 1)) return
+      if (!this.store.canRetryReview(task.id)) {
+        this.armRecovery(goalId, task.id, model)
+        continue
+      }
+      if (!this.takeSlot(goalId, task.id, 1, this.store.reviewerInfraRetryPending(task.id))) return
       const taskId = task.id
       const submissionId = pending.id
       const job = this.reviewOnce(goalId, taskId, submissionId, model, true).then(() => undefined, error => {
@@ -623,8 +636,9 @@ export class LongTermEngine {
       }).finally(() => {
         live.delete(taskId)
         this.store.repairReviewed(taskId)
+        this.armRecovery(goalId, taskId, model)
         const next = this.store.provider.getTask(taskId).status
-        if (next === 'in_review' && !this.store.canRetryReview(taskId) && !this.store.reviewResourceBlocked(taskId)) {
+        if (next === 'in_review' && !this.store.canRetryReview(taskId) && !this.store.recoveryPending(taskId) && !this.store.reviewResourceBlocked(taskId) && !this.store.reviewInfrastructureBlocked(taskId)) {
           this.store.blockUnreviewed(taskId, '验收连续失败，任务循环停止恢复')
           wave.delete(taskId)
         }
@@ -684,7 +698,7 @@ export class LongTermEngine {
     if (TERMINAL.has(String(this.store.goal(goalId)['status']))) return
     const status = this.store.provider.getTask(taskId).status
     if (status === 'done' || status === 'canceled' || status === 'blocked') this.onTerminal?.(goalId, taskId, status)
-    else if (this.store.reviewResourceBlocked(taskId)) this.onTerminal?.(goalId, taskId, 'review_blocked')
+    else if (this.store.reviewResourceBlocked(taskId) || this.store.reviewInfrastructureBlocked(taskId)) this.onTerminal?.(goalId, taskId, 'review_blocked')
   }
 
   private async reviewOnce(goalId: string, taskId: string, submissionId: string, model: RoleModel, charge: boolean): Promise<void> {
@@ -705,8 +719,8 @@ export class LongTermEngine {
     void goalId
   }
 
-  private takeSlot(goalId: string, taskId: string, count: number): boolean {
-    const claim = () => this.store.reserve(goalId, count)
+  private takeSlot(goalId: string, taskId: string, count: number, infrastructure = false): boolean {
+    const claim = () => infrastructure ? this.store.reserveInfrastructure(goalId, count) : this.store.reserve(goalId, count)
     if (claim()) return true
     const live = this.running.get(goalId)?.size ?? 0
     const queued = this.waves.get(goalId)?.size ?? 0
@@ -733,8 +747,9 @@ export class LongTermEngine {
     let verification: { op: string, ok: boolean, detail: string }[] = []
     let prompt = ''
     let runId = ''
+    const resumeSessionId = this.store.reviewerChatId(bound.attemptId)
     try {
-      if (charge) this.store.charge(goalId)
+      if (charge) this.store.charge(goalId, this.store.reviewerInfrastructureRecovery(bound.attemptId) ? 'infra' : 'work')
       submission = { body: JSON.parse(String(this.store.submission(submissionId)['body_json'])) }
       workspace = String(this.store.goal(goalId)['workspace'])
       attemptDir = join(workspace, '.longterm', 'attempts', String(this.store.submission(submissionId)['attempt_id']))
@@ -763,6 +778,8 @@ export class LongTermEngine {
         modelRoute: reviewer.modelRoute,
         goalId,
         attemptId: bound.attemptId,
+        ...(resumeSessionId ? { resumeSessionId } : {}),
+        rememberSession: sessionId => this.store.rememberChat(bound.attemptId, sessionId),
         prompt,
       })
     } catch (error) {
@@ -774,7 +791,15 @@ export class LongTermEngine {
       const message = error instanceof Error ? error.message : String(error)
       const trace = (error as { trace?: RoleReply['trace'] } | undefined)?.trace
       this.store.finishRun(runId, control ?? 'failed', message, runTrace({ text: '', sessionId: '', ...(trace ? { trace } : {}) }, prompt))
-      if (!control) this.endReviewAttempt(goalId, taskId, bound.attemptId, submissionId)
+      if (!control) {
+        const kind = (error as { failureKind?: string } | undefined)?.failureKind
+        if (resumeSessionId && sessionUnavailable(error)) {
+          this.store.blockReviewerSessionLost(taskId, bound.attemptId, bound.sessionId, message)
+        } else if (kind && INFRASTRUCTURE_FAILURE_KINDS.has(kind)) {
+          const outcome = this.store.markReviewerInfrastructureFailure(taskId, bound.attemptId, bound.sessionId, message, kind as 'api_error' | 'startup_error' | 'resume_error')
+          if (outcome === 'recover') this.armRecovery(goalId, taskId, model)
+        } else this.endReviewAttempt(goalId, taskId, bound.attemptId, submissionId)
+      }
       return
     }
     const control = this.store.controlDisposition(taskId, bound.attemptId)
