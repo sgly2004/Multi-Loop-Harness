@@ -68,6 +68,7 @@ export interface DshServices {
   }
   subagents?: {
     startActivation(spec: {
+      childId?: string
       provider: string
       parent: DshAgent
       label: string
@@ -176,12 +177,16 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
   const events = ctx as FetchHost & DshServices & {
     on?: {
       (name: 'tools/pre-execute', listener: (exec: { name?: string, agent?: { id?: string } }, next: () => Promise<{ kind: string, reason?: string }>) => Promise<{ kind: string, reason?: string }>): void
+      (name: 'agent/created', listener: (payload: { agent: DshAgent }) => void): void
       (name: 'agent/pre-step', listener: (payload: { agent: DshAgent, turn: number }, next: () => Promise<OwnerStep>) => Promise<OwnerStep>): void
       (name: 'agent/turn-stopping', listener: (payload: { agent: DshAgent }) => void): void
       (name: 'agent/status', listener: (payload: { agent: DshAgent, status: string }) => void): void
     }
   }
   events.on?.('tools/pre-execute', async (exec, next) => {
+    if (exec.agent?.id && reviewerSession(app.store, exec.agent.id) && !reviewerToolNames.has(exec.name ?? '')) {
+      return { kind: 'deny', reason: 'Reviewer 只能使用只读的验收观察和提交工具' }
+    }
     const isOwner = !!exec.agent?.id && Boolean(ownerGoal(app.store, exec.agent.id))
     if (isOwner && ['write', 'edit', 'apply_patch', 'bash', 'shell', 'shell_command', 'exec_command'].includes(exec.name ?? '')) {
       return { kind: 'deny', reason: 'Long Term Owner 只读取证据和维护路线；正式成果由 Executor 生产。请用只读工具或派发任务。' }
@@ -190,6 +195,9 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
       return { kind: 'deny', reason: '长程 Owner 的等待由 longterm_wait 登记原生日程。不要 wait_agent。结束本回合，等日程或任务结果唤醒。' }
     }
     return next()
+  })
+  events.on?.('agent/created', ({ agent }) => {
+    if (agent.id && reviewerSession(app.store, agent.id)) restrictRole(agent, 'reviewer')
   })
   events.on?.('agent/pre-step', async ({ agent, turn }, next) => {
     const decision = await next()
@@ -889,7 +897,10 @@ class DshRoleModel implements RoleModel {
       assertSuccessfulTurn(trace, undefined, release.released())
       return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, source: 'tool', trace }
     }
+    const childId = turn.role === 'reviewer' ? randomUUID() : undefined
+    if (childId && turn.attemptId) app.store.rememberChat(turn.attemptId, childId)
     const activation = await app.services.subagents.startActivation({
+      ...(childId ? { childId } : {}),
       provider: 'spawn',
       parent,
       label: turn.role,
@@ -954,14 +965,26 @@ function trackChild(goalId: string, sessionId: string): void {
   liveChildren.set(goalId, set)
 }
 
+const reviewerToolNames = new Set(['longterm_observe', 'longterm_review'])
+const restrictedReviewers = new WeakSet<DshAgent>()
+
+function reviewerSession(store: LongTermStore, sessionId: string): boolean {
+  return Boolean(store.db.prepare("SELECT 1 FROM lt_attempts WHERE role = 'reviewer' AND cursor_chat_id = ? LIMIT 1").get(sessionId))
+}
+
 function restrictRole(agent: DshAgent, role: string): void {
-  const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { deny: string[] }) => void } } }).ctx?.tools
+  if (role === 'reviewer' && restrictedReviewers.has(agent)) return
+  const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { deny?: string[], allow?: string[] }) => void } } }).ctx?.tools
   if (!tools?.restrict) throw new Error(`角色 ${role} 不能收紧工具权限，已停止`)
-  const ownerOnly = ['longterm_create_task', 'longterm_relate', 'longterm_confirm_contract', 'longterm_dispatch', 'longterm_finish', 'longterm_map', 'longterm_wait', 'longterm_cancel_task', 'longterm_replace_dependency', 'longterm_evaluate', 'longterm_milestone', 'longterm_run', 'longterm_stop', 'longterm_state', 'longterm_get']
-  const deny = role === 'reviewer'
-    ? ['bash', 'shell', 'write', 'edit', 'delete', 'longterm_submit', ...ownerOnly]
-    : ['longterm_review', ...ownerOnly]
-  try { tools.restrict(role === 'reviewer' ? { allow: ['longterm_observe', 'longterm_review'] } : { deny }) } catch (error) {
+  const ownerOnly = ['longterm_create_task', 'longterm_relate', 'longterm_confirm_contract', 'longterm_dispatch', 'longterm_finish', 'longterm_map', 'longterm_wait', 'longterm_cancel_task', 'longterm_replace_dependency', 'longterm_evaluate', 'longterm_milestone', 'longterm_run', 'longterm_stop', 'longterm_get', 'longterm_retry_review']
+  try {
+    if (role === 'reviewer') {
+      tools.restrict({ allow: [...reviewerToolNames] })
+      restrictedReviewers.add(agent)
+    } else {
+      tools.restrict({ deny: [...reviewerToolNames, ...ownerOnly] })
+    }
+  } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`角色 ${role} 不能收紧工具权限，已停止：${message}`)
   }

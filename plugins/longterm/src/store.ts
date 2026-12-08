@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { SqliteTaskboardProvider } from '../../taskboard/vendor/lib/sqlite/index.js'
 import type { TaskboardTask } from '../../taskboard/vendor/lib/domain/index.js'
 import { LoopError } from './errors.ts'
 import { listSkills, loadSkill, resolveSkill, type ResolvedSkill } from './skills.ts'
 import { normalizeSubmissionBody, type SubmissionFacts, type SubmissionResult } from './submission.ts'
+import { checkNodeSyntax, observeTextArtifact, probeMediaArtifact } from './reviewer-diagnostics.ts'
 
 export interface RoleSpec {
   role: string
@@ -68,6 +69,10 @@ export const INFRASTRUCTURE_FAILURES: ReadonlySet<string> = new Set(['api_error'
 export const INFRASTRUCTURE_RETRY_LIMIT = 3
 
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS lt_reviewer_observations (
+  id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, submission_id TEXT NOT NULL,
+  artifact TEXT NOT NULL, sha256 TEXT NOT NULL, kind TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS lt_goals (
   id TEXT PRIMARY KEY,
   project_id TEXT NOT NULL,
@@ -838,7 +843,7 @@ export class LongTermStore {
     if (!contract || !criterion) return null
     for (const task of this.tasks(id)) {
         if (task.status !== 'done' || this.basisStale(task.id)) continue
-        const row = this.db.prepare(`SELECT s.*, r.id AS review_id, r.verification_json FROM lt_submissions s JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.verdict = 'PASS' AND s.id = (SELECT id FROM lt_submissions WHERE task_id = s.task_id ORDER BY rowid DESC LIMIT 1)`).get(task.id) as Row | undefined
+        const row = this.db.prepare(`SELECT s.*, r.id AS review_id, r.verification_json FROM lt_submissions s JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.verdict = 'PASS' AND r.applied = 1 AND s.id = (SELECT id FROM lt_submissions WHERE task_id = s.task_id ORDER BY rowid DESC LIMIT 1)`).get(task.id) as Row | undefined
         if (!row || Number(row['contract_version']) !== Number(this.meta(task.id)['contract_version']) || this.evidenceDrift(row, String(goal['workspace'])).length) continue
         const checks = row['verification_json'] ? JSON.parse(String(row['verification_json'])) as Record<string, unknown>[] : []
         const artifacts = row['evidence_json'] ? JSON.parse(String(row['evidence_json'])) as Record<string, string> : {}
@@ -879,7 +884,7 @@ export class LongTermStore {
     return this.submitDuringTurn({ taskId, attemptId: String(attempt['id']), sessionId: String(attempt['session_id']), body })
   }
 
-  reviewFromCaller(chatId: string, input: { verdict: 'PASS' | 'REVISE' | 'REJECT', score?: number, defects: string[], evidence: string[], verification?: unknown[] }): { status: string } {
+  reviewFromCaller(chatId: string, input: { verdict: 'PASS' | 'REVISE' | 'REJECT' | 'BLOCKED', score?: number, defects: string[], evidence: string[], verification?: unknown[] }): { status: string } {
     const ids = [chatId, chatId.replace(/^session-/, ''), chatId.startsWith('session-') ? chatId : `session-${chatId}`]
     const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id IN (${ids.map(() => '?').join(',')}) AND role = 'reviewer' AND status = 'running'`).get(...ids) as Row | undefined
     if (!attempt) throw new LoopError('AUTH', '当前会话不是正在验收的任务')
@@ -895,6 +900,48 @@ export class LongTermStore {
       evidence: input.evidence,
       verification: input.verification,
     })
+  }
+
+  observeFromCaller(chatId: string, artifact: string, kind: 'text' | 'media' | 'field' | 'syntax', startLine = 1, lineCount = 100): unknown {
+    const ids = [chatId, chatId.replace(/^session-/, ''), chatId.startsWith('session-') ? chatId : `session-${chatId}`]
+    const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id IN (${ids.map(() => '?').join(',')}) AND role = 'reviewer' AND status = 'running'`).get(...ids) as Row | undefined
+    if (!attempt) throw new LoopError('AUTH', '当前会话不是正在验收的任务')
+    const submission = this.submission(String(attempt['submission_id']))
+    const taskId = String(attempt['task_id'])
+    const meta = this.meta(taskId)
+    const goal = this.goal(String(meta['long_term_id']))
+    if (this.provider.getTask(taskId).status !== 'in_review' || Number(goal['execution_epoch']) !== Number(submission['execution_epoch'])) throw new LoopError('STATE', '当前提交不可验收')
+    if (kind === 'field') {
+      const body = JSON.parse(String(submission['body_json'])) as { fields?: Record<string, unknown> }
+      if (!body.fields || !Object.hasOwn(body.fields, artifact)) throw new LoopError('CONTRACT', '提交中没有该字段')
+      const sha256 = createHash('sha256').update(String(submission['body_json'])).digest('hex')
+      const id = randomUUID()
+      this.db.prepare('INSERT INTO lt_reviewer_observations(id, attempt_id, submission_id, artifact, sha256, kind) VALUES (?, ?, ?, ?, ?, ?)').run(id, String(attempt['id']), String(submission['id']), artifact, sha256, kind)
+      return { id, artifact, kind, sha256, value: body.fields[artifact], warning: '提交字段是执行者陈述，不等于独立事实验证' }
+    }
+    const stamps = submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) as Record<string, string> : {}
+    if (!Object.hasOwn(stamps, artifact)) throw new LoopError('CONTRACT', '只能观察提交时绑定的合同产物')
+    const workspace = String(goal['workspace'])
+    const attemptDir = this.attemptDir(workspace, String(submission['attempt_id']))
+    const located = this.locateArtifact(workspace, attemptDir, artifact, JSON.parse(String(submission['body_json'])))
+    if (!located.ok || !located.path) throw new LoopError('CONTRACT', '产物不存在')
+    const root = realpathSync(workspace)
+    const path = relative(root, located.path)
+    const result = kind === 'text' ? observeTextArtifact(root, path, startLine, lineCount) : kind === 'syntax' ? checkNodeSyntax(root, path) : probeMediaArtifact(root, path)
+    if (!stamps[artifact]?.startsWith(`file:${result.sha256}:`)) throw new LoopError('STALE', '产物与提交版本不一致')
+    const id = randomUUID()
+    this.db.prepare('INSERT INTO lt_reviewer_observations(id, attempt_id, submission_id, artifact, sha256, kind) VALUES (?, ?, ?, ?, ?, ?)').run(id, String(attempt['id']), String(submission['id']), artifact, result.sha256, kind)
+    return { ...result, id, artifact, kind }
+  }
+
+  retryBlockedReview(goalId: string, taskId: string, sessionId: string): void {
+    this.requireOwner(goalId, sessionId)
+    this.requireActive(goalId)
+    if (String(this.meta(taskId)['long_term_id']) !== goalId || this.provider.getTask(taskId).status !== 'in_review') throw new LoopError('STATE', '没有可恢复的验收')
+    const review = this.db.prepare(`SELECT r.id FROM lt_reviews r JOIN lt_submissions s ON s.id = r.submission_id WHERE r.task_id = ? AND r.verdict = 'BLOCKED' AND r.applied = 1 AND s.id = (SELECT id FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1)`).get(taskId, taskId) as Row | undefined
+    if (!review) throw new LoopError('STATE', '当前提交没有能力阻塞')
+    this.db.prepare('UPDATE lt_reviews SET applied = 0, turn_succeeded = 0 WHERE id = ?').run(String(review['id']))
+    this.note('reviewer.retry', { taskId })
   }
 
   createTask(id: string, sessionId: string, input: {
@@ -1063,6 +1110,8 @@ export class LongTermStore {
       this.db.prepare('UPDATE lt_task_meta SET accepted_resolution = ?, accepted_deps_json = ? WHERE task_id = ?').run(this.resolutionOf(taskId), JSON.stringify(deps), taskId)
       this.provider.accept(task.id, task.version, actor)
       this.enqueue(goalId, 'task.accepted', { taskId, submissionId }, `accepted:${submissionId}`)
+    } else if (verdict === 'BLOCKED') {
+      this.enqueue(goalId, 'reviewer.blocked', { taskId, submissionId, reason: JSON.parse(String(review['defects_json'] ?? '[]')) }, `review-blocked:${String(review['reviewer_attempt_id'])}`)
     } else if (verdict === 'REVISE') {
       const used = this.attemptCount(taskId, 'executor')
       if (used >= Number(meta['attempt_budget'])) {
@@ -1247,7 +1296,7 @@ export class LongTermStore {
   }
 
   runningCount(id: string): number {
-    return this.tasks(id).filter(task => task.status === 'in_progress' || task.status === 'in_review').length
+    return this.tasks(id).filter(task => task.status === 'in_progress' || (task.status === 'in_review' && !this.reviewResourceBlocked(task.id))).length
   }
 
   claimExecutor(id: string, taskId: string): { attemptId: string, sessionId: string, dir: string } {
@@ -1432,7 +1481,7 @@ export class LongTermStore {
       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(
       submissionId, input.taskId, input.attemptId, Number(meta['contract_version']), Number(goal['execution_epoch']), JSON.stringify(body), this.now(), JSON.stringify(evidence), turnEnded ? 1 : 0,
     )
-    this.db.prepare('UPDATE lt_attempts SET submission_id = ?, status = ?, ended_at = ?, turn_succeeded = ? WHERE id = ?').run(submissionId, 'submitted', this.now(), input.attemptId, turnEnded ? 1 : 0)
+    this.db.prepare('UPDATE lt_attempts SET submission_id = ?, status = ?, ended_at = ?, turn_succeeded = ? WHERE id = ?').run(submissionId, 'submitted', this.now(), turnEnded ? 1 : 0, input.attemptId)
     this.note('task.submitted', { taskId: input.taskId, submissionId, attemptId: input.attemptId })
     // The submission only becomes reviewable once the producing turn ended
     // successfully, so the task is not handed over to review from here.
@@ -1519,6 +1568,12 @@ export class LongTermStore {
     this.db.prepare(`UPDATE lt_attempts SET status = 'running' WHERE id = ?`).run(String(row['id']))
     const chat = row['cursor_chat_id'] ? String(row['cursor_chat_id']) : undefined
     return { attemptId: String(row['id']), sessionId: String(row['session_id']), dir: this.attemptDir(String(this.goal(String(this.meta(taskId)['long_term_id']))['workspace']), String(row['id'])), chatId: chat }
+  }
+
+  reviewResourceBlocked(taskId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM lt_reviews
+      WHERE submission_id = (SELECT id FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1)
+        AND verdict = 'BLOCKED' AND applied = 1`).get(taskId))
   }
 
   canRetryReview(taskId: string): boolean {
@@ -1626,7 +1681,7 @@ export class LongTermStore {
    * effect immediately. Use `reviewDuringTurn` for a verdict recorded from
    * inside a still running turn.
    */
-  review(input: { taskId: string, submissionId: string, reviewerSessionId: string, verdict: 'PASS' | 'REVISE' | 'REJECT', score?: number, defects: string[], evidence: string[], verification?: unknown[] }): { status: string } {
+  review(input: { taskId: string, submissionId: string, reviewerSessionId: string, verdict: 'PASS' | 'REVISE' | 'REJECT' | 'BLOCKED', score?: number, defects: string[], evidence: string[], verification?: unknown[] }): { status: string } {
     return this.recordReview(input, true)
   }
 
@@ -1636,11 +1691,11 @@ export class LongTermStore {
    * The verdict is on record but takes effect only once the turn that produced
    * it reaches a successful end.
    */
-  reviewDuringTurn(input: { taskId: string, submissionId: string, reviewerSessionId: string, verdict: 'PASS' | 'REVISE' | 'REJECT', score?: number, defects: string[], evidence: string[], verification?: unknown[] }): { status: string } {
+  reviewDuringTurn(input: { taskId: string, submissionId: string, reviewerSessionId: string, verdict: 'PASS' | 'REVISE' | 'REJECT' | 'BLOCKED', score?: number, defects: string[], evidence: string[], verification?: unknown[] }): { status: string } {
     return this.recordReview(input, false)
   }
 
-  private recordReview(input: { taskId: string, submissionId: string, reviewerSessionId: string, verdict: 'PASS' | 'REVISE' | 'REJECT', score?: number, defects: string[], evidence: string[], verification?: unknown[] }, turnEnded: boolean): { status: string } {
+  private recordReview(input: { taskId: string, submissionId: string, reviewerSessionId: string, verdict: 'PASS' | 'REVISE' | 'REJECT' | 'BLOCKED', score?: number, defects: string[], evidence: string[], verification?: unknown[] }, turnEnded: boolean): { status: string } {
     const submission = this.submission(input.submissionId)
     if (String(submission['task_id']) !== input.taskId) throw new LoopError('AUTH', '不能跨任务验收')
     const meta = this.meta(input.taskId)
@@ -1661,6 +1716,7 @@ export class LongTermStore {
     if (prior && Number(prior['applied'] ?? 0) === 1) return { status: this.provider.getTask(input.taskId).status }
     const task = this.provider.getTask(input.taskId)
     if (task.status !== 'in_review') throw new LoopError('STATE', `当前状态 ${task.status} 不能验收`)
+    if (input.verdict === 'BLOCKED' && !input.defects.some(item => item.trim())) throw new LoopError('CONTRACT', '能力阻塞必须说明缺少的资源')
     let verdict = input.verdict
     const defects = [...input.defects]
     const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
@@ -1683,13 +1739,41 @@ export class LongTermStore {
       verdict = 'REVISE'
       defects.push('执行和验收的指标不一致，Owner 还没有确认同一份指标，不能 PASS')
     }
+    if (verdict === 'PASS' && reviewerAttempt['cursor_chat_id']) {
+      const metrics = this.contractView(input.taskId).metrics ?? []
+      const stamps = submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) as Record<string, string> : {}
+      for (let index = 0; index < metrics.length; index += 1) {
+        const check = (input.verification ?? []).find(item => item && typeof item === 'object' && (item as Record<string, unknown>)['metricIndex'] === index) as Record<string, unknown> | undefined
+        const ids = check?.['observationIds']
+        const valid = Array.isArray(ids) && ids.length > 0 && ids.every(id => {
+          if (typeof id !== 'string') return false
+          const observation = this.db.prepare('SELECT * FROM lt_reviewer_observations WHERE id = ? AND attempt_id = ? AND submission_id = ?').get(id, String(reviewerAttempt['id']), input.submissionId) as Row | undefined
+          return observation && ((observation['kind'] === 'text' && stamps[String(observation['artifact'])]?.startsWith(`file:${String(observation['sha256'])}:`)) || (!(executor.outputContract.requiredArtifacts ?? []).some(name => name !== 'submission.json') && observation['kind'] === 'field' && observation['sha256'] === createHash('sha256').update(String(submission['body_json'])).digest('hex')))
+        })
+        if (!valid || typeof check?.['location'] !== 'string' || !check['location'].trim()) throw new LoopError('CAPABILITY_UNAVAILABLE', `指标 ${index + 1} 缺少本轮独立观察及具体位置，不能 PASS`)
+      }
+      for (const item of input.verification ?? []) {
+        if (!item || typeof item !== 'object') continue
+        const check = item as Record<string, unknown>
+        if (typeof check['criterionId'] !== 'string' || check['verdict'] !== 'satisfied') continue
+        const refs = check['evidenceRefs']
+        const ids = check['observationIds']
+        const valid = Array.isArray(refs) && refs.length > 0 && Array.isArray(ids) && ids.length > 0 && refs.every(ref => ids.some(id => {
+          if (typeof id !== 'string') return false
+          const observation = this.db.prepare('SELECT * FROM lt_reviewer_observations WHERE id = ? AND attempt_id = ? AND submission_id = ?').get(id, String(reviewerAttempt['id']), input.submissionId) as Row | undefined
+          if (!observation) return false
+          return (observation['kind'] === 'text' && ref === observation['artifact'] && stamps[String(ref)]?.startsWith(`file:${String(observation['sha256'])}:`)) || (!(executor.outputContract.requiredArtifacts ?? []).some(name => name !== 'submission.json') && observation['kind'] === 'field' && ref === input.submissionId && observation['sha256'] === createHash('sha256').update(String(submission['body_json'])).digest('hex'))
+        }))
+        if (!valid) throw new LoopError('CAPABILITY_UNAVAILABLE', `整体条款 ${check['criterionId']} 缺少对应产物的独立观察`)
+      }
+    }
     if (verdict === 'PASS' && (Number(submission['contract_ok']) !== 1 || failedCheck || drifted.length > 0)) {
       verdict = 'REVISE'
       defects.push('合同或确定性核对失败，宿主拒绝 PASS')
     }
     if (prior) {
-      this.db.prepare(`UPDATE lt_reviews SET reviewer_attempt_id = ?, verdict = ?, score = ?, defects_json = ?, evidence_json = ?, verification_json = ?, turn_succeeded = ?, applied = 0 WHERE id = ?`).run(
-        String(reviewerAttempt['id']), verdict, input.score ?? null,
+      this.db.prepare(`UPDATE lt_reviews SET reviewer_attempt_id = ?, reviewer_session_id = ?, verdict = ?, score = ?, defects_json = ?, evidence_json = ?, verification_json = ?, turn_succeeded = ?, applied = 0 WHERE id = ?`).run(
+        String(reviewerAttempt['id']), input.reviewerSessionId, verdict, input.score ?? null,
         JSON.stringify(defects), JSON.stringify(input.evidence), JSON.stringify(verification), turnEnded ? 1 : 0, String(prior['id']),
       )
     } else {
@@ -1701,7 +1785,7 @@ export class LongTermStore {
       )
     }
     this.db.prepare('UPDATE lt_reviews SET requirement_versions = ? WHERE submission_id = ?').run(reviewerAttempt['requirement_versions'] ?? null, input.submissionId)
-    this.db.prepare('UPDATE lt_attempts SET status = ?, ended_at = ?, turn_succeeded = ? WHERE id = ?').run(verdict, this.now(), String(reviewerAttempt['id']), turnEnded ? 1 : 0)
+    this.db.prepare('UPDATE lt_attempts SET status = ?, ended_at = ?, turn_succeeded = ? WHERE id = ?').run(verdict, this.now(), turnEnded ? 1 : 0, String(reviewerAttempt['id']))
     // The verdict only takes effect once the reviewer turn ends successfully.
     this.applyPendingTransition(String(reviewerAttempt['id']))
     return { status: this.provider.getTask(input.taskId).status }
@@ -1991,7 +2075,7 @@ export class LongTermStore {
     let phase = 'backlog'
     if (task.status === 'done') phase = 'accepted'
     else if (task.status === 'canceled') phase = 'cancelled'
-    else if (task.status === 'blocked' || (blockers.length > 0 && task.status !== 'in_progress' && task.status !== 'in_review')) phase = 'blocked'
+    else if (task.status === 'blocked' || (task.status === 'in_review' && reviews.some(review => review['verdict'] === 'BLOCKED' && Number(review['applied']) === 1)) || (blockers.length > 0 && task.status !== 'in_progress' && task.status !== 'in_review')) phase = 'blocked'
     else if (task.status === 'in_review') phase = 'reviewing'
     else if (task.status === 'in_progress') phase = executorAttempts.length > 1 ? 'revising' : 'executing'
     else if (task.status === 'todo') phase = 'ready'

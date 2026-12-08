@@ -240,15 +240,39 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
     },
   }))
   ctx.tools.register(defineTool({
+    name: 'longterm_retry_review',
+    description: '资源补齐后由 Owner 恢复已阻塞的验收，复用原提交，不重做执行。',
+    parameters: { id: { type: 'string' }, taskId: { type: 'string', required: true } },
+    output,
+    execute: (args, exec) => guard(exec, goalId(args, exec), async session => {
+      const id = goalId(args, exec)
+      app.store.retryBlockedReview(id, String(args.taskId), session)
+      return dispatchGoal(id, session)
+    }),
+  }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_observe',
+    description: '独立验收时只读观察提交。text 返回产物指定行；field 返回提交字段；media 只返回媒体元数据，不能证明视听内容质量。',
+    parameters: { artifact: { type: 'string', required: true }, kind: { type: 'string', required: true }, startLine: { type: 'number' }, lineCount: { type: 'number' } },
+    output,
+    execute(args, exec) {
+      const session = caller(exec)
+      if (!session) return Promise.resolve({ code: 'AUTH', error: '没有会话' })
+      if (args.kind !== 'text' && args.kind !== 'media' && args.kind !== 'field' && args.kind !== 'syntax') return Promise.resolve({ code: 'CONTRACT', error: '未知观察类型' })
+      try { return Promise.resolve(app.store.observeFromCaller(session, String(args.artifact), args.kind, typeof args.startLine === 'number' ? args.startLine : 1, typeof args.lineCount === 'number' ? args.lineCount : 100)) }
+      catch (error) { return Promise.resolve({ code: error instanceof LoopError ? error.code : String(error).includes('CAPABILITY_UNAVAILABLE') ? 'CAPABILITY_UNAVAILABLE' : 'ERROR', error: error instanceof Error ? error.message : String(error) }) }
+    },
+  }))
+  ctx.tools.register(defineTool({
     name: 'longterm_review',
-    description: '验收者提交 PASS、REVISE 或 REJECT。执行者不能调用。',
+    description: '验收者提交 PASS、REVISE、REJECT 或能力不足时的 BLOCKED。执行者不能调用。',
     parameters: { verdict: { type: 'string', required: true }, defects: { type: 'array' }, evidence: { type: 'array' }, verification: { type: 'array' }, score: { type: 'number' } },
     output,
     execute(args, exec) {
       const session = caller(exec)
       if (!session) return Promise.resolve({ code: 'AUTH', error: '没有会话' })
-      const verdict = args.verdict === 'PASS' || args.verdict === 'REVISE' || args.verdict === 'REJECT' ? args.verdict : undefined
-      if (!verdict) return Promise.resolve({ code: 'CONTRACT', error: '结论必须是 PASS、REVISE 或 REJECT' })
+      const verdict = args.verdict === 'PASS' || args.verdict === 'REVISE' || args.verdict === 'REJECT' || args.verdict === 'BLOCKED' ? args.verdict : undefined
+      if (!verdict) return Promise.resolve({ code: 'CONTRACT', error: '结论必须是 PASS、REVISE、REJECT 或 BLOCKED' })
       try {
         return Promise.resolve(app.store.reviewFromCaller(session, {
           verdict, score: typeof args.score === 'number' ? args.score : undefined,

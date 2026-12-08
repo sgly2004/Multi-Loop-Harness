@@ -560,7 +560,7 @@ export class LongTermEngine {
         live.delete(taskId)
         this.store.repairReviewed(taskId)
         const next = this.store.provider.getTask(taskId).status
-        if (next === 'in_review' && !this.store.canRetryReview(taskId)) {
+        if (next === 'in_review' && !this.store.canRetryReview(taskId) && !this.store.reviewResourceBlocked(taskId)) {
           this.store.blockUnreviewed(taskId, '验收连续失败，任务循环停止恢复')
           wave.delete(taskId)
         }
@@ -618,6 +618,7 @@ export class LongTermEngine {
     if (TERMINAL.has(String(this.store.goal(goalId)['status']))) return
     const status = this.store.provider.getTask(taskId).status
     if (status === 'done' || status === 'canceled' || status === 'blocked') this.onTerminal?.(goalId, taskId, status)
+    else if (this.store.reviewResourceBlocked(taskId)) this.onTerminal?.(goalId, taskId, 'review_blocked')
   }
 
   private async reviewOnce(goalId: string, taskId: string, submissionId: string, model: RoleModel, charge: boolean): Promise<void> {
@@ -668,13 +669,12 @@ export class LongTermEngine {
     let runId = ''
     try {
       if (charge) this.store.charge(goalId)
-      submission = (this.store.view(goalId) as { tasks: { id: string, submissions: { id: string, body: unknown }[] }[] }).tasks
-        .find(task => task.id === taskId)?.submissions.find(item => item.id === submissionId)
+      submission = { body: JSON.parse(String(this.store.submission(submissionId)['body_json'])) }
       workspace = String(this.store.goal(goalId)['workspace'])
       attemptDir = join(workspace, '.longterm', 'attempts', String(this.store.submission(submissionId)['attempt_id']))
       const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
       verification = this.store.checkArtifacts(workspace, attemptDir, executor.outputContract, submission?.body ?? {})
-      prompt = reviewerPrompt(this.store, taskId, reviewer, submission?.body, artifactExcerpt(workspace, attemptDir), verification, attemptDir)
+      prompt = reviewerPrompt(this.store, taskId, reviewer, submission.body, verification, attemptDir)
       runId = this.store.recordRun({
         longTermId: goalId, role: 'reviewer', taskId, attemptId: bound.attemptId, sessionId: bound.sessionId, modelRoute: reviewer.modelRoute, state: 'running',
       })
@@ -721,7 +721,7 @@ export class LongTermEngine {
       this.endReviewAttempt(goalId, taskId, bound.attemptId, submissionId)
       return
     }
-    if (verdict.verdict !== 'PASS' && verdict.verdict !== 'REVISE' && verdict.verdict !== 'REJECT') {
+    if (verdict.verdict !== 'PASS' && verdict.verdict !== 'REVISE' && verdict.verdict !== 'REJECT' && verdict.verdict !== 'BLOCKED') {
       this.endReviewAttempt(goalId, taskId, bound.attemptId, submissionId)
       return
     }
@@ -760,7 +760,7 @@ export class LongTermEngine {
   }
 
   private async continueStoredReview(goalId: string, taskId: string, submissionId: string, _model: RoleModel, runId: string, prompt: string, reply?: RoleReply): Promise<string | undefined> {
-    const prior = this.store.db.prepare('SELECT id FROM lt_reviews WHERE submission_id = ?').get(submissionId) as { id?: string } | undefined
+    const prior = this.store.db.prepare('SELECT id FROM lt_reviews WHERE submission_id = ? AND turn_succeeded = 1').get(submissionId) as { id?: string } | undefined
     if (!prior) return undefined
     this.store.finishRun(runId, 'finished', undefined, runTrace(reply ?? { text: '', sessionId: '' }, prompt))
     this.store.repairReviewed(taskId)
@@ -893,7 +893,7 @@ function executorPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, di
   ].join('\n')
 }
 
-function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, body: unknown, artifacts: string, verification: { op: string, ok: boolean, detail: string }[], attemptDir: string): string {
+function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, body: unknown, verification: { op: string, ok: boolean, detail: string }[], attemptDir: string): string {
   const meta = store.meta(taskId)
   const goalId = String(meta['long_term_id'])
   const workspace = String(store.goal(goalId)['workspace'])
@@ -904,13 +904,14 @@ function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, bo
   const boundVersion = Number(bound?.contract_version ?? meta['contract_version'])
   const currentVersion = Number(meta['contract_version'])
   return [
-    'Ask 模式只是模型通道。必须调用 longterm_review 提交 PASS、REVISE 或 REJECT。不要因为 Ask 模式停止。',
+    'Ask 模式只是模型通道。必须调用 longterm_review 提交 PASS、REVISE、REJECT 或 BLOCKED。缺少验证能力或隔离不可用时用 BLOCKED，并在 defects 说明缺少的资源；不要当作执行者缺陷。',
     `角色：${spec.role}`,
     spec.instruction,
     `用户权威需求（原文、来源及有效版本）：${JSON.stringify(store.requirementContext(goalId, taskId))}。只检查与本任务相关的约束；合同遗漏或弱化用户要求时报告 Owner。`,
     `执行目标：${contract.objective}`,
     boundVersion === currentVersion ? `这份提交绑定合同 v${boundVersion}，按这一版验收。` : `这份提交绑定合同 v${boundVersion}，当前合同已是 v${currentVersion}。不要按新指标给 PASS。`,
     `验收指标：${contract.conflict ? '指标未经 Owner 确认' : metrics.join('；') || '没有单独指标'}`,
+    `逐项独立检查任务指标：${JSON.stringify(metrics.map((text, metricIndex) => ({ metricIndex, text })))}。用 longterm_observe 读取提交绑定的真实产物；每一项的 verification 必须含 {"metricIndex":0,"observationIds":["观察返回的 id"],"location":"具体观察位置和事实"}。缺少真实观察不得 PASS。media 仅为技术元数据，不能证明画面、声音或业务质量；无法实际检查时报告能力不足，不要伪装成执行者质量缺陷。`,
     contract.conflict ? '不要用任何一套旧指标判 PASS。要求 Owner 用 longterm_confirm_contract 确认同一份指标。' : '',
     plan ? `验收方案（只用于核验，不能变成新的指标，也不要在 REVISE 里复述完整方案）：${plan}` : '没有单独的验收方案。',
     skillBlock(spec.skills),
@@ -919,9 +920,9 @@ function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, bo
     `合同：${JSON.stringify(spec.outputContract)}`,
     `宿主只核对自己能安全读取的合同产物。ok 为 false 时不能 PASS。宿主不会执行提交者自己写的命令。`,
     `核对过程：${JSON.stringify(verification)}`,
-    `原始产物摘录：${artifacts || '没有读到合同要求之外的文件'}`,
-    `目标合同：${JSON.stringify((store.view(String(meta['long_term_id'])) as { contract?: unknown }).contract ?? null)}。只有实际检查了对应整体条款及其交付时，才在 verification 中写 {"criterionId":"C1","contractVersion":1,"verdict":"satisfied","evidenceRefs":["正式提交ID或合同产物名"],"location":"具体位置、页码或时间码与观察"}；能力不足或未检查不能写 satisfied。技术参数不能替代内容质量检查。`,
-    `调用 longterm_review 给出 {"verdict":"PASS|REVISE|REJECT","score":0,"defects":[],"evidence":[],"verification":[]}。不要补造缺失结果，不要改执行者的文件。`,
+    '提交中的字段与摘要是执行者陈述。先从合同确定检查项，再用程序记录的产物观察核验。',
+    `目标合同：${String(store.goal(goalId)['contract_json'] ?? 'null')}。只有实际检查了对应整体条款及其交付时，才在 verification 中写 {"criterionId":"C1","contractVersion":1,"verdict":"satisfied","evidenceRefs":["正式提交ID或合同产物名"],"observationIds":["对应产物的观察 id"],"location":"具体位置、页码或时间码与观察"}；能力不足或未检查不能写 satisfied。技术参数不能替代内容质量检查。`,
+    `调用 longterm_review 给出 {"verdict":"PASS|REVISE|REJECT|BLOCKED","score":0,"defects":[],"evidence":[],"verification":[]}。不要补造缺失结果，不要改执行者的文件。`,
     'longterm_review 成功后立即结束这个回合。',
     `SUBMISSION=${JSON.stringify(body)}`,
   ].join('\n')
