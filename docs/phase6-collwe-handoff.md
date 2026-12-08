@@ -9,10 +9,10 @@
 | --- | --- |
 | 仓库 | `/Users/liuqiyuan/Documents/RSI/mlh-taskloop`（`origin/main` 的 worktree） |
 | 分支 | `feature/phase6-collwe-product`（已推送，已设置 upstream） |
-| 提交 | `3f2c8a7` #70-A · `f2e7961` #65/#66/#67 · `2e29fa5` #63/#64 |
+| 提交 | `b5a71eb` #70-A 退避唤醒 · `3f2c8a7` #70-A 终止与预算 · `f2e7961` #65/#66/#67 · `2e29fa5` #63/#64 · `40ae852` 本文档 |
 | PR | 未创建：<https://github.com/sgly2004/Multi-Loop-Harness/pull/new/feature/phase6-collwe-product> |
 | 工作树 | 干净（仅 `.dsh-home`、`deepseek-harness` 两个符号链接未跟踪，**不要提交**） |
-| 测试 | 125 个用例 / 7 个套件全绿（见 §4） |
+| 测试 | 127 个用例 / 7 个套件全绿（见 §4） |
 
 本轮是**按 Issue 分组的功能交付**，不是一次性大重构。三次提交的边界互不重叠，可单独 review。
 
@@ -72,8 +72,9 @@
 2. **基础设施恢复与有效工作预算分离**：新增 `work_calls` 列；`charge(id, 'work'|'infra')`。
    基础设施故障（`api_error` / `startup_error` / `resume_error`）计入**实际调用数**，不扣**有效工作预算**；
    实际调用数上限 = 工作预算 × 2（`INFRA_CALL_ALLOWANCE_RATIO`），真实费用如实记录且有硬上限。
-3. **恢复退避**：`lt_attempts.retry_at` + `infraRetryDelayMs()`（2s 起步，指数退避，封顶 60s）；
-   引擎 `armRecovery()` / `wakeRecovery()` 负责在等待结束后自己唤醒任务。
+3. **恢复退避**：`lt_attempts.retry_at` + `infraRetryDelayMs()`（2s 起步，指数退避 2s→4s→8s，封顶 60s）；
+   引擎 `armRecovery()` / `wakeRecovery()` 负责在等待结束后自己唤醒任务（唤醒时要把任务放回 wave，否则 pump 不再捡起它）。
+   覆盖测试：`plugins/longterm/test/issue70-retry-backoff.test.ts`（首个重试立即发生 / 重复故障才等待 / 退避结束后引擎自己叫醒 / 恢复不扣工作预算）。
 
 > **实现要点（接手者必读）**：退避期限用**真实墙钟** `Date.now()`，不用 store 注入的业务时钟
 > （`LongTermStore` 构造函数第二参数可注入，部分测试用冻结时钟 `() => 1_700_000_000_000`）。
@@ -119,6 +120,14 @@ node --test 'plugins/super-agent/test/*.test.ts'    #  2 pass
 | P1 | **#68** Windows x64 打包与安装冒烟 | 依赖 #67 与两插件集成，需真实 GitHub Actions 运行。 |
 | P2 | MaaS 登录/充值/密钥端到端验证 | 需用户参与（短信验证码 / 充值授权）。 |
 | P2 | presentation 构建 | 缺 `reference/collwe` 共享包（`@collwe/shared` 别名指向不存在的目录），**既有阻塞**，非本轮引入。 |
+
+### 花费上限的实际边界（接手者注意）
+
+- 每个 goal 的硬上限：`mandate.maxModelCalls` 是**有效工作预算**，实际调用数上限 = 工作预算 × 2
+  （`INFRA_CALL_ALLOWANCE_RATIO`）；宿主默认 24（`plugins/longterm/src/host.ts`），即单 goal 实际最多 48 次调用。
+- **未实现**：账户级累计花费上限。MaaS 侧有余额与流水接口，但宿主不读它做拦截。
+  用户给的「20 条 / 30 元」是**本轮测试授权**，不是产品功能。
+  若要把它变成产品能力，需要在 #63 账户中心里加一条「本会话剩余额度」检查并与 `charge()` 联动。
 
 ## 6. 阻塞项与原因
 
