@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { abortGoal, CursorRoleModel } from '../src/cursor-model.ts'
-import { resultPrompt, schedulePrompt } from '../src/host.ts'
+import { modelRouteOptions, schedulePrompt, terminalFailure } from '../src/host.ts'
 import { LongTermEngine } from '../src/engine.ts'
+import { sessionTelemetry } from '../src/session-telemetry.ts'
 import { LoopError } from '../src/errors.ts'
 import { LongTermStore, type Mandate, type RoleSpec } from '../src/store.ts'
 
@@ -191,11 +192,8 @@ test('绑定的 DSH 会话可以改路线，其他会话不行', () => {
   store.close()
 })
 
-test('唤醒只携带目标标识，不规定等待次数', () => {
-  const text = schedulePrompt('LT-0001', '上游结果还没到')
-  assert.equal(text.includes('第二次'), false)
-  assert.equal(text.includes('longterm_state'), true)
-  assert.equal(text.includes('STATE='), false)
+test('原生日程只保存到期信号，实时上下文由宿主在到期后构造', () => {
+  assert.equal(schedulePrompt('LT-0001', 123), '[longterm-owner-timer] goal=LT-0001 at=123')
 })
 
 test('结束后不能再改成等待', () => {
@@ -234,6 +232,10 @@ test('派发立即返回，先结束的任务在另一个任务执行期间通�
   })
   const fast = make('fast')
   const slow = make('slow')
+  const downstream = store.createTask(created.id, owner, {
+    title: '下游', kind: 'execution', objective: 'from-fast', rationale: '自动解除依赖',
+    dependsOn: [fast.taskId], executor: spec('from-fast', 'investigate'), reviewer: spec('只看提交', 'independent-review'),
+  })
   let releaseSlow = () => {}
   const gate = new Promise<void>(resolve => { releaseSlow = resolve })
   let slowEntered = false
@@ -262,15 +264,13 @@ test('派发立即返回，先结束的任务在另一个任务执行期间通�
   await waitFor(() => notices.some(item => item.startsWith('fast:done')))
   assert.equal(slowEntered, true)
   assert.equal(slowReleased, false)
-  const taskC = make('from-fast')
-  assert.ok(engine.launch(created.id, model).includes(taskC.taskId))
   await waitFor(() => cEntered)
   assert.equal(slowReleased, false)
   assert.equal(store.provider.getTask(slow.taskId).status, 'in_progress')
   releaseSlow()
   await engine.whenIdle(created.id)
   assert.equal(store.provider.getTask(slow.taskId).status, 'done')
-  assert.equal(store.provider.getTask(taskC.taskId).status, 'done')
+  assert.equal(store.provider.getTask(downstream.taskId).status, 'done')
   store.close()
 })
 
@@ -321,13 +321,6 @@ test('停止后迟到的验收不能把任务改成通过', async () => {
   assert.notEqual(store.provider.getTask(task.taskId).status, 'done')
   assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM lt_submissions WHERE task_id = ?').get(task.taskId) as { n: number }).n, 0)
   store.close()
-})
-
-test('结果通知只带目标、任务和状态', () => {
-  const text = resultPrompt('LT-0001', 'task-1', 'done')
-  assert.equal(text.includes('[longterm-result]'), true)
-  assert.equal(text.includes('longterm_state'), true)
-  assert.equal(text.includes('choice.txt'), false)
 })
 
 test('目录输入列清单，越界输入在认领前失败', async () => {
@@ -382,7 +375,7 @@ test('模型启动前抛错不会留下 running 尝试', async () => {
   await engine.whenIdle(created.id)
   const attempts = store.db.prepare('SELECT status FROM lt_attempts WHERE task_id = ?').all(task.taskId) as { status: string }[]
   assert.equal(attempts.length, 1)
-  assert.equal(attempts[0]?.status, 'exit_without_submission')
+  assert.equal(attempts[0]?.status, 'execution_error')
   assert.equal(store.provider.getTask(task.taskId).status, 'blocked')
   assert.equal((store.view(created.id) as { reserved: number }).reserved, 0)
   assert.equal((store.view(created.id) as { modelCalls: number }).modelCalls, 3)
@@ -762,3 +755,69 @@ function waitFor(ready: () => boolean): Promise<void> {
     poll()
   })
 }
+
+
+test('exhausted executor claim leaves ready queue and emits one failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'lt-claim-loop-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: 'claim', goal: 'claim', workspace: join(root, 'ws'), mandate: mandate() })
+  const task = store.createTask(created.id, store.owner(created.id).sessionId, {
+    title: 'exhausted', kind: 'execution', objective: 'x', rationale: 'x', executor: role('x'), reviewer: role('review'),
+  })
+  store.db.prepare('UPDATE lt_task_meta SET attempt_budget = 0 WHERE task_id = ?').run(task.taskId)
+  engine.launch(created.id, { async complete() { throw new Error('unexpected model call') } })
+  await engine.whenIdle(created.id)
+  assert.equal(store.ready(created.id).length, 0)
+  assert.equal((store.db.prepare("SELECT COUNT(*) AS n FROM lt_events WHERE long_term_id = ? AND type = 'task.failed'").get(created.id) as { n: number }).n, 1)
+  assert.equal((store.view(created.id) as { reserved: number }).reserved, 0)
+  store.close()
+})
+
+
+test('configured model routes retain their actual provider and model', () => {
+  assert.deepEqual(modelRouteOptions('step-5'), { provider: 'step', model: 'step-5' })
+  assert.deepEqual(modelRouteOptions('step/deepseek-v4-flash'), { provider: 'bupt', model: 'deepseek-v4-flash' })
+  assert.deepEqual(modelRouteOptions('other'), { model: 'other' })
+})
+
+
+test('session telemetry retains operational fields without message or tool content', () => {
+  const telemetry = sessionTelemetry([
+    { seq: 1, type: 'request/header', data: { header: { config: { provider: 'bupt', model: 'deepseek-v4-flash', reasoningEffort: 'high', maxTokens: 4096, apiKey: 'SECRET' }, system: 'SECRET' } } },
+    { seq: 2, type: 'assistant/message', data: { usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 8 }, message: 'SECRET' } },
+    { seq: 3, type: 'tool/call', data: { name: 'read', arguments: 'SECRET' } },
+    { seq: 4, type: 'assistant/chunk', data: { chunk: { type: 'finish', reason: { kind: 'error', failure: { message: 'SECRET' } } } } },
+    { seq: 5, type: 'compaction/summary', data: { shadowedTokenCount: 99, summary: 'SECRET' } },
+    { seq: 6, type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'AUTH', status: 401, message: 'SECRET' } } } },
+  ], 0)
+  assert.doesNotMatch(JSON.stringify(telemetry), /SECRET/)
+  assert.match(JSON.stringify(telemetry), /cacheReadTokens/)
+  assert.deepEqual(terminalFailure({ sessionId: 's', telemetry }), { failureKind: 'api_error', message: '模型请求失败：AUTH' })
+  assert.equal(terminalFailure({ sessionId: 's', telemetry: { events: [{ type: 'turn/end', kind: 'blocked' }] } })?.failureKind, 'blocked')
+})
+
+test('resumed session inherits last header and failed run persists its actual session trace', async () => {
+  const telemetry = sessionTelemetry([
+    { seq: 2, type: 'request/header', data: { header: { config: { provider: 'bupt', model: 'deepseek-v4-flash' } } } },
+    { seq: 4, type: 'turn/end', data: { reason: { kind: 'error', error: { code: 'TIMEOUT' } } } },
+  ], 3)
+  assert.deepEqual((telemetry.events as Record<string, unknown>[])[0], { seq: 2, type: 'request/header', inherited: true, provider: 'bupt', model: 'deepseek-v4-flash' })
+  const root = mkdtempSync(join(tmpdir(), 'lt-error-trace-'))
+  const store = new LongTermStore(join(root, 'lt.sqlite'))
+  const engine = new LongTermEngine(store)
+  const created = store.createGoal({ actorId: 'user:ada', title: 'trace', goal: 'trace', workspace: join(root, 'ws'), mandate: mandate({ maxModelCalls: 4 }) })
+  const task = store.createTask(created.id, store.owner(created.id).sessionId, { title: 'trace', kind: 'execution', objective: 'x', rationale: 'x', executor: role('x'), reviewer: role('review') })
+  engine.launch(created.id, { async complete() { throw Object.assign(new Error('request failed'), { failureKind: 'api_error', trace: { sessionId: 'actual-session', fromSeq: 4, toSeq: 4, telemetry } }) } })
+  await engine.whenIdle(created.id)
+  const row = store.db.prepare('SELECT session_id, trace_json FROM lt_runs WHERE task_id = ? ORDER BY rowid DESC LIMIT 1').get(task.taskId) as { session_id: string, trace_json: string }
+  assert.equal(row.session_id, 'actual-session')
+  assert.match(row.trace_json, /TIMEOUT/)
+  // An API fault is runtime recovery, not a production failure: the same role
+  // is retried and the semantic recovery budget is left untouched.
+  const attempt = store.db.prepare('SELECT status, infra_retry_count, recovery_count FROM lt_attempts WHERE task_id = ?').get(task.taskId) as { status: string, infra_retry_count: number, recovery_count: number }
+  assert.equal(attempt.status, 'needs_recovery')
+  assert.ok(attempt.infra_retry_count >= 1 && attempt.infra_retry_count <= 3, '基础设施重试必须有界')
+  assert.equal(attempt.recovery_count, 0)
+  store.close()
+})

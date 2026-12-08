@@ -4,7 +4,10 @@ import { dirname, join } from 'node:path'
 import { abortGoal } from './cursor-model.ts'
 import { LongTermEngine, sessionUnavailable, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
 import { LoopError } from './errors.ts'
-import { LongTermStore, type GoalContract, type Mandate } from './store.ts'
+import { buildOwnerInput, type OwnerTrigger } from './owner-input.ts'
+import { sessionTelemetry } from './session-telemetry.ts'
+import { classifyTermination, isSuccessfulTermination, terminationMessage, COMMITTED_RELEASE_HOOK } from './termination.ts'
+import { LongTermStore, normalizeMetrics, type GoalContract, type Mandate, type UserRequirement } from './store.ts'
 
 interface JobHandle {
   id: string
@@ -14,8 +17,9 @@ interface JobHandle {
 interface DshMessage {
   id?: string
   role?: string
-  content?: { type?: string, text?: string }[]
+  content?: { type?: string, text?: string, [key: string]: unknown }[]
   text?: string
+  source?: { kind?: string }
 }
 
 interface DshAgent {
@@ -27,7 +31,7 @@ interface DshAgent {
   session: {
     id?: string
     deriveMessages?: () => DshMessage[]
-    snapshotEvents?: () => { seq?: number, type?: string, data?: { content?: { text?: string }[], message?: { id?: string, role?: string, content?: { type?: string, text?: string }[] } } }[]
+    snapshotEvents?: () => { seq?: number, type?: string, data?: { turn?: number, reason?: { kind?: string }, content?: { text?: string }[], message?: { id?: string, role?: string, content?: { type?: string, text?: string }[] } } }[]
   }
   inbox?: { nextTurn?: { id?: string }[], nextStep?: { id?: string }[] }
 }
@@ -36,6 +40,12 @@ interface SubagentResult {
   output?: { type?: string, text?: string }[]
   diagnostic?: string
   stopReason?: string
+}
+
+export function modelRouteOptions(route: string): { provider?: string, model: string } {
+  if (route === 'step-5' || route === 'step/step-5') return { provider: 'step', model: 'step-5' }
+  if (route === 'deepseek-v4-flash' || route === 'bupt/deepseek-v4-flash' || route === 'step/deepseek-v4-flash') return { provider: 'bupt', model: 'deepseek-v4-flash' }
+  return { model: route }
 }
 
 export interface DshServices {
@@ -58,6 +68,7 @@ export interface DshServices {
   }
   subagents?: {
     startActivation(spec: {
+      childId?: string
       provider: string
       parent: DshAgent
       label: string
@@ -128,13 +139,15 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
     }
     store.note('goal.cleanup', { id, reason })
   }
-  store.onBudgetShort = (goalId, detail) => { void notifyBudget(goalId, detail) }
-  store.onContractConfirm = (goalId, taskId) => { void notifyContract(goalId, taskId) }
+  store.onBudgetShort = goalId => queueOwnerWake(goalId)
+  store.onContractConfirm = goalId => queueOwnerWake(goalId)
   store.onEvent = goalId => { for (const listener of loopWatchers) listener({ goalId, kind: 'note' }) }
   store.recover()
   const engine = new LongTermEngine(store, join(dirname(dataDir), 'loop.jsonl'))
   engine.onTerminal = (goalId, taskId, status) => {
-    void notifyResult(goalId, taskId, status)
+    const version = store.provider.getTask(taskId).version
+    store.enqueue(goalId, 'owner.task_terminal', { taskId, status }, `terminal:${taskId}:${version}`)
+    queueOwnerWake(goalId)
     for (const listener of loopWatchers) listener({ goalId, taskId, status, kind: 'terminal' })
   }
   current = { store, engine, config: config ?? {}, services }
@@ -151,15 +164,11 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
       if (wait.fired || (wait.at ?? 0) <= Date.now()) due.push(row.id)
       else arm(row.id)
     }
-    if (row.status === 'active') startRun(row.id)
+    if (row.status === 'active') startRun(row.id, true)
+    if (row.status === 'waiting' && ownerEvents(store, row.id).length) queueOwnerWake(row.id)
   }
   void recoverDueWaits(due)
   return current
-}
-
-function ownerSessionIds(store: LongTermStore): Set<string> {
-  const rows = store.db.prepare(`SELECT dsh_session_id FROM lt_goals WHERE dsh_session_id IS NOT NULL`).all() as { dsh_session_id?: string }[]
-  return new Set(rows.map(row => String(row.dsh_session_id)))
 }
 
 export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | undefined): void {
@@ -168,11 +177,17 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
   const events = ctx as FetchHost & DshServices & {
     on?: {
       (name: 'tools/pre-execute', listener: (exec: { name?: string, agent?: { id?: string } }, next: () => Promise<{ kind: string, reason?: string }>) => Promise<{ kind: string, reason?: string }>): void
-      (name: 'agent/turn-stopping', listener: (payload: { agent: DshAgent, status?: string }) => void): void
+      (name: 'agent/created', listener: (payload: { agent: DshAgent }) => void): void
+      (name: 'agent/pre-step', listener: (payload: { agent: DshAgent, turn: number }, next: () => Promise<OwnerStep>) => Promise<OwnerStep>): void
+      (name: 'agent/turn-stopping', listener: (payload: { agent: DshAgent }) => void): void
+      (name: 'agent/status', listener: (payload: { agent: DshAgent, status: string }) => void): void
     }
   }
   events.on?.('tools/pre-execute', async (exec, next) => {
-    const isOwner = !!exec.agent?.id && ownerSessionIds(app.store).has(exec.agent.id)
+    if (exec.agent?.id && reviewerSession(app.store, exec.agent.id) && !reviewerToolNames.has(exec.name ?? '')) {
+      return { kind: 'deny', reason: 'Reviewer 只能使用只读的验收观察和提交工具' }
+    }
+    const isOwner = !!exec.agent?.id && Boolean(ownerGoal(app.store, exec.agent.id))
     if (isOwner && ['write', 'edit', 'apply_patch', 'bash', 'shell', 'shell_command', 'exec_command'].includes(exec.name ?? '')) {
       return { kind: 'deny', reason: 'Long Term Owner 只读取证据和维护路线；正式成果由 Executor 生产。请用只读工具或派发任务。' }
     }
@@ -181,7 +196,22 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     }
     return next()
   })
-  events.on?.('agent/turn-stopping', () => {})
+  events.on?.('agent/created', ({ agent }) => {
+    if (agent.id && reviewerSession(app.store, agent.id)) restrictRole(agent, 'reviewer')
+  })
+  events.on?.('agent/pre-step', async ({ agent, turn }, next) => {
+    const decision = await next()
+    if (decision.kind === 'reject' || !agent.id) return decision
+    const id = ownerGoal(app.store, agent.id)
+    return id ? ownerStep(app.store, id, agent, turn, decision) : decision
+  })
+  events.on?.('agent/turn-stopping', ({ agent }) => {
+    const id = agent.id && ownerGoal(app.store, agent.id)
+    if (id) launchReady(id)
+  })
+  events.on?.('agent/status', ({ agent, status }) => {
+    if (status === 'idle') settleOwnerStep(app.store, agent)
+  })
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
@@ -211,7 +241,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     requestBody: 'buffered',
     fetch: async request => {
       try {
-        const body = await request.json() as { title?: string, goal?: string, workspace?: string, actorId?: string, contract?: GoalContract }
+        const body = await request.json() as { title?: string, goal?: string, workspace?: string, actorId?: string, contract?: GoalContract, requirement?: UserRequirement }
         if (!body.goal?.trim() || !body.contract || !Array.isArray(body.contract.criteria) || !body.contract.criteria.length) throw new LoopError('CONTRACT', '创建目标前请明确目标和整体验收标准')
         const model = app.config.model || 'step-5'
         const mandate: Mandate = {
@@ -228,6 +258,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
           workspace: String(body.workspace || process.cwd()),
           mandate,
           contract: body.contract,
+          requirement: body.requirement ?? { text: String(body.goal), source: { kind: 'goal-form' } },
         })
         if (!created) return json({ error: '没有创建' }, 400)
         return json(created)
@@ -273,7 +304,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
       const body = await request.json() as {
         title?: string, objective?: string, workspace?: string, longTermId?: string,
         executorModel?: string, reviewerModel?: string, executorInstruction?: string, reviewerInstruction?: string,
-        priority?: string, metrics?: string[], verificationPlan?: string,
+        priority?: string, metrics?: unknown[], verificationPlan?: string, requirement?: UserRequirement,
       }
       try {
         const model = app.config.model || 'step-5'
@@ -285,11 +316,14 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
             goal: String(body.objective || '').trim(),
             workspace: String(body.workspace || process.cwd()),
             mandate: { scope: '用户创建的任务', allowedTools: ['read', 'shell'], maxModelCalls: app.config.maxModelCalls ?? 24, concurrency: 2, modelRoute: model },
+            requirement: body.requirement ?? { text: String(body.objective || ''), source: { kind: 'task-form' } },
           })
           goalId = created.id
         }
         const owner = app.store.owner(goalId)
-        const metrics = Array.isArray(body.metrics) && body.metrics.length ? body.metrics : ['结果写进合同字段']
+        const requestedMetrics = normalizeMetrics(body.metrics)
+        const metrics = requestedMetrics.length ? requestedMetrics : ['结果写进合同字段']
+        const legacyCriteria = metrics.filter((item): item is string => typeof item === 'string')
         const task = app.store.createTask(goalId, owner.sessionId, {
           title: String(body.title || '').trim(),
           kind: 'execution',
@@ -302,8 +336,8 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
             instruction: body.executorInstruction || '按目标完成，并把结果写进合同要求的字段。',
             skills: ['investigate'],
             inputRefs: ['workspace'],
-            outputContract: { requiredFields: ['result'], requiredArtifacts: ['submission.json'] },
-            acceptanceCriteria: metrics,
+            outputContract: { requiredFields: ['result'] },
+            acceptanceCriteria: legacyCriteria,
             modelRoute: body.executorModel || model,
           },
           reviewer: {
@@ -312,10 +346,11 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
             skills: ['independent-review'],
             inputRefs: ['submission'],
             outputContract: { requiredFields: ['verdict'] },
-            acceptanceCriteria: metrics,
+            acceptanceCriteria: legacyCriteria,
             modelRoute: body.reviewerModel || model,
           },
         })
+        if (body.longTermId) app.store.recordTaskRequirement(goalId, task.taskId, 'user:local', body.requirement ?? { text: String(body.objective || ''), source: { kind: 'task-form' } })
         startRun(goalId)
         return json({ goalId, ...task })
       } catch (error) {
@@ -459,17 +494,156 @@ export function stopGoal(id: string, actor: string): number {
   return killed + sessions.size
 }
 
-export function schedulePrompt(id: string, reason: string): string {
-  return `[longterm-wake] goal=${id}\n${reason}\n调用 longterm_state 读取当前状态后再决定。这次唤醒不规定等待次数、路线或文件名。`
+type OwnerStep = { kind: 'reject' } | { kind: 'enter', messages: DshMessage[], startsRequestSeries?: true }
+
+const ownerSignal = '[longterm-owner-wake]'
+const timerSignal = '[longterm-owner-timer]'
+const ownerWakes = new Map<string, Promise<void>>()
+const admittedOwnerInputs = new WeakMap<DshAgent, { turn: number, eventIds: number[], revision: number }>()
+const ownerRevisions = new WeakMap<DshAgent, number>()
+
+function ownerGoal(store: LongTermStore, sessionId: string): string | undefined {
+  const row = store.db.prepare('SELECT id FROM lt_goals WHERE dsh_session_id = ?').get(sessionId) as { id: string } | undefined
+  return row?.id
 }
 
-export function ownerBrief(id: string): string {
-  const responsibilities = '你只负责理解结果、维护 Known/Fog 和路线、派发任务与汇报，不得制作正式成果或充当 Reviewer。每次唤醒检查新证据及局限、认识、路线和里程碑，无变化不重复写入。遵守创建时合同，不能降低标准。\n'
-  return responsibilities + `你负责长程目标 ${id}。先调用 longterm_state 读取当前地图、任务、事件、预算、modelRoute 和已安装 skills。然后只用 longterm_map、longterm_create_task、longterm_relate、longterm_confirm_contract、longterm_cancel_task、longterm_replace_dependency、longterm_dispatch、longterm_wait、longterm_milestone、longterm_evaluate、longterm_finish 改变状态。longterm_create_task 必须带同一份 metrics，以及 verificationPlan；没有单独验收方案时 verificationPlan 传空字符串，不要留空让两套角色指标各说各话。执行依赖写 dependsOn，或用 longterm_relate 且 blocks 为 true。只是认识来源用 longterm_relate，blocks 为 false。不要把 links 写进 longterm_map。旧任务指标冲突时用 longterm_confirm_contract 确认唯一指标后再继续。longterm_dispatch 派出任务后立即返回，不要等任务结束。任务进入终态后，宿主会另起一条消息把结果送回这个会话。预算不够继续时也会另起一条消息，健康任务不会因此被取消。收到结果后先调用 longterm_state，再决定是否改路线或继续派发。不要取消仍有子会话、正在健康执行的任务。提交失败、验收中断和执行退出由任务循环在同一个任务里恢复；blocked 只表示这个任务自己已经无法继续，吸收原因后再决定路线，不要为了重试去取消并新建。创建任务时，modelRoute 必须等于状态里的 modelRoute，skills 只能从状态里的 skills 选择，executor 和 reviewer 都要有 role、instruction，以及 requiredFields 或 requiredArtifacts。inputRefs 可以是文件或目录。Ask 模式只是模型通道，这些工具由 DSH 执行，可以调用。longterm_wait 只登记一次未来的原生日程，然后结束本回合；不要调用 wait_agent，也不要重复改同一条等待。等待几次、选择哪条路线、写什么文件，只由目标和工具返回的实时状态决定。历史消息里的旧计划如果和 longterm_state 不一致，以工具结果为准。验收 PASS 只说明这次交付过关，科学结论仍由 longterm_evaluate 记录。`
+function ownerEvents(store: LongTermStore, id: string) {
+  return store.pendingEvents(id)
 }
 
-export function resultPrompt(id: string, taskId: string, status: string): string {
-  return `[longterm-result] goal=${id} task=${taskId} status=${status}\n调用 longterm_state 读取当前状态后再决定。这次消息不规定路线或文件名。其他仍在执行的任务继续。`
+function canWake(store: LongTermStore, id: string): boolean {
+  return ['active', 'waiting'].includes(String(store.goal(id)['status']))
+}
+
+export function schedulePrompt(id: string, at: number): string {
+  return `${timerSignal} goal=${id} at=${at}`
+}
+
+function takeTimer(store: LongTermStore, id: string, at: number): OwnerTrigger | undefined {
+  const raw = store.goal(id)['wait_json']
+  if (!canWake(store, id) || typeof raw !== 'string') return undefined
+  const wait = JSON.parse(raw) as { at: number, reason: string, fired: boolean }
+  if (wait.fired || wait.at !== at || store.now() < wait.at) return undefined
+  store.setWait(id, { ...wait, fired: true })
+  store.setStatus(id, 'active')
+  if (store.ready(id).length > 0) launchReady(id)
+  if (store.runningCount(id) > 0 && ownerEvents(store, id).length === 0) return undefined
+  store.enqueue(id, 'owner.timer', { reason: wait.reason }, `owner-timer:${at}`)
+  return { id: `timer:${at}`, type: 'timer', detail: wait.reason }
+}
+
+function ownerStep(store: LongTermStore, id: string, agent: DshAgent, turn: number, decision: Extract<OwnerStep, { kind: 'enter' }>): OwnerStep {
+  const triggers: OwnerTrigger[] = []
+  const messages = decision.messages.filter(message => {
+    const text = message.content?.[0]?.text
+    if (message.source?.kind === 'schedule' && text?.includes(timerSignal)) {
+      const match = text.match(/\[longterm-owner-timer\] goal=(\S+) at=(\d+)/)
+      const trigger = match?.[1] === id ? takeTimer(store, id, Number(match[2])) : undefined
+      if (trigger) triggers.push(trigger)
+      return false
+    }
+    if (message.source?.kind === 'longterm' && text?.startsWith(ownerSignal)) {
+      const type = text.slice(ownerSignal.length).trim()
+      if (canWake(store, id) && (type !== 'event' || ownerEvents(store, id).length)) {
+        triggers.push({ id: message.id ?? type, type })
+      }
+      return false
+    }
+    if (message.source?.kind === 'user') {
+      const amendment = captureRequirementAmendment(store, id, agent.id, message)
+      triggers.push({ id: message.id ?? `user:${turn}`, type: amendment?.type ?? 'user', detail: amendment?.detail })
+    }
+    return true
+  })
+  if (!triggers.length) {
+    if (!messages.length && decision.messages.length) return { kind: 'reject' }
+    return { ...decision, messages }
+  }
+  const events = ownerEvents(store, id).slice(0, 20)
+  const revision = Number(store.goal(id)['map_revision'])
+  const previous = admittedOwnerInputs.get(agent)
+  const eventIds = [...new Set([...(previous?.turn === turn ? previous.eventIds : []), ...events.map(row => Number(row['id']))])]
+  admittedOwnerInputs.set(agent, { turn, eventIds, revision })
+  return {
+    ...decision,
+    messages: [{
+      id: randomUUID(), role: 'user', source: { kind: 'longterm' },
+      content: [{ type: 'text', text: buildOwnerInput(store, id, triggers, events, ownerRevisions.get(agent) ?? lastOwnerRevision(agent)) }],
+    }, ...messages],
+  }
+}
+
+function captureRequirementAmendment(store: LongTermStore, id: string, sessionId: string | undefined, message: DshMessage): { type: string, detail?: string } | undefined {
+  const blocks = message.content ?? []
+  const text = blocks.filter(block => block.type === 'text').map(block => block.text ?? '').join('\n')
+  const match = /^\/requirement (append|replace)(?: task=(\S+))?[ \t]*\n([\s\S]+)$/.exec(text)
+  if (!match) return undefined
+  if (!sessionId || !message.id) return { type: 'requirement.error', detail: '缺少已验证的会话或消息 ID' }
+  const taskId = match[2] ?? null
+  try {
+    const actorId = String(store.goal(id)['created_by'])
+    const versions = store.requirementContext(id, taskId ?? undefined).versions as {
+      taskId: string | null, version: number, requirement: UserRequirement,
+    }[]
+    const scoped = versions.filter(version => version.taskId === taskId)
+    if (scoped.some(version => version.requirement.source.messageId === message.id && version.requirement.source.sessionId === sessionId)) {
+      return { type: 'requirement' }
+    }
+    store.reviseRequirement(id, actorId, taskId, scoped.at(-1)?.version ?? 0, {
+      text: match[3] ?? '', effect: match[1] === 'replace' ? 'replace' : 'append',
+      source: { kind: 'dsh.user', messageId: message.id, sessionId },
+      attachments: blocks.flatMap((block, index) => block.type === 'text' ? [] : [{ index, type: block.type, sessionId, messageId: message.id }]),
+    })
+    return { type: 'requirement' }
+  } catch (error) {
+    return { type: 'requirement.error', detail: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+function lastOwnerRevision(agent: DshAgent): number {
+  const text = (agent.session.deriveMessages?.() ?? []).findLast(message =>
+    message.source?.kind === 'longterm' && message.content?.[0]?.text?.startsWith('[longterm-owner]'),
+  )?.content?.[0]?.text
+  return Number(text?.split('\n', 1)[0]?.match(/mapRevision=(\d+)$/)?.[1] ?? 0)
+}
+
+function settleOwnerStep(store: LongTermStore, agent: DshAgent): void {
+  const input = admittedOwnerInputs.get(agent)
+  if (!input || !agent.id) return
+  admittedOwnerInputs.delete(agent)
+  const id = ownerGoal(store, agent.id)
+  if (!id) return
+  const events = agent.session.snapshotEvents?.() ?? []
+  const end = events.findLast(event => event.type === 'turn/end' && event.data?.turn === input.turn)
+  if (end?.data?.reason?.kind !== 'completed') return
+  store.consumeEvents(id, input.eventIds)
+  ownerRevisions.set(agent, input.revision)
+  if (ownerEvents(store, id).length) queueOwnerWake(id)
+}
+
+function queueOwnerWake(id: string): void {
+  const app = current
+  if (!app || !canWake(app.store, id) || ownerWakes.has(id)) return
+  let pendingAtStart: number[] = []
+  const job = Promise.resolve().then(async () => {
+    const sessionId = await ensureSession(id)
+    const agent = sessionId ? await liveAgent(sessionId) : undefined
+    if (!agent?.whenIdle || !agent.followup) return
+    await agent.whenIdle()
+    if (!canWake(app.store, id)) return
+    pendingAtStart = ownerEvents(app.store, id).map(row => Number(row['id']))
+    if (!pendingAtStart.length) return
+    agent.followup(ownerWakeMessage('event'))
+    await agent.whenIdle()
+  }).catch(error => app.store.note('owner.wake_failed', { id, error: String(error) })).finally(() => {
+    ownerWakes.delete(id)
+    if (ownerEvents(app.store, id).some(row => !pendingAtStart.includes(Number(row['id']))) && pendingAtStart.length) queueOwnerWake(id)
+  })
+  ownerWakes.set(id, job)
+}
+
+function ownerWakeMessage(type: string): DshMessage {
+  return { id: randomUUID(), role: 'user', source: { kind: 'longterm' }, content: [{ type: 'text', text: `${ownerSignal} ${type}` }] }
 }
 
 export function arm(id: string): void {
@@ -495,10 +669,9 @@ async function recordSchedule(id: string): Promise<void> {
     try { await app.services.schedule.edit({ id: String(previous), action: 'delete' }, sessionId) } catch { /* already gone */ }
   }
   try {
-    const reason = String(wait.reason ?? '等待到期')
     const entry = await app.services.schedule.create({
       title: `longterm ${id}`.slice(0, 120),
-      prompt: schedulePrompt(id, reason),
+      prompt: schedulePrompt(id, wait.at),
       timing: { kind: 'at', at: new Date(wait.at).toISOString() },
       target: { kind: 'session', sessionId },
     }, sessionId)
@@ -560,10 +733,43 @@ function lastSeq(agent: DshAgent): number {
   return seqs.length ? Math.max(...seqs) : 0
 }
 
-function traceAfter(agent: DshAgent, sessionId: string, before: number): { sessionId: string, fromSeq?: number, toSeq?: number, unavailable?: string } {
+function traceAfter(agent: DshAgent, sessionId: string, before: number): NonNullable<RoleReply['trace']> {
   const after = lastSeq(agent)
   if (after <= before) return { sessionId, unavailable: '这次回合没有新的 session 事件' }
-  return { sessionId, fromSeq: before + 1, toSeq: after }
+  return { sessionId, fromSeq: before + 1, toSeq: after, telemetry: sessionTelemetry(agent.session.snapshotEvents?.() ?? [], before) }
+}
+
+/**
+ * Report a role turn that failed for a reason the task loop must act on.
+ *
+ * A committed role may still be released by the host; that is a success, not a
+ * failure. Everything else that ends a turn early is surfaced with the cause
+ * the session actually recorded.
+ */
+export function terminalFailure(trace: RoleReply['trace']): { failureKind: 'api_error' | 'blocked', message: string } | undefined {
+  const events = trace?.telemetry?.events as { type?: string, kind?: string, code?: string }[] | undefined
+  const terminal = events?.filter(event => event.type === 'turn/end').at(-1)
+  if (terminal?.kind === 'error') return { failureKind: 'api_error', message: `模型请求失败${terminal.code ? `：${terminal.code}` : ''}` }
+  if (terminal?.kind === 'blocked') return { failureKind: 'blocked', message: '会话被阻塞' }
+  return undefined
+}
+
+/**
+ * Fail the turn unless it ended successfully.
+ *
+ * `released` is a success: the host stopped the role itself once the formal
+ * commit existed. A cancelled, blocked or errored turn is not.
+ */
+function assertSuccessfulTurn(trace: RoleReply['trace'], stopReason?: string, releasedByHost = false): void {
+  const detail = classifyTermination(trace, stopReason, { releasedByHost })
+  if (isSuccessfulTermination(detail.termination)) return
+  if (detail.termination === 'api_error') {
+    throw Object.assign(new Error(terminationMessage(detail)), { failureKind: 'api_error', trace })
+  }
+  if (detail.termination === 'blocked') {
+    throw Object.assign(new Error(terminationMessage(detail)), { failureKind: 'blocked', trace })
+  }
+  throw Object.assign(new Error(terminationMessage(detail)), { failureKind: 'execution_error', trace })
 }
 
 function messageVisible(agent: DshAgent, id: string): boolean {
@@ -572,7 +778,7 @@ function messageVisible(agent: DshAgent, id: string): boolean {
   return [...(agent.inbox?.nextTurn ?? []), ...(agent.inbox?.nextStep ?? [])].some(item => item.id === id)
 }
 
-export function startRun(id: string): void {
+export function startRun(id: string, recovering = false): void {
   const app = current
   if (!app || jobs.has(id)) return
   const status = String(app.store.goal(id)['status'])
@@ -586,7 +792,7 @@ export function startRun(id: string): void {
       console.error(`longterm dispatch failed: ${message}`)
       app.store.note('dispatch.failed', { goalId: id, error: message })
     }
-    await wakeOwner(id)
+    await wakeOwner(id, recovering)
   }
   const finish = (job: Promise<unknown>) => {
     jobs.set(id, job)
@@ -672,7 +878,7 @@ class DshRoleModel implements RoleModel {
       try {
         await app.services.subagents.sendMessage(parent, turn.resumeSessionId, [{ type: 'text', text: turn.prompt }], { signal })
       } catch (error) {
-        if (!sessionUnavailable(error)) throw error
+        if (!sessionUnavailable(error)) throw Object.assign(error instanceof Error ? error : new Error(String(error)), { failureKind: 'resume_error' })
         const stopped = await revokeSession(turn.resumeSessionId)
         if (!stopped) throw new Error('原会话尚未停止，不能接续')
         for (const set of liveChildren.values()) set.delete(turn.resumeSessionId)
@@ -680,16 +886,23 @@ class DshRoleModel implements RoleModel {
       }
       const child = await residentChild(turn.resumeSessionId)
       if (!child?.whenIdle) throw new Error('原执行会话不能继续')
-      const stop = releaseAfterCommit(turn, turn.resumeSessionId)
+      const release = releaseAfterCommit(turn, turn.resumeSessionId)
       try {
         restrictRole(child, turn.role)
         await child.whenIdle()
       } finally {
-        stop()
+        release.stop()
       }
-      return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, source: 'tool', trace: traceAfter(child, turn.resumeSessionId, before) }
+      const trace = traceAfter(child, turn.resumeSessionId, before)
+      // A committed role may still be released by the host; that is a real outcome,
+      // not a failure. Everything else must be judged on how the turn actually ended.
+      assertSuccessfulTurn(trace, undefined, release.released())
+      return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, source: 'tool', trace }
     }
+    const childId = turn.role === 'reviewer' ? randomUUID() : undefined
+    if (childId && turn.attemptId) app.store.rememberChat(turn.attemptId, childId)
     const activation = await app.services.subagents.startActivation({
+      ...(childId ? { childId } : {}),
       provider: 'spawn',
       parent,
       label: turn.role,
@@ -697,25 +910,31 @@ class DshRoleModel implements RoleModel {
       cwd: turn.cwd,
       signal,
       delivery: 'caller',
-      agentOptions: turn.modelRoute === 'step-5' ? { provider: 'step', model: 'deepseek-v4-flash' } : { model: turn.modelRoute },
-    })
-    let stop = (): void => {}
+      agentOptions: modelRouteOptions(turn.modelRoute),
+    }).catch(error => { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { failureKind: 'startup_error' }) })
+    let release: { stop: () => void, released: () => boolean } = { stop: () => {}, released: () => false }
     try {
       if (turn.attemptId) app.store.rememberChat(turn.attemptId, activation.childId)
       trackChild(goalId, activation.childId)
       const spawned = app.services.agents?.get(activation.childId)
       if (!spawned) throw new Error('子会话没有挂上，不能在未收紧权限时继续')
       restrictRole(spawned, turn.role)
-      stop = releaseAfterCommit(turn, activation.childId)
-      const result = await activation.result
+      release = releaseAfterCommit(turn, activation.childId)
+      const result = await activation.result.catch(error => {
+        const child = app.services?.agents?.get(activation.childId)
+        const trace = child ? traceAfter(child, activation.childId, 0) : { sessionId: activation.childId, unavailable: '子会话日志还不能读取' }
+        const failure = terminalFailure(trace)
+        throw Object.assign(error instanceof Error ? error : new Error(String(error)), { failureKind: failure?.failureKind ?? 'execution_error', trace })
+      })
       const text = (result.output ?? []).map(block => block.text ?? '').filter(Boolean).join('\n')
       const child = app.services.agents?.get(activation.childId)
       const trace = child ? traceAfter(child, activation.childId, 0) : { sessionId: activation.childId, unavailable: '子会话日志还不能读取' }
-      if (roleCommitted(turn) || text) return { text, sessionId: activation.childId, source: 'tool', trace }
-      if (result.stopReason && result.stopReason !== 'completed') throw new Error(result.diagnostic || `子会话结束：${result.stopReason}`)
+      // The turn outcome decides whether the role finished. A submission existing
+      // is not evidence of a normal finish, so the termination is checked first.
+      assertSuccessfulTurn(trace, result.stopReason, release.released())
       return { text, sessionId: activation.childId, source: 'tool', trace }
     } finally {
-      stop()
+      release.stop()
       await activation.dispose()
     }
   }
@@ -733,38 +952,6 @@ async function revokeSession(sessionId: string): Promise<boolean> {
   return settled || !app?.services?.agents?.get(sessionId)
 }
 
-async function notifyContract(id: string, taskId: string): Promise<void> {
-  const app = current
-  if (!app) return
-  if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(app.store.goal(id)['status']))) return
-  const sessionId = await ensureSession(id)
-  if (!sessionId) return
-  const agent = await liveAgent(sessionId)
-  if (!agent?.followup) return
-  agent.followup({
-    id: randomUUID(),
-    role: 'user',
-    content: [{ type: 'text', text: `[longterm-contract] goal=${id} task=${taskId}\n执行和验收还没有同一份指标。先调用 longterm_confirm_contract，再派发。不要按其中一套指标开工。` }],
-    source: { kind: 'longterm' },
-  })
-}
-
-async function notifyBudget(id: string, detail: { taskId: string, callsLeft: number, needed: number }): Promise<void> {
-  const app = current
-  if (!app) return
-  if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(app.store.goal(id)['status']))) return
-  const sessionId = await ensureSession(id)
-  if (!sessionId) return
-  const agent = await liveAgent(sessionId)
-  if (!agent?.followup) return
-  agent.followup({
-    id: randomUUID(),
-    role: 'user',
-    content: [{ type: 'text', text: `[longterm-budget] goal=${id} task=${detail.taskId} callsLeft=${detail.callsLeft} needed=${detail.needed}\n这次调用不够继续。调用 longterm_state 查看预算。仍可完成的验收会继续，健康任务不会被取消。` }],
-    source: { kind: 'longterm' },
-  })
-}
-
 export function cancelRoleSessions(chatIds: string[]): void {
   const app = current
   for (const sessionId of chatIds) {
@@ -780,34 +967,29 @@ function trackChild(goalId: string, sessionId: string): void {
   liveChildren.set(goalId, set)
 }
 
+const reviewerToolNames = new Set(['longterm_observe', 'longterm_review'])
+const restrictedReviewers = new WeakSet<DshAgent>()
+
+function reviewerSession(store: LongTermStore, sessionId: string): boolean {
+  return Boolean(store.db.prepare("SELECT 1 FROM lt_attempts WHERE role = 'reviewer' AND cursor_chat_id = ? LIMIT 1").get(sessionId))
+}
+
 function restrictRole(agent: DshAgent, role: string): void {
-  const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { deny: string[] }) => void } } }).ctx?.tools
+  if (role === 'reviewer' && restrictedReviewers.has(agent)) return
+  const tools = (agent as { ctx?: { tools?: { restrict?: (filter: { deny?: string[], allow?: string[] }) => void } } }).ctx?.tools
   if (!tools?.restrict) throw new Error(`角色 ${role} 不能收紧工具权限，已停止`)
-  const ownerOnly = ['longterm_create_task', 'longterm_relate', 'longterm_confirm_contract', 'longterm_dispatch', 'longterm_finish', 'longterm_map', 'longterm_wait', 'longterm_cancel_task', 'longterm_replace_dependency', 'longterm_evaluate', 'longterm_milestone', 'longterm_run', 'longterm_stop', 'longterm_state', 'longterm_get']
-  const deny = role === 'reviewer'
-    ? ['bash', 'shell', 'write', 'edit', 'delete', 'longterm_submit', ...ownerOnly]
-    : ['longterm_review', ...ownerOnly]
-  try { tools.restrict({ deny }) } catch (error) {
+  const ownerOnly = ['longterm_create_task', 'longterm_relate', 'longterm_confirm_contract', 'longterm_dispatch', 'longterm_finish', 'longterm_map', 'longterm_wait', 'longterm_cancel_task', 'longterm_replace_dependency', 'longterm_evaluate', 'longterm_milestone', 'longterm_run', 'longterm_stop', 'longterm_get', 'longterm_retry_review']
+  try {
+    if (role === 'reviewer') {
+      tools.restrict({ allow: [...reviewerToolNames] })
+      restrictedReviewers.add(agent)
+    } else {
+      tools.restrict({ deny: [...reviewerToolNames, ...ownerOnly] })
+    }
+  } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
     throw new Error(`角色 ${role} 不能收紧工具权限，已停止：${message}`)
   }
-}
-
-async function notifyResult(id: string, taskId: string, status: string): Promise<void> {
-  const app = current
-  if (!app) return
-  if (['completed', 'exhausted', 'failed', 'cancelled', 'paused'].includes(String(app.store.goal(id)['status']))) return
-  const sessionId = await ensureSession(id)
-  if (!sessionId) return
-  const agent = await liveAgent(sessionId)
-  if (!agent?.followup) return
-  if (['completed', 'exhausted', 'failed', 'cancelled', 'paused'].includes(String(app.store.goal(id)['status']))) return
-  agent.followup({
-    id: randomUUID(),
-    role: 'user',
-    content: [{ type: 'text', text: resultPrompt(id, taskId, status) }],
-    source: { kind: 'longterm' },
-  })
 }
 
 async function residentChild(sessionId: string): Promise<DshAgent | undefined> {
@@ -820,24 +1002,90 @@ async function residentChild(sessionId: string): Promise<DshAgent | undefined> {
   return app?.services?.agents?.get(sessionId)
 }
 
+/**
+ * Whether the role has recorded its formal commit.
+ *
+ * The check is on the artifact the role produced, not on the task status. The
+ * task only moves on after the turn ends, so waiting for the task status would
+ * never release the role: the release would depend on a transition that the
+ * release itself is meant to come before.
+ */
 function roleCommitted(turn: RoleTurn): boolean {
   const app = current
   if (!app || !turn.attemptId) return false
   if (turn.role === 'reviewer') {
-    const row = app.store.db.prepare(`SELECT t.status AS status FROM lt_attempts a JOIN lt_reviews r ON r.submission_id = a.submission_id JOIN tasks t ON t.id = a.task_id WHERE a.id = ?`).get(turn.attemptId) as { status?: string } | undefined
-    return Boolean(row && row.status !== 'in_review')
+    const row = app.store.db.prepare(`SELECT r.id AS id FROM lt_attempts a JOIN lt_reviews r ON r.submission_id = a.submission_id AND r.reviewer_session_id = a.session_id WHERE a.id = ?`).get(turn.attemptId) as { id?: string } | undefined
+    return Boolean(row?.id)
   }
-  const row = app.store.db.prepare(`SELECT t.status AS status FROM lt_submissions s JOIN tasks t ON t.id = s.task_id WHERE s.attempt_id = ?`).get(turn.attemptId) as { status?: string } | undefined
-  return row?.status === 'in_review'
+  const row = app.store.db.prepare('SELECT id FROM lt_submissions WHERE attempt_id = ?').get(turn.attemptId) as { id?: string } | undefined
+  return Boolean(row?.id)
 }
 
-function releaseAfterCommit(turn: RoleTurn, sessionId: string): () => void {
-  if (!turn.attemptId || turn.role === 'owner') return () => {}
+/**
+ * Release a role once its formal commit is recorded.
+ *
+ * The release is a `hook` cancellation, so the session records it distinctly
+ * from a user, parent or disposal cancellation. The task loop then knows the
+ * role was released by the host after a real commit rather than having been
+ * interrupted, and can report that outcome honestly.
+ *
+ * The returned state also tells the caller that the host performed the
+ * release, which is the only proof available when the session did not persist
+ * the cancel cause.
+ */
+export function releaseAfterCommit(turn: RoleTurn, sessionId: string): { stop: () => void, released: () => boolean } {
+  let released = false
+  if (!turn.attemptId || turn.role === 'owner') return { stop: () => {}, released: () => false }
   const timer = setInterval(() => {
-    if (!roleCommitted(turn)) return
-    current?.services?.agents?.get(sessionId)?.cancel?.({ kind: 'parent', reason: 'longterm role commit recorded' })
+    if (released || !roleCommitted(turn)) return
+    // A pause, a cancellation, a finished goal or a newer epoch already ended
+    // this role for a reason of its own. Releasing it on top of that would put
+    // a host release over a user stop, and the loop would read the user's stop
+    // as a normal end.
+    if (!releaseStillOurs(turn)) return
+    const agent = current?.services?.agents?.get(sessionId)
+    if (!agent?.cancel) return
+    try {
+      agent.cancel({ kind: 'hook', reason: COMMITTED_RELEASE_HOOK })
+    } catch (error) {
+      // A cancel that throws did not release anything. Reporting it keeps the
+      // turn's real outcome in charge instead of an exception inside a timer.
+      current?.store.note('session.release_failed', { sessionId, attemptId: turn.attemptId, error: String(error) })
+      return
+    }
+    // One release is enough. A second cancel would only add another abort to
+    // the very trace the termination is read from.
+    released = true
+    clearInterval(timer)
   }, 250)
-  return () => clearInterval(timer)
+  return { stop: () => clearInterval(timer), released: () => released }
+}
+
+/**
+ * Whether the host may still release this role on its own.
+ *
+ * The release is only legitimate while this task is still the live one. Once
+ * the user paused it, cancelled it, finished the goal or moved to a newer
+ * execution epoch, the turn already ended for a reason the loop has to report
+ * as it is.
+ */
+export function releaseStillOurs(turn: RoleTurn): boolean {
+  const app = current
+  if (!app || !turn.attemptId) return false
+  try {
+    const row = app.store.db.prepare('SELECT task_id FROM lt_attempts WHERE id = ?').get(turn.attemptId) as { task_id?: string } | undefined
+    const taskId = row?.task_id
+    if (!taskId) return false
+    const meta = app.store.meta(taskId)
+    const goal = app.store.goal(String(meta['long_term_id']))
+    if (['paused', 'completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) return false
+    if (Number(meta['execution_epoch']) !== Number(goal['execution_epoch'])) return false
+    if (app.store.userPaused(taskId)) return false
+    const status = app.store.provider.getTask(taskId).status
+    return status !== 'canceled' && status !== 'done'
+  } catch {
+    return false
+  }
 }
 
 async function liveAgent(sessionId: string): Promise<DshAgent | undefined> {
@@ -875,20 +1123,25 @@ function sessionMessages(agent: DshAgent): { id?: string, role?: string, text: s
   return [...fromProjection, ...fromEvents]
 }
 
-async function wakeOwner(id: string): Promise<void> {
+async function wakeOwner(id: string, recovering: boolean): Promise<void> {
   const app = current
   if (!app?.services?.sessionController || !app.services.agents) throw new Error('Long term 需要 DSH Session，不能再启动独立决策循环')
   const sessionId = await ensureSession(id)
   if (!sessionId) throw new Error('没有创建 Owner 会话')
   const agent = await liveAgent(sessionId)
   if (!agent?.followup || !agent.whenIdle) throw new Error('Owner 会话不能接收 followup')
-  agent.followup({
-    id: randomUUID(),
-    role: 'user',
-    content: [{ type: 'text', text: ownerBrief(id) }],
-    source: { kind: 'longterm' },
-  })
+  if (!canWake(app.store, id)) return
+  if (recovering && !ownerEvents(app.store, id).length && (lastOwnerRevision(agent) > 0 || app.store.runningCount(id) > 0)) return
   await agent.whenIdle()
+  if (!canWake(app.store, id)) return
+  agent.followup(ownerWakeMessage(recovering ? 'recover' : 'start'))
+  await agent.whenIdle()
+}
+
+export function launchReady(id: string): string[] {
+  const app = current
+  if (!app?.services?.sessionController || !app.services.agents) return []
+  return app.engine.launch(id, new DshRoleModel())
 }
 
 export async function dispatchGoal(id: string, sessionId: string): Promise<unknown> {
@@ -909,7 +1162,10 @@ async function recoverDueWaits(ids: string[]): Promise<void> {
   if (!app) return
   for (const id of ids) {
     if (jobs.has(id)) continue
-    if (app.store.goal(id)['dsh_schedule_id']) continue
-    startRun(id)
+    const raw = app.store.goal(id)['wait_json']
+    if (typeof raw !== 'string') continue
+    const wait = JSON.parse(raw) as { at: number, fired?: boolean }
+    if (!wait.fired) takeTimer(app.store, id, wait.at)
+    if (ownerEvents(app.store, id).length) queueOwnerWake(id)
   }
 }
