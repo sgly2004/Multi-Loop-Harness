@@ -5,6 +5,7 @@ import { abortGoal } from './cursor-model.ts'
 import { LongTermEngine, sessionUnavailable, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
 import { LoopError } from './errors.ts'
 import { sessionTelemetry } from './session-telemetry.ts'
+import { classifyTermination, isSuccessfulTermination, terminationMessage, COMMITTED_RELEASE_HOOK } from './termination.ts'
 import { LongTermStore, type GoalContract, type Mandate } from './store.ts'
 
 interface JobHandle {
@@ -573,6 +574,13 @@ function traceAfter(agent: DshAgent, sessionId: string, before: number): NonNull
   return { sessionId, fromSeq: before + 1, toSeq: after, telemetry: sessionTelemetry(agent.session.snapshotEvents?.() ?? [], before) }
 }
 
+/**
+ * Report a role turn that failed for a reason the task loop must act on.
+ *
+ * A committed role may still be released by the host; that is a success, not a
+ * failure. Everything else that ends a turn early is surfaced with the cause
+ * the session actually recorded.
+ */
 export function terminalFailure(trace: RoleReply['trace']): { failureKind: 'api_error' | 'blocked', message: string } | undefined {
   const events = trace?.telemetry?.events as { type?: string, kind?: string, code?: string }[] | undefined
   const terminal = events?.filter(event => event.type === 'turn/end').at(-1)
@@ -581,9 +589,22 @@ export function terminalFailure(trace: RoleReply['trace']): { failureKind: 'api_
   return undefined
 }
 
-function assertSuccessfulTurn(trace: RoleReply['trace']): void {
-  const failure = terminalFailure(trace)
-  if (failure) throw Object.assign(new Error(failure.message), { failureKind: failure.failureKind, trace })
+/**
+ * Fail the turn unless it ended successfully.
+ *
+ * `released` is a success: the host stopped the role itself once the formal
+ * commit existed. A cancelled, blocked or errored turn is not.
+ */
+function assertSuccessfulTurn(trace: RoleReply['trace'], stopReason?: string, releasedByHost = false): void {
+  const detail = classifyTermination(trace, stopReason, { releasedByHost })
+  if (isSuccessfulTermination(detail.termination)) return
+  if (detail.termination === 'api_error') {
+    throw Object.assign(new Error(terminationMessage(detail)), { failureKind: 'api_error', trace })
+  }
+  if (detail.termination === 'blocked') {
+    throw Object.assign(new Error(terminationMessage(detail)), { failureKind: 'blocked', trace })
+  }
+  throw Object.assign(new Error(terminationMessage(detail)), { failureKind: 'execution_error', trace })
 }
 
 function messageVisible(agent: DshAgent, id: string): boolean {
@@ -700,15 +721,17 @@ class DshRoleModel implements RoleModel {
       }
       const child = await residentChild(turn.resumeSessionId)
       if (!child?.whenIdle) throw new Error('原执行会话不能继续')
-      const stop = releaseAfterCommit(turn, turn.resumeSessionId)
+      const release = releaseAfterCommit(turn, turn.resumeSessionId)
       try {
         restrictRole(child, turn.role)
         await child.whenIdle()
       } finally {
-        stop()
+        release.stop()
       }
       const trace = traceAfter(child, turn.resumeSessionId, before)
-      if (!roleCommitted(turn)) assertSuccessfulTurn(trace)
+      // A committed role may still be released by the host; that is a real outcome,
+      // not a failure. Everything else must be judged on how the turn actually ended.
+      assertSuccessfulTurn(trace, undefined, release.released())
       return { text: messageText(child, 'assistant'), sessionId: turn.resumeSessionId, source: 'tool', trace }
     }
     const activation = await app.services.subagents.startActivation({
@@ -721,14 +744,14 @@ class DshRoleModel implements RoleModel {
       delivery: 'caller',
       agentOptions: modelRouteOptions(turn.modelRoute),
     }).catch(error => { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { failureKind: 'startup_error' }) })
-    let stop = (): void => {}
+    let release: { stop: () => void, released: () => boolean } = { stop: () => {}, released: () => false }
     try {
       if (turn.attemptId) app.store.rememberChat(turn.attemptId, activation.childId)
       trackChild(goalId, activation.childId)
       const spawned = app.services.agents?.get(activation.childId)
       if (!spawned) throw new Error('子会话没有挂上，不能在未收紧权限时继续')
       restrictRole(spawned, turn.role)
-      stop = releaseAfterCommit(turn, activation.childId)
+      release = releaseAfterCommit(turn, activation.childId)
       const result = await activation.result.catch(error => {
         const child = app.services?.agents?.get(activation.childId)
         const trace = child ? traceAfter(child, activation.childId, 0) : { sessionId: activation.childId, unavailable: '子会话日志还不能读取' }
@@ -738,12 +761,12 @@ class DshRoleModel implements RoleModel {
       const text = (result.output ?? []).map(block => block.text ?? '').filter(Boolean).join('\n')
       const child = app.services.agents?.get(activation.childId)
       const trace = child ? traceAfter(child, activation.childId, 0) : { sessionId: activation.childId, unavailable: '子会话日志还不能读取' }
-      if (roleCommitted(turn)) return { text, sessionId: activation.childId, source: 'tool', trace }
-      assertSuccessfulTurn(trace)
-      if (result.stopReason && result.stopReason !== 'completed') throw Object.assign(new Error(result.diagnostic || `子会话结束：${result.stopReason}`), { failureKind: result.stopReason === 'blocked' ? 'blocked' : 'execution_error', trace })
+      // The turn outcome decides whether the role finished. A submission existing
+      // is not evidence of a normal finish, so the termination is checked first.
+      assertSuccessfulTurn(trace, result.stopReason, release.released())
       return { text, sessionId: activation.childId, source: 'tool', trace }
     } finally {
-      stop()
+      release.stop()
       await activation.dispose()
     }
   }
@@ -848,24 +871,46 @@ async function residentChild(sessionId: string): Promise<DshAgent | undefined> {
   return app?.services?.agents?.get(sessionId)
 }
 
+/**
+ * Whether the role has recorded its formal commit.
+ *
+ * The check is on the artifact the role produced, not on the task status. The
+ * task only moves on after the turn ends, so waiting for the task status would
+ * never release the role: the release would depend on a transition that the
+ * release itself is meant to come before.
+ */
 function roleCommitted(turn: RoleTurn): boolean {
   const app = current
   if (!app || !turn.attemptId) return false
   if (turn.role === 'reviewer') {
-    const row = app.store.db.prepare(`SELECT t.status AS status FROM lt_attempts a JOIN lt_reviews r ON r.submission_id = a.submission_id JOIN tasks t ON t.id = a.task_id WHERE a.id = ?`).get(turn.attemptId) as { status?: string } | undefined
-    return Boolean(row && row.status !== 'in_review')
+    const row = app.store.db.prepare(`SELECT r.id AS id FROM lt_attempts a JOIN lt_reviews r ON r.submission_id = a.submission_id AND r.reviewer_session_id = a.session_id WHERE a.id = ?`).get(turn.attemptId) as { id?: string } | undefined
+    return Boolean(row?.id)
   }
-  const row = app.store.db.prepare(`SELECT t.status AS status FROM lt_submissions s JOIN tasks t ON t.id = s.task_id WHERE s.attempt_id = ?`).get(turn.attemptId) as { status?: string } | undefined
-  return row?.status === 'in_review'
+  const row = app.store.db.prepare('SELECT id FROM lt_submissions WHERE attempt_id = ?').get(turn.attemptId) as { id?: string } | undefined
+  return Boolean(row?.id)
 }
 
-function releaseAfterCommit(turn: RoleTurn, sessionId: string): () => void {
-  if (!turn.attemptId || turn.role === 'owner') return () => {}
+/**
+ * Release a role once its formal commit is recorded.
+ *
+ * The release is a `hook` cancellation, so the session records it distinctly
+ * from a user, parent or disposal cancellation. The task loop then knows the
+ * role was released by the host after a real commit rather than having been
+ * interrupted, and can report that outcome honestly.
+ *
+ * The returned state also tells the caller that the host performed the
+ * release, which is the only proof available when the session did not persist
+ * the cancel cause.
+ */
+function releaseAfterCommit(turn: RoleTurn, sessionId: string): { stop: () => void, released: () => boolean } {
+  let released = false
+  if (!turn.attemptId || turn.role === 'owner') return { stop: () => {}, released: () => false }
   const timer = setInterval(() => {
     if (!roleCommitted(turn)) return
-    current?.services?.agents?.get(sessionId)?.cancel?.({ kind: 'parent', reason: 'longterm role commit recorded' })
+    released = true
+    current?.services?.agents?.get(sessionId)?.cancel?.({ kind: 'hook', reason: COMMITTED_RELEASE_HOOK })
   }, 250)
-  return () => clearInterval(timer)
+  return { stop: () => clearInterval(timer), released: () => released }
 }
 
 async function liveAgent(sessionId: string): Promise<DshAgent | undefined> {

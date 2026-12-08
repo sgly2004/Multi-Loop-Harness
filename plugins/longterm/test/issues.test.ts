@@ -821,6 +821,11 @@ test('resumed session inherits last header and failed run persists its actual se
   const row = store.db.prepare('SELECT session_id, trace_json FROM lt_runs WHERE task_id = ? ORDER BY rowid DESC LIMIT 1').get(task.taskId) as { session_id: string, trace_json: string }
   assert.equal(row.session_id, 'actual-session')
   assert.match(row.trace_json, /TIMEOUT/)
-  assert.equal((store.db.prepare('SELECT status FROM lt_attempts WHERE task_id = ?').get(task.taskId) as { status: string }).status, 'api_error')
+  // An API fault is runtime recovery, not a production failure: the same role
+  // is retried and the semantic recovery budget is left untouched.
+  const attempt = store.db.prepare('SELECT status, infra_retry_count, recovery_count FROM lt_attempts WHERE task_id = ?').get(task.taskId) as { status: string, infra_retry_count: number, recovery_count: number }
+  assert.equal(attempt.status, 'needs_recovery')
+  assert.ok(attempt.infra_retry_count >= 1 && attempt.infra_retry_count <= 3, '基础设施重试必须有界')
+  assert.equal(attempt.recovery_count, 0)
   store.close()
 })

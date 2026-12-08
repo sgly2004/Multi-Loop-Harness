@@ -31,7 +31,14 @@ export function sessionTelemetry(events: { seq?: number, type?: string, data?: u
       }
     } else if (event.type === 'turn/end') {
       const reason = data.reason as Record<string, unknown> | undefined
-      detail = { ...pick(reason, ['kind']), ...pick(reason?.error, ['code', 'status']) }
+      // The cancel cause distinguishes a host release after a commit from a user,
+      // parent or disposal cancellation, so record kind plus its reason string.
+      const cause = reason?.reason as Record<string, unknown> | undefined
+      detail = {
+        ...pick(reason, ['kind']),
+        ...pick(reason?.error, ['code', 'status']),
+        ...(cause ? { cause: scalar(cause['kind']), reason: scalar(cause['reason']) } : {}),
+      }
     } else if (event.type === 'tool/call') detail = pick(data, ['name'])
     else if (event.type === 'tool/result') detail = { ...pick(data.error, ['code', 'name']) }
     else if (event.type === 'llm/retry') detail = { ...pick(data, ['provider', 'retry', 'delayMs']), ...pick(data.failure, ['code', 'status']) }

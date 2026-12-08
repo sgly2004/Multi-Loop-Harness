@@ -24,7 +24,8 @@ export interface RoleReply {
   files?: Record<string, string>
   /** tool：生产子会话只认 longterm_submit / longterm_review。text：脚本模型的回复。 */
   source?: 'tool' | 'text'
-  trace?: { sessionId?: string, fromSeq?: number, toSeq?: number, unavailable?: string }
+  /** Session events of the turn, used to classify how the turn really ended. */
+  trace?: { sessionId?: string, fromSeq?: number, toSeq?: number, unavailable?: string, telemetry?: Record<string, unknown> }
 }
 
 export interface RoleModel {
@@ -281,7 +282,7 @@ export class LongTermEngine {
     for (const task of this.store.tasks(goalId)) {
       if (task.status !== 'in_review') continue
       for (let attempt = 0; attempt < 3; attempt += 1) {
-        const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
+        const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1 WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
         if (!pending?.id) break
         if (this.store.reviewerFailures(task.id, pending.id) >= 2) {
           this.store.blockUnreviewed(task.id, '验收连续失败，任务循环停止恢复')
@@ -326,7 +327,7 @@ export class LongTermEngine {
   }
 
   private async reviewPending(goalId: string, taskId: string, model: RoleModel): Promise<void> {
-    const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(taskId) as { id?: string } | undefined
+    const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1 WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(taskId) as { id?: string } | undefined
     if (!pending?.id) return
     if (this.store.reviewerFailures(taskId, pending.id) >= 2) {
       this.store.blockUnreviewed(taskId, '验收连续失败，任务循环停止恢复')
@@ -384,13 +385,29 @@ export class LongTermEngine {
       const kind = (error as { failureKind?: 'startup_error' | 'resume_error' | 'api_error' | 'blocked' } | undefined)?.failureKind ?? 'execution_error'
       this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, message, kind)
     }
+    /**
+     * The role submitted but the turn did not end normally. The submission stays
+     * recorded, yet the task must not advance until the role finishes normally.
+     */
     try {
       take()
       prompt = executorPrompt(this.store, taskId, executor, claimed.dir, workspace, attemptNo, prior?.defects_json, resume)
       if (pauseResume) prompt += '\n这是同一次执行被用户暂停后的继续，保留原会话和已有文件，不是新的语义返工。'
       if (recovering) {
         const last = this.store.db.prepare('SELECT error FROM lt_runs WHERE attempt_id = ? AND error IS NOT NULL ORDER BY rowid DESC LIMIT 1').get(claimed.attemptId) as { error?: string } | undefined
-        if (last?.error) prompt += `\n上一次提交没有被接受：${last.error}。按这些缺陷补齐后再次提交。`
+        const kind = this.store.db.prepare('SELECT failure_kind FROM lt_attempts WHERE id = ?').get(claimed.attemptId) as { failure_kind?: string } | undefined
+        const committed = Boolean(this.store.db.prepare('SELECT id FROM lt_submissions WHERE attempt_id = ?').get(claimed.attemptId))
+        // The prompt names the real reason. A runtime fault is never reported as
+        // "your submission was rejected".
+        if (kind?.failure_kind === 'submission_rejected') {
+          prompt += `\n上一次提交没有被接受：${last?.error ?? '合同核对未通过'}。按这些缺陷补齐后再次提交。`
+        } else if (committed) {
+          prompt += `\n上一次执行已经记录了正式提交，但那一轮没有正常结束（${last?.error ?? kind?.failure_kind ?? '回合中断'}）。交付保持有效，不要重做已经完成的工作；确认结果后让这一轮正常结束。`
+        } else if (['api_error', 'startup_error', 'resume_error'].includes(kind?.failure_kind ?? '')) {
+          prompt += `\n上一次执行因为运行故障中断（${last?.error ?? kind?.failure_kind}），不是提交被拒绝，交付也没有作废。接着完成这次执行并正式提交。`
+        } else {
+          prompt += `\n上一次执行没有正常结束，没有拿到正式提交。请完成这次执行并正式提交。`
+        }
       }
       runId = this.store.recordRun({
         longTermId: goalId, role: 'executor', taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, modelRoute: executor.modelRoute, state: 'running',
@@ -423,15 +440,17 @@ export class LongTermEngine {
           reply = await ask(undefined, `${prompt}\n原会话已确认不可用并已停止。在同一任务下接续，保留已有产物和合同，不要重跑已完成的副作用。`)
         }
       } catch (error) {
-        if (await this.reviewRecordedSubmission(goalId, taskId, claimed.attemptId, model, runId, prompt, undefined, () => take())) {
-          closed = true
-          return
-        }
+        // A failed turn is never proof that the work is done. If a submission was
+        // already recorded, it stays recorded and the same role is recovered so the
+        // executor can finish; the task only advances on a normal end.
         const message = error instanceof Error ? error.message : String(error)
         closeAttempt(message, error)
         return
       }
       if (reply.sessionId) this.store.rememberChat(claimed.attemptId, reply.sessionId)
+      // The turn reached a successful end, so a commit recorded during it may
+      // now advance the task.
+      this.store.markTurnSucceeded(claimed.attemptId)
       if (await this.reviewRecordedSubmission(goalId, taskId, claimed.attemptId, model, runId, prompt, reply, () => take())) return
       if (reply.source === 'tool') {
         this.store.finishRun(runId, 'failed', 'exit without submission', runTrace(reply, prompt))
@@ -520,7 +539,7 @@ export class LongTermEngine {
     for (const task of this.store.tasks(goalId)) {
       if (room() <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
       if (!wave.has(task.id) || live.has(task.id) || task.status !== 'in_review') continue
-      const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
+      const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1 WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
       if (!pending?.id) {
         wave.delete(task.id)
         continue
@@ -682,6 +701,9 @@ export class LongTermEngine {
       this.endReviewAttempt(goalId, taskId, bound.attemptId, submissionId)
       return
     }
+    // The reviewer turn reached a successful end, so a verdict it recorded
+    // during the turn can now take effect.
+    this.store.markTurnSucceeded(bound.attemptId)
     const continuedReply = await this.continueStoredReview(goalId, taskId, submissionId, model, runId, prompt, reply)
     if (continuedReply) return continuedReply
     if (reply.source === 'tool') {
