@@ -80,7 +80,7 @@ jobs:
           if ($od -ne '2fadcd53cdd628e4e5f771f31a7298c15a288658') { throw 'OpenDesign commit mismatch' }
           Push-Location reference/open-design
           try {
-            npx --yes pnpm@10.33.2 install --frozen-lockfile --config.node-linker=hoisted
+            npx --yes pnpm@10.33.2 install --frozen-lockfile
             if ($LASTEXITCODE -ne 0) { throw 'OpenDesign install failed' }
             node tools/dev/bin/tools-dev.mjs --help
             if ($LASTEXITCODE -ne 0) { throw 'OpenDesign tools-dev smoke failed' }

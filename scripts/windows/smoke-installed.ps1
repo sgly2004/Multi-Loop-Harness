@@ -7,21 +7,64 @@ $installer = $installers[0]
 $testRoot = Join-Path $env:RUNNER_TEMP "collwe-install-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
 $installDir = Join-Path $testRoot 'app'
 $dataDir = Join-Path $testRoot 'data'
+$appDataDir = Join-Path $testRoot 'appdata'
 $logDir = Join-Path $repo '.packaging/windows/smoke'
 $artifactDir = Join-Path $repo '.packaging/windows/artifacts'
-New-Item -ItemType Directory -Force $installDir, $dataDir, $logDir, $artifactDir | Out-Null
+New-Item -ItemType Directory -Force $installDir, $dataDir, $appDataDir, $logDir, $artifactDir | Out-Null
 $log = Join-Path $logDir 'installation.txt'
 
 function Install-App {
   $install = Start-Process -FilePath $installer.FullName -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
   if ($install.ExitCode -ne 0) { throw "Installer failed with exit code $($install.ExitCode)" }
 }
+
+function Invoke-DevTools {
+  param(
+    [Parameter(Mandatory)] [System.Net.WebSockets.ClientWebSocket] $Socket,
+    [Parameter(Mandatory)] [string] $Method,
+    [hashtable] $Params = @{}
+  )
+  $script:devToolsRequestId++
+  $request = @{ id = $script:devToolsRequestId; method = $Method; params = $Params } | ConvertTo-Json -Compress -Depth 10
+  $bytes = [System.Text.Encoding]::UTF8.GetBytes($request)
+  $Socket.SendAsync([ArraySegment[byte]]::new($bytes), [System.Net.WebSockets.WebSocketMessageType]::Text, $true, [Threading.CancellationToken]::None).GetAwaiter().GetResult()
+  $buffer = [byte[]]::new(65536)
+  $message = [System.IO.MemoryStream]::new()
+  try {
+    while ($true) {
+      $message.SetLength(0)
+      do {
+        $receive = $Socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), [Threading.CancellationToken]::None)
+        if (-not $receive.Wait([TimeSpan]::FromSeconds(20))) { throw "DevTools request timed out: $Method" }
+        $frame = $receive.GetAwaiter().GetResult()
+        if ($frame.MessageType -eq [System.Net.WebSockets.WebSocketMessageType]::Close) { throw 'DevTools connection closed during a request' }
+        $message.Write($buffer, 0, $frame.Count)
+      } while (-not $frame.EndOfMessage)
+      $response = [System.Text.Encoding]::UTF8.GetString($message.ToArray()) | ConvertFrom-Json -Depth 30
+      if ($response.id -eq $script:devToolsRequestId) { break }
+    }
+    if ($null -ne $response.error) { throw "DevTools command failed: $Method ($($response.error.code))" }
+    return $response.result
+  } finally { $message.Dispose() }
+}
+
+function Invoke-PageExpression {
+  param([System.Net.WebSockets.ClientWebSocket] $Socket, [string] $Expression)
+  $result = Invoke-DevTools -Socket $Socket -Method 'Runtime.evaluate' -Params @{
+    expression = $Expression; awaitPromise = $true; returnByValue = $true; userGesture = $false
+  }
+  if ($null -ne $result.exceptionDetails) { throw 'Installed product page evaluation failed' }
+  return $result.result.value
+}
+
 Install-App
 $exe = Join-Path $installDir 'CollWe.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Installer did not produce CollWe.exe in the selected directory' }
 "Silent installation created CollWe.exe" | Set-Content -LiteralPath $log
 $env:DSH_HOME = $dataDir
-$process = Start-Process -FilePath $exe -PassThru
+$previousAppData = $env:APPDATA
+$env:APPDATA = $appDataDir
+$process = Start-Process -FilePath $exe -ArgumentList @('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0') -PassThru
 try {
   $profile = Join-Path $dataDir 'profiles/desktop/package.json'
   $deadline = (Get-Date).AddMinutes(3)
@@ -39,10 +82,82 @@ try {
   $process.Refresh()
   if ($process.HasExited) { throw "Installed application exited with code $($process.ExitCode)" }
   'Installed process remained alive and desktop profile contains all four CollWe bundles' | Add-Content -LiteralPath $log
+
+  $activePortFile = $null
+  $deadline = (Get-Date).AddMinutes(2)
+  while ((Get-Date) -lt $deadline -and $null -eq $activePortFile) {
+    $activePortFile = Get-ChildItem -LiteralPath $appDataDir -Filter 'DevToolsActivePort' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $activePortFile) { Start-Sleep -Seconds 1 }
+  }
+  if ($null -eq $activePortFile) { throw 'Installed Electron did not expose its loopback-only smoke DevTools endpoint' }
+  $portLines = @(Get-Content -LiteralPath $activePortFile.FullName)
+  $debugPort = 0
+  if ($portLines.Count -lt 1 -or -not [int]::TryParse($portLines[0], [ref]$debugPort) -or $debugPort -lt 1 -or $debugPort -gt 65535) {
+    throw 'Installed Electron wrote an invalid DevTools port marker'
+  }
+  $debugOrigin = "http://127.0.0.1:$debugPort"
+  $debugTargets = @()
+  $deadline = (Get-Date).AddMinutes(1)
+  while ((Get-Date) -lt $deadline -and $debugTargets.Count -eq 0) {
+    try { $debugTargets = @(Invoke-RestMethod -Uri "$debugOrigin/json/list" -TimeoutSec 5) } catch { Start-Sleep -Seconds 1 }
+  }
+  if ($debugTargets.Count -eq 0) { throw 'Installed Electron DevTools endpoint did not enumerate a window' }
+  $target = $debugTargets | Where-Object { $_.type -eq 'page' -and $_.url -eq 'dsh-app://app/' } | Select-Object -First 1
+  if ($null -eq $target) {
+    $target = $debugTargets | Where-Object { $_.type -eq 'page' -and $_.url -eq 'about:blank' } | Select-Object -First 1
+    if ($null -eq $target) { throw 'Installed Electron has no primary application window available for the product UI check' }
+  }
+  $socket = [System.Net.WebSockets.ClientWebSocket]::new()
+  $socket.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
+  try {
+    $socket.ConnectAsync([Uri]$target.webSocketDebuggerUrl, [Threading.CancellationToken]::None).WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
+    $script:devToolsRequestId = 0
+    $null = Invoke-DevTools -Socket $socket -Method 'Page.enable'
+    $null = Invoke-DevTools -Socket $socket -Method 'Runtime.enable'
+    if ($target.url -eq 'about:blank') {
+      $null = Invoke-DevTools -Socket $socket -Method 'Page.navigate' -Params @{ url = 'dsh-app://app/' }
+    }
+    $ui = $null
+    $deadline = (Get-Date).AddMinutes(2)
+    while ((Get-Date) -lt $deadline -and $null -eq $ui) {
+      try {
+        $ui = Invoke-PageExpression -Socket $socket -Expression '(() => ({ href: location.href, ready: document.readyState, productShell: !!document.querySelector("[data-mlh-product-shell=true]") }))()'
+        if ($ui.href -ne 'dsh-app://app/' -or $ui.ready -ne 'complete' -or -not $ui.productShell) { $ui = $null }
+      } catch { $ui = $null }
+      if ($null -eq $ui) { Start-Sleep -Seconds 2 }
+    }
+    if ($null -eq $ui) { throw 'Installed dsh-app://app did not render the CollWe product shell' }
+    $api = Invoke-PageExpression -Socket $socket -Expression @'
+(async () => {
+  const rows = []
+  for (const path of ['/api/mlh/mount.js', '/api/mlh/presentation.css', '/api/longterm/board', '/api/collwe/maas/session', '/api/collwe/models', '/api/open-design/status']) {
+    const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store' })
+    const body = await response.text()
+    let state = ''
+    if (path.endsWith('/status')) { try { state = JSON.parse(body).state || '' } catch {} }
+    rows.push({ path, status: response.status, bodyLength: body.length, contentType: response.headers.get('content-type') || '', state })
+  }
+  return rows
+})()
+'@
+    foreach ($route in $api) {
+      if ($route.status -ne 200 -or $route.bodyLength -lt 20) { throw "Installed Host API check failed for $($route.path) (HTTP $($route.status))" }
+      $expectedType = if ($route.path.EndsWith('.js')) { 'javascript' } elseif ($route.path.EndsWith('.css')) { 'text/css' } else { 'application/json' }
+      if ($route.contentType -notlike "*$expectedType*") { throw "Installed Host returned an unexpected content type for $($route.path)" }
+      if ($route.path -eq '/api/open-design/status' -and $route.state -notin @('starting', 'ready', 'stopped', 'error')) {
+        throw 'Installed Host returned an invalid OpenDesign status response'
+      }
+    }
+    'Installed dsh-app product shell rendered; authenticated Host served CollWe assets, Task data, model and account routes, and OpenDesign status' | Add-Content -LiteralPath $log
+    $canvas = Invoke-RestMethod -Uri 'http://127.0.0.1:17371/health' -TimeoutSec 15
+    if (-not $canvas.ok -or $canvas.protocolVersion -ne 12) { throw 'Installed Infinite Canvas service failed its health check' }
+    'Installed Infinite Canvas responded on its loopback endpoint' | Add-Content -LiteralPath $log
+  } finally { $socket.Dispose() }
 } finally {
   if (-not $process.HasExited) {
     & taskkill.exe /PID $process.Id /T /F | Out-Null
   }
+  if ($null -eq $previousAppData) { Remove-Item Env:APPDATA -ErrorAction SilentlyContinue } else { $env:APPDATA = $previousAppData }
 }
 $marker = Join-Path $dataDir 'collwe-upgrade-marker.txt'
 Set-Content -LiteralPath $marker -Value 'preserve'
