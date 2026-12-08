@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { abortGoal, CursorRoleModel } from '../src/cursor-model.ts'
-import { modelRouteOptions, resultPrompt, schedulePrompt, terminalFailure } from '../src/host.ts'
+import { modelRouteOptions, schedulePrompt, terminalFailure } from '../src/host.ts'
 import { LongTermEngine } from '../src/engine.ts'
 import { sessionTelemetry } from '../src/session-telemetry.ts'
 import { LoopError } from '../src/errors.ts'
@@ -192,11 +192,8 @@ test('绑定的 DSH 会话可以改路线，其他会话不行', () => {
   store.close()
 })
 
-test('唤醒只携带目标标识，不规定等待次数', () => {
-  const text = schedulePrompt('LT-0001', '上游结果还没到')
-  assert.equal(text.includes('第二次'), false)
-  assert.equal(text.includes('longterm_state'), true)
-  assert.equal(text.includes('STATE='), false)
+test('原生日程只保存到期信号，实时上下文由宿主在到期后构造', () => {
+  assert.equal(schedulePrompt('LT-0001', 123), '[longterm-owner-timer] goal=LT-0001 at=123')
 })
 
 test('结束后不能再改成等待', () => {
@@ -235,6 +232,10 @@ test('派发立即返回，先结束的任务在另一个任务执行期间通�
   })
   const fast = make('fast')
   const slow = make('slow')
+  const downstream = store.createTask(created.id, owner, {
+    title: '下游', kind: 'execution', objective: 'from-fast', rationale: '自动解除依赖',
+    dependsOn: [fast.taskId], executor: spec('from-fast', 'investigate'), reviewer: spec('只看提交', 'independent-review'),
+  })
   let releaseSlow = () => {}
   const gate = new Promise<void>(resolve => { releaseSlow = resolve })
   let slowEntered = false
@@ -263,15 +264,13 @@ test('派发立即返回，先结束的任务在另一个任务执行期间通�
   await waitFor(() => notices.some(item => item.startsWith('fast:done')))
   assert.equal(slowEntered, true)
   assert.equal(slowReleased, false)
-  const taskC = make('from-fast')
-  assert.ok(engine.launch(created.id, model).includes(taskC.taskId))
   await waitFor(() => cEntered)
   assert.equal(slowReleased, false)
   assert.equal(store.provider.getTask(slow.taskId).status, 'in_progress')
   releaseSlow()
   await engine.whenIdle(created.id)
   assert.equal(store.provider.getTask(slow.taskId).status, 'done')
-  assert.equal(store.provider.getTask(taskC.taskId).status, 'done')
+  assert.equal(store.provider.getTask(downstream.taskId).status, 'done')
   store.close()
 })
 
@@ -322,13 +321,6 @@ test('停止后迟到的验收不能把任务改成通过', async () => {
   assert.notEqual(store.provider.getTask(task.taskId).status, 'done')
   assert.equal((store.db.prepare('SELECT COUNT(*) AS n FROM lt_submissions WHERE task_id = ?').get(task.taskId) as { n: number }).n, 0)
   store.close()
-})
-
-test('结果通知只带目标、任务和状态', () => {
-  const text = resultPrompt('LT-0001', 'task-1', 'done')
-  assert.equal(text.includes('[longterm-result]'), true)
-  assert.equal(text.includes('longterm_state'), true)
-  assert.equal(text.includes('choice.txt'), false)
 })
 
 test('目录输入列清单，越界输入在认领前失败', async () => {

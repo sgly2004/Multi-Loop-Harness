@@ -72,11 +72,12 @@ export class LongTermEngine {
     const wave = this.waves.get(goalId) ?? new Set<string>()
     const live = this.running.get(goalId)
     const started: string[] = []
+    const ready = new Set(this.store.ready(goalId).map(task => task.id))
     for (const task of this.store.tasks(goalId)) {
       if (live?.has(task.id) || this.store.userPaused(task.id)) continue
-      if (task.status === 'in_review' || this.store.needsRecovery(task.id) || this.store.needsPauseResume(task.id) || this.store.ready(goalId).some(item => item.id === task.id)) {
+      if (task.status === 'in_review' || this.store.needsRecovery(task.id) || this.store.needsPauseResume(task.id) || ready.has(task.id)) {
+        if (!wave.has(task.id)) started.push(task.id)
         wave.add(task.id)
-        started.push(task.id)
       }
     }
     this.waves.set(goalId, wave)
@@ -588,7 +589,8 @@ export class LongTermEngine {
     }
     for (const task of this.store.ready(goalId)) {
       if (room() <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
-      if (!wave.has(task.id) || live.has(task.id)) continue
+      if (live.has(task.id)) continue
+      wave.add(task.id)
       if (this.holdForContract(goalId, task.id)) { wave.delete(task.id); continue }
       if (!this.takeSlot(goalId, task.id, 2)) return
       const taskId = task.id

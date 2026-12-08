@@ -1709,8 +1709,10 @@ export class LongTermStore {
 
   evaluate(id: string, sessionId: string, input: { taskId: string, outcome: string, contribution: string, issues: string }): void {
     this.requireOwner(id, sessionId)
+    if (String(this.meta(input.taskId)['long_term_id']) !== id) throw new LoopError('AUTH', '任务不属于这个目标')
     this.db.prepare(`INSERT INTO lt_evaluations(id, task_id, outcome, contribution, issues, created_at) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(task_id) DO UPDATE SET outcome = excluded.outcome, contribution = excluded.contribution, issues = excluded.issues`).run(
+      ON CONFLICT(task_id) DO UPDATE SET outcome = excluded.outcome, contribution = excluded.contribution, issues = excluded.issues
+      WHERE lt_evaluations.outcome <> excluded.outcome OR lt_evaluations.contribution <> excluded.contribution OR lt_evaluations.issues <> excluded.issues`).run(
       randomUUID(), input.taskId, input.outcome, input.contribution, input.issues, this.now(),
     )
   }
@@ -1888,6 +1890,11 @@ export class LongTermStore {
       replayed.push(payload.taskId)
     }
     return replayed
+  }
+
+  inspectTask(id: string, taskId: string): unknown {
+    if (String(this.meta(taskId)['long_term_id']) !== id) throw new LoopError('AUTH', '任务不属于这个目标')
+    return this.taskView(this.provider.getTask(taskId))
   }
 
   view(id: string): unknown {

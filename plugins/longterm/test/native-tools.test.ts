@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { LongTermEngine, type RoleReply, type RoleTurn } from '../src/engine.ts'
-import { ownerBrief } from '../src/host.ts'
+import { buildOwnerInput } from '../src/owner-input.ts'
 import { LongTermStore, type RoleSpec } from '../src/store.ts'
 import { registerLongTermTools } from '../src/tools.ts'
 
@@ -88,8 +88,12 @@ test('真实工具能创建合同、改路线，并走到执行和验收', async
   assert.doesNotMatch(executorPrompt ?? '', /隐藏样本/)
   assert.match(reviewerPrompt ?? '', /结果等于 2/)
   assert.match(reviewerPrompt ?? '', /隐藏样本/)
-  assert.match(ownerBrief(created.id), /longterm_relate/)
-  assert.match(ownerBrief(created.id), /longterm_confirm_contract/)
+  const state = buildOwnerInput(store, created.id, [{ id: 'initial', type: 'start' }], [], 0)
+  assert.match(state, /longterm_relate/)
+  assert.match(state, /longterm_confirm_contract/)
+  assert.equal(tools.has('longterm_state'), false)
+  const inspected = await tools.get('longterm_get')!.execute({ taskId: made.taskId }, exec) as { id: string }
+  assert.equal(inspected.id, made.taskId)
   assert.match(readFileSync(new URL('../skills/longterm-owner/SKILL.md', import.meta.url), 'utf8'), /你是这个长期目标的唯一路线维护者/)
   assert.match(readFileSync(new URL('../skills/longterm-owner/SKILL.md', import.meta.url), 'utf8'), /longterm_relate/)
 
