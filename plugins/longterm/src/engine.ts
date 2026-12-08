@@ -146,6 +146,10 @@ export class LongTermEngine {
         this.armRecovery(goalId, taskId, model)
         return
       }
+      // The task left the wave when it went into the backoff, so it is put
+      // back before the pump looks for work.
+      const wave = this.waves.get(goalId)
+      if (wave) wave.add(taskId)
       this.pump(goalId, model)
       if (!this.store.recoveryPending(taskId)) return
       // The task was not picked up - the goal was busy or held. Come back later

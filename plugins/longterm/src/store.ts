@@ -1607,7 +1607,7 @@ export class LongTermStore {
       // role. Only a repeated fault waits, and that wait runs on the wall clock
       // rather than on the business clock the store injects: a frozen test
       // clock must not park a task in recovery forever.
-      const retryAt = infrastructure && used > 0 ? Date.now() + infraRetryDelayMs(used + 1) : 0
+      const retryAt = infrastructure && used > 0 ? Date.now() + infraRetryDelayMs(used) : 0
       this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', ${counter} = ?, retry_at = ?, ended_at = NULL WHERE id = ?`).run(used + 1, retryAt, attemptId)
       this.note(infrastructure ? 'task.infra_retry' : 'task.recover', { taskId, attemptId, reason, failureKind, [infrastructure ? 'infraRetry' : 'recovery']: used + 1, afterSubmission: committed })
       return 'recover'
