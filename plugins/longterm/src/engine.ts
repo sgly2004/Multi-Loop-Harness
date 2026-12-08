@@ -971,11 +971,32 @@ function resolveInputs(store: LongTermStore, goalId: string, workspace: string, 
   return refs.map(ref => describeInput(store, goalId, workspace, root, attemptDir, ref)).join('\n')
 }
 
+const INPUT_EXCERPT_LIMIT = 2000
+const INPUT_SIZE_LIMIT = 256_000
+
+/**
+ * Show the head of an input and say so when it was cut.
+ *
+ * A silent slice hands the model a partial JSON object that no longer parses,
+ * and it cannot tell a short value from a cut one. Every input goes through
+ * this one helper so the file, the previous submission and an accepted upstream
+ * are cut the same way and say the same thing about it.
+ */
+function excerpt(label: string, text: string, source?: string): string {
+  if (text.length <= INPUT_EXCERPT_LIMIT) return `${label}:${text}`
+  const rest = source ? `完整内容按路径读取：${source}` : '需要完整内容时用工具读取'
+  return `${label}:${text.slice(0, INPUT_EXCERPT_LIMIT)}…（共 ${text.length} 字符，这里只展示前 ${INPUT_EXCERPT_LIMIT} 字符，${rest}）`
+}
+
 function describeInput(store: LongTermStore, goalId: string, workspace: string, root: string, attemptDir: string, ref: string): string {
   if (ref === 'workspace') return `workspace:${workspace}`
   if (ref === 'submission') {
     const path = join(attemptDir, 'submission.json')
-    return existsSync(path) ? readFileSync(path, 'utf8').slice(0, 2000) : 'submission:还没有上一份提交'
+    if (!existsSync(path)) return 'submission:还没有上一份提交'
+    let info: ReturnType<typeof statSync>
+    try { info = statSync(path) } catch { return 'submission:无法确认位置' }
+    if (info.size > INPUT_SIZE_LIMIT) return `submission:文件过大，路径 ${path}，按需读取`
+    return excerpt('submission', readFileSync(path, 'utf8'), path)
   }
   const upstream = acceptedUpstream(store, goalId, ref)
   if (upstream) return upstream
@@ -989,10 +1010,10 @@ function describeInput(store: LongTermStore, goalId: string, workspace: string, 
   try { info = statSync(resolved) } catch { return `${ref}:无法确认位置` }
   if (info.isDirectory()) return directoryListing(ref, resolved)
   if (!info.isFile()) return `${ref}:不是可读取的文件`
-  if (info.size > 256_000) return `${ref}:文件过大，路径 ${resolved}，按需读取`
+  if (info.size > INPUT_SIZE_LIMIT) return `${ref}:文件过大，路径 ${resolved}，按需读取`
   const bytes = readFileSync(resolved)
   if (bytes.includes(0)) return `${ref}:二进制文件，路径 ${resolved}，不要按文本读取`
-  return `${ref}:${bytes.toString('utf8').slice(0, 2000)}`
+  return excerpt(ref, bytes.toString('utf8'), resolved)
 }
 
 function directoryListing(ref: string, resolved: string): string {
@@ -1019,7 +1040,9 @@ function acceptedUpstream(store: LongTermStore, goalId: string, ref: string): st
   if (review?.verdict !== 'PASS' || store.basisStale(task.id)) return `${task.identifier}:已有验收，但当前路线不再采用这份依据`
   const version = Number(store.meta(task.id)['resolution_version'] ?? 1)
   const body = store.db.prepare(`SELECT body_json FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1`).get(task.id) as { body_json?: string } | undefined
-  return `${task.identifier}@${version}:${String(body?.body_json ?? '').slice(0, 2000)}`
+  // The upstream body is JSON, so a silent cut would hand the model an object
+  // that no longer parses; the marker says how much is missing instead.
+  return excerpt(`${task.identifier}@${version}`, String(body?.body_json ?? ''))
 }
 
 function listWorkspace(workspace: string): string[] {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { defineTool } from '../../../deepseek-harness/packages/core/tools/lib/index.js'
 import { registerContextTools } from '../../context/src/index.ts'
 import { registerMemoryTools } from '../../memory/src/index.ts'
@@ -101,7 +102,7 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
       const modelRoute = app.store.mandate(id).modelRoute
       const executor = args.executor as RoleSpec
       const reviewer = args.reviewer as RoleSpec
-      return app.store.createTask(id, session, {
+      const input: Parameters<LongTermStore['createTask']>[2] = {
         title: String(args.title),
         kind: args.kind === 'execution' ? 'execution' : 'decision',
         objective: String(args.objective),
@@ -111,8 +112,8 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
         verificationPlan: args.verificationPlan,
         executor: { ...executor, modelRoute: executor.modelRoute ?? modelRoute },
         reviewer: { ...reviewer, modelRoute: reviewer.modelRoute ?? modelRoute },
-        idempotencyKey: String(args.title),
-      })
+      }
+      return app.store.createTask(id, session, { ...input, idempotencyKey: creationKey(input) })
     }),
   }))
   ctx.tools.register(defineTool({
@@ -288,6 +289,28 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   registerContextTools(ctx, defineTool)
   registerMemoryTools(ctx, defineTool)
   registerSecretaryTools(ctx, defineTool)
+}
+
+/**
+ * The key that makes a retried create_task idempotent.
+ *
+ * The title alone is not an identity: two different tasks may share a title,
+ * and keying on it silently handed back the first task for the second one. The
+ * whole creation intent is hashed instead, so an identical retry still
+ * deduplicates while a different task gets its own row.
+ */
+function creationKey(input: unknown): string {
+  return createHash('sha256').update(stableStringify(input)).digest('hex').slice(0, 32)
+}
+
+/** Serialize with sorted keys so a retry in another key order is still the same intent. */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([left], [right]) => left.localeCompare(right))
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableStringify(item)}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
 }
 
 function resolveTask(store: LongTermStore, goalId: string, token: string): string {

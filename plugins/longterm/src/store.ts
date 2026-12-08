@@ -957,12 +957,14 @@ export class LongTermStore {
     executor: RoleSpec
     reviewer: RoleSpec
     idempotencyKey?: string
-  }): { taskId: string, identifier: string, skillBlock: string | null } {
+  }): { taskId: string, identifier: string, skillBlock: string | null, reused?: boolean } {
     this.requireOwner(id, sessionId)
     this.requireActive(id)
     if (input.idempotencyKey) {
       const prior = this.db.prepare('SELECT result_json FROM lt_idempotency WHERE key = ?').get(`${id}:${input.idempotencyKey}`) as Row | undefined
-      if (prior) return JSON.parse(String(prior['result_json'])) as { taskId: string, identifier: string, skillBlock: string | null }
+      // A retry is not a new task. Saying so keeps a caller from treating an old
+      // row as a fresh creation.
+      if (prior) return { ...(JSON.parse(String(prior['result_json'])) as { taskId: string, identifier: string, skillBlock: string | null }), reused: true }
     }
     const mandate = this.mandate(id)
     for (const spec of [input.executor, input.reviewer]) this.assertRole(spec, mandate.modelRoute)

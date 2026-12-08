@@ -1031,15 +1031,59 @@ function roleCommitted(turn: RoleTurn): boolean {
  * release, which is the only proof available when the session did not persist
  * the cancel cause.
  */
-function releaseAfterCommit(turn: RoleTurn, sessionId: string): { stop: () => void, released: () => boolean } {
+export function releaseAfterCommit(turn: RoleTurn, sessionId: string): { stop: () => void, released: () => boolean } {
   let released = false
   if (!turn.attemptId || turn.role === 'owner') return { stop: () => {}, released: () => false }
   const timer = setInterval(() => {
-    if (!roleCommitted(turn)) return
+    if (released || !roleCommitted(turn)) return
+    // A pause, a cancellation, a finished goal or a newer epoch already ended
+    // this role for a reason of its own. Releasing it on top of that would put
+    // a host release over a user stop, and the loop would read the user's stop
+    // as a normal end.
+    if (!releaseStillOurs(turn)) return
+    const agent = current?.services?.agents?.get(sessionId)
+    if (!agent?.cancel) return
+    try {
+      agent.cancel({ kind: 'hook', reason: COMMITTED_RELEASE_HOOK })
+    } catch (error) {
+      // A cancel that throws did not release anything. Reporting it keeps the
+      // turn's real outcome in charge instead of an exception inside a timer.
+      current?.store.note('session.release_failed', { sessionId, attemptId: turn.attemptId, error: String(error) })
+      return
+    }
+    // One release is enough. A second cancel would only add another abort to
+    // the very trace the termination is read from.
     released = true
-    current?.services?.agents?.get(sessionId)?.cancel?.({ kind: 'hook', reason: COMMITTED_RELEASE_HOOK })
+    clearInterval(timer)
   }, 250)
   return { stop: () => clearInterval(timer), released: () => released }
+}
+
+/**
+ * Whether the host may still release this role on its own.
+ *
+ * The release is only legitimate while this task is still the live one. Once
+ * the user paused it, cancelled it, finished the goal or moved to a newer
+ * execution epoch, the turn already ended for a reason the loop has to report
+ * as it is.
+ */
+export function releaseStillOurs(turn: RoleTurn): boolean {
+  const app = current
+  if (!app || !turn.attemptId) return false
+  try {
+    const row = app.store.db.prepare('SELECT task_id FROM lt_attempts WHERE id = ?').get(turn.attemptId) as { task_id?: string } | undefined
+    const taskId = row?.task_id
+    if (!taskId) return false
+    const meta = app.store.meta(taskId)
+    const goal = app.store.goal(String(meta['long_term_id']))
+    if (['paused', 'completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) return false
+    if (Number(meta['execution_epoch']) !== Number(goal['execution_epoch'])) return false
+    if (app.store.userPaused(taskId)) return false
+    const status = app.store.provider.getTask(taskId).status
+    return status !== 'canceled' && status !== 'done'
+  } catch {
+    return false
+  }
 }
 
 async function liveAgent(sessionId: string): Promise<DshAgent | undefined> {
