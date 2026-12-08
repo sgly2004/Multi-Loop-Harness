@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
 import type { RoleModel, RoleReply, RoleTurn } from './engine.ts'
 
 export function buildCursorArgs(turn: RoleTurn & { chatId: string }): string[] {
@@ -98,6 +97,3 @@ function run(command: string, args: string[], cwd: string, timeoutMs: number, si
   })
 }
 
-export function newRunId(): string {
-  return randomUUID()
-}

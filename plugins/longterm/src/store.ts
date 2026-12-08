@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { SqliteTaskboardProvider } from '../../taskboard/vendor/lib/sqlite/index.js'
 import type { TaskboardTask } from '../../taskboard/vendor/lib/domain/index.js'
 import { LoopError } from './errors.ts'
-import { listSkills, loadSkill, resolveSkill, type ResolvedSkill } from './skills.ts'
+import { listSkills, resolveSkill, type ResolvedSkill } from './skills.ts'
 import { normalizeSubmissionBody, type SubmissionFacts, type SubmissionResult } from './submission.ts'
 import { checkNodeSyntax, observeTextArtifact, probeMediaArtifact } from './reviewer-diagnostics.ts'
 
@@ -2265,40 +2265,6 @@ export class LongTermStore {
       ON CONFLICT(key) DO UPDATE SET result_json = CAST(CAST(result_json AS INTEGER) + 1 AS TEXT) RETURNING result_json`).get(`counter:${name}`) as Row
     return Number(row['result_json'])
   }
-}
-
-function artifactChecks(workspace: string, contract: RoleSpec['outputContract']): { op: string, ok: boolean, detail: string }[] {
-  const checks: { op: string, ok: boolean, detail: string }[] = []
-  let root = workspace
-  try { root = realpathSync(workspace) } catch { /* 工作区还不存在时按原路径核对 */ }
-  for (const name of contract.requiredArtifacts ?? []) {
-    if (name === 'submission.json') continue
-    if (name.includes('\0') || name.split('/').includes('..')) {
-      checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
-      continue
-    }
-    const path = join(root, name)
-    if (!existsSync(path)) {
-      checks.push({ op: 'read', ok: false, detail: `${name} 不存在` })
-      continue
-    }
-    let resolved = path
-    try { resolved = realpathSync(path) } catch {
-      checks.push({ op: 'read', ok: false, detail: `${name} 无法确认位置` })
-      continue
-    }
-    if (resolved !== root && !resolved.startsWith(`${root}/`)) {
-      checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
-      continue
-    }
-    const info = statSync(resolved)
-    if (info.isDirectory()) {
-      checks.push({ op: 'read', ok: true, detail: `${name}:目录` })
-      continue
-    }
-    checks.push({ op: 'read', ok: true, detail: `${name}:${readFileSync(resolved, 'utf8').slice(0, 500)}` })
-  }
-  return checks
 }
 
 function readableFile(path: string): boolean {

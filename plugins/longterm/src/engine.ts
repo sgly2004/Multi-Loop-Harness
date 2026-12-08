@@ -681,7 +681,11 @@ export class LongTermEngine {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.endReviewAttempt(goalId, taskId, bound.attemptId, submissionId)
-      this.store.enqueue(goalId, 'skill.blocked', { taskId, error: message }, `skill-review:${taskId}`)
+      // A missing skill is one reason the review cannot start; a broken
+      // preparation is another. The event has to name the real reason, or the
+      // owner is told to fix a skill that is fine.
+      const skill = error instanceof LoopError && error.code === 'SKILL'
+      this.store.enqueue(goalId, skill ? 'skill.blocked' : 'review.prepare_failed', { taskId, error: message }, `${skill ? 'skill' : 'prepare'}-review:${taskId}`)
       return
     }
     let reply: RoleReply
@@ -928,41 +932,6 @@ function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, bo
   ].join('\n')
 }
 
-function verifySubmission(workspace: string, contract: unknown): { op: string, ok: boolean, detail: string }[] {
-  const checks: { op: string, ok: boolean, detail: string }[] = []
-  const required = contract && typeof contract === 'object' && Array.isArray((contract as { requiredArtifacts?: unknown }).requiredArtifacts)
-    ? (contract as { requiredArtifacts: unknown[] }).requiredArtifacts.map(item => String(item))
-    : []
-  const root = workspaceRoot(workspace)
-  for (const name of required) {
-    if (name === 'submission.json') continue
-    if (name.includes('\0') || name.split('/').includes('..')) {
-      checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
-      continue
-    }
-    const path = join(root, name)
-    if (!existsSync(path)) {
-      checks.push({ op: 'read', ok: false, detail: `${name} 不存在` })
-      continue
-    }
-    let resolved = path
-    try { resolved = realpathSync(path) } catch {
-      checks.push({ op: 'read', ok: false, detail: `${name} 无法确认位置` })
-      continue
-    }
-    if (resolved !== root && !resolved.startsWith(`${root}/`)) {
-      checks.push({ op: 'read', ok: false, detail: `${name} 超出工作区` })
-      continue
-    }
-    if (statSync(resolved).isDirectory()) {
-      checks.push({ op: 'read', ok: true, detail: `${name}:目录` })
-      continue
-    }
-    checks.push({ op: 'read', ok: true, detail: `${name}:${readFileSync(resolved, 'utf8').slice(0, 500)}` })
-  }
-  return checks
-}
-
 function compactTasks(tasks: unknown[]): unknown[] {
   return (tasks as Record<string, unknown>[]).map(task => ({
     id: task['id'], identifier: task['identifier'], title: task['title'], phase: task['phase'], kind: task['kind'],
@@ -1053,19 +1022,6 @@ function acceptedUpstream(store: LongTermStore, goalId: string, ref: string): st
   return `${task.identifier}@${version}:${String(body?.body_json ?? '').slice(0, 2000)}`
 }
 
-function artifactExcerpt(workspace: string, attemptDir: string): string {
-  const path = join(attemptDir, 'submission.json')
-  const parts = [existsSync(path) ? readFileSync(path, 'utf8').slice(0, 2000) : '']
-  try {
-    for (const name of readdirSync(workspace)) {
-      if (name.startsWith('.')) continue
-      const file = join(workspace, name)
-      if (statSync(file).isFile()) parts.push(`${name}:${readFileSync(file, 'utf8').slice(0, 500)}`)
-    }
-  } catch { /* workspace may be empty */ }
-  return parts.filter(Boolean).join('\n').slice(0, 4000)
-}
-
 function listWorkspace(workspace: string): string[] {
   try {
     return readdirSync(workspace).filter(name => {
@@ -1077,6 +1033,3 @@ function listWorkspace(workspace: string): string[] {
   }
 }
 
-export function openEngine(path: string, now?: () => number, logFile?: string): LongTermEngine {
-  return new LongTermEngine(new LongTermStore(path, now), logFile)
-}
