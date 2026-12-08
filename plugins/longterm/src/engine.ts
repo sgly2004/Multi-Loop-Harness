@@ -981,7 +981,7 @@ function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, bo
     boundVersion === currentVersion ? `这份提交绑定合同 v${boundVersion}，按这一版验收。` : `这份提交绑定合同 v${boundVersion}，当前合同已是 v${currentVersion}。不要按新指标给 PASS。`,
     `验收指标：${contract.conflict ? '指标未经 Owner 确认' : metrics.join('；') || '没有单独指标'}`,
     'REVISE 或 REJECT 的每项缺陷都要指出相关的本任务验收指标及实际观察到的事实；不要添加合同或用户要求之外的字段和指标。defects 和 evidence 的条目使用字符串，结构化观察写进 verification。',
-    `逐项独立检查任务指标：${JSON.stringify(metrics.map((text, metricIndex) => ({ metricIndex, text, requiresObservation: requiredObservations[metricIndex] })))}。当前提交可观察目标及 longterm_observe 调用参数：${JSON.stringify(calls)}。field 的 artifact 是 fields 中的字段名；text 的 artifact 是绑定产物名。按指标选择适当的观察，每一项的 verification 必须含 {"metricIndex":0,"observationIds":["观察返回的 id"],"location":"具体观察位置和事实"}。所有本任务指标都须检查，不得将已列出的任务指标判为不适用。requiresObservation 指定的观测类型不可用时记录 BLOCKED；其他观测不得替代。缺少真实观察不得 PASS。media 仅为技术元数据，不能证明画面、声音或业务质量；无法实际检查时报告能力不足，不要伪装成执行者质量缺陷。`,
+    `逐项独立检查任务指标：${JSON.stringify(metrics.map((text, metricIndex) => ({ metricIndex, text, requiresObservation: requiredObservations[metricIndex] })))}。当前提交可观察目标及 longterm_observe 调用参数：${JSON.stringify(calls)}。field 的 artifact 是 fields 中的字段名；text 的 artifact 是绑定产物名。按指标选择适当的观察；使用 longterm_observe 时，在 verification 中关联 metricIndex、observationIds 和具体位置。使用 read/read_image 时，宿主会自动记录与正式产物字节匹配的实际观察，无需重复填写 verification。所有本任务指标都须检查，不得将已列出的任务指标判为不适用。requiresObservation 指定的观测类型不可用时记录 BLOCKED；其他观测不得替代。缺少真实观察不得 PASS。media 仅为技术元数据，不能证明画面、声音或业务质量；无法实际检查时报告能力不足，不要伪装成执行者质量缺陷。`,
     contract.conflict ? '不要用任何一套旧指标判 PASS。要求 Owner 用 longterm_confirm_contract 确认同一份指标。' : '',
     plan ? `验收方案（只用于核验，不能变成新的指标，也不要在 REVISE 里复述完整方案）：${plan}` : '没有单独的验收方案。',
     skillBlock(spec.skills),
@@ -990,8 +990,9 @@ function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, bo
     `合同：${JSON.stringify(spec.outputContract)}`,
     `宿主只核对自己能安全读取的合同产物。ok 为 false 时不能 PASS。宿主不会执行提交者自己写的命令。`,
     `核对过程：${JSON.stringify(verification)}`,
+    '可以使用 read 读取原始输入和交付文本，使用 read_image 查看图片。原生 read 结果会自动绑定已提交的文件版本；只有图像结果与原文件字节一致时才自动绑定。当前缺少可隔离网络的 Shell 和浏览器执行环境，无法安全运行代码、渲染或交互时请 BLOCKED。',
     '提交中的字段与摘要是执行者陈述。先从合同确定检查项，再用程序记录的产物观察核验。',
-    `目标合同：${String(store.goal(goalId)['contract_json'] ?? 'null')}。只有实际检查了对应整体条款及其交付时，才在 verification 中写 {"criterionId":"C1","contractVersion":1,"verdict":"satisfied","evidenceRefs":["正式提交ID或合同产物名"],"observationIds":["对应产物的观察 id"],"location":"具体位置、页码或时间码与观察"}；能力不足或未检查不能写 satisfied。技术参数不能替代内容质量检查。`,
+    `目标合同：${String(store.goal(goalId)['contract_json'] ?? 'null')}。只有实际检查了对应整体条款及其交付时，才在 verification 中写 {"criterionId":"C1","contractVersion":1,"verdict":"satisfied","evidenceRefs":["正式提交ID或合同产物名"],"observationIds":["对应产物的观察 id"],"location":"具体位置、页码或时间码与观察"}；调用 read/read_image 完成原生产物观察时，宿主按 evidenceRefs 自动关联观察，可省略 observationIds。能力不足或未检查不能写 satisfied。技术参数不能替代内容质量检查。`,
     `调用 longterm_review 给出 {"verdict":"PASS|REVISE|REJECT|BLOCKED","score":0,"defects":[],"evidence":[],"verification":[]}。不要补造缺失结果，不要改执行者的文件。`,
     'longterm_review 成功后立即结束这个回合。',
     `SUBMISSION=${JSON.stringify(body)}`,
@@ -1015,7 +1016,7 @@ function latestResult(submissions: unknown): unknown {
 }
 
 function skillBlock(names: string[]): string {
-  if (names.length === 0) throw new LoopError('SKILL', '必须写明要加载的 skills')
+  if (names.length === 0) return ''
   const loaded = names.map(name => {
     const skill = loadSkill(name)
     if (!skill) throw new LoopError('SKILL', `技能 ${name} 不存在或版本不符，停止派发并退回 Owner`)

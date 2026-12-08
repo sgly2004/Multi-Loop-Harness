@@ -1,13 +1,13 @@
-import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { abortGoal } from './cursor-model.ts'
 import { LongTermEngine, sessionUnavailable, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
 import { LoopError } from './errors.ts'
 import { buildOwnerInput, type OwnerTrigger } from './owner-input.ts'
 import { sessionTelemetry } from './session-telemetry.ts'
 import { classifyTermination, isSuccessfulTermination, terminationMessage } from './termination.ts'
-import { LongTermStore, normalizeMetrics, type GoalContract, type Mandate, type UserRequirement } from './store.ts'
+import { INFRA_CALL_ALLOWANCE_RATIO, infraRetryDelayMs, LongTermStore, normalizeMetrics, type GoalContract, type Mandate, type UserRequirement } from './store.ts'
 
 interface JobHandle {
   id: string
@@ -49,6 +49,11 @@ export function modelRouteOptions(route: string): { provider?: string, model: st
 }
 
 export interface DshServices {
+  attachments?: {
+    saveFile(input: { data: Uint8Array, name?: string }): Promise<unknown>
+    fileHostPath(ref: never): string | undefined
+    imageHostPath(ref: never): string | undefined
+  }
   jobs?: {
     attachController(name: string): () => void
     start(spec: {
@@ -118,12 +123,18 @@ export function subscribeLoopEvents(listener: (event: { goalId: string, taskId?:
 }
 const jobs = new Map<string, Promise<unknown>>()
 
-export function runtime(config: LongTermConfig | undefined, services?: DshServices) {
+export function runtime(config: LongTermConfig | undefined, services?: DshServices): NonNullable<typeof current> {
   if (current) return current
   const dataDir = process.env.MLH_LONGTERM_DATA || config?.dataDir || (process.env.DSH_HOME ? join(process.env.DSH_HOME, 'longterm', 'longterm.sqlite') : '')
   if (!dataDir) throw new Error('longterm 需要 dataDir 或 DSH_HOME')
   mkdirSync(dirname(dataDir), { recursive: true })
   const store = new LongTermStore(dataDir)
+  store.db.exec(`CREATE TABLE IF NOT EXISTS lt_owner_progress (
+    long_term_id TEXT PRIMARY KEY,
+    successful_revision INTEGER NOT NULL DEFAULT 0,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    retry_at INTEGER NOT NULL DEFAULT 0
+  )`)
   store.activeGoalIds = () => [...jobs.keys()]
   store.onTasksCanceled = cancelRoleSessions
   store.onGoalFinished = (id, reason, chatIds) => {
@@ -133,6 +144,7 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
     cancelRoleSessions([...new Set([...chatIds, ...(liveChildren.get(id) ?? [])])])
     liveChildren.delete(id)
     scheduledAt.delete(id)
+    clearOwnerRetry(id)
     const scheduleId = store.goal(id)['dsh_schedule_id']
     if (scheduleId && services?.schedule?.edit) {
       void services.schedule.edit({ id: String(scheduleId), action: 'delete' }).then(() => store.clearSchedule(id)).catch(error => store.note('schedule.cleanup_failed', { id, error: String(error) }))
@@ -150,7 +162,7 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
     queueOwnerWake(goalId)
     for (const listener of loopWatchers) listener({ goalId, taskId, status, kind: 'terminal' })
   }
-  current = { store, engine, config: config ?? {}, services }
+  current = { store, engine, config: config ?? {}, ...(services ? { services } : {}) }
   if (services?.sessionController && services.agents && services.sessions) {
     store.deliverNotice = (goalId, milestoneId, body) => deliverMilestone(goalId, milestoneId, body)
   }
@@ -165,7 +177,7 @@ export function runtime(config: LongTermConfig | undefined, services?: DshServic
       else arm(row.id)
     }
     if (row.status === 'active') startRun(row.id, true)
-    if (row.status === 'waiting' && ownerEvents(store, row.id).length) queueOwnerWake(row.id)
+    if (['active', 'waiting'].includes(row.status) && ownerEvents(store, row.id).length) queueOwnerWake(row.id)
   }
   void recoverDueWaits(due)
   return current
@@ -176,7 +188,8 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
   const app = runtime(config, ctx)
   const events = ctx as FetchHost & DshServices & {
     on?: {
-      (name: 'tools/pre-execute', listener: (exec: { name?: string, agent?: { id?: string } }, next: () => Promise<{ kind: string, reason?: string }>) => Promise<{ kind: string, reason?: string }>): void
+      (name: 'tools/pre-execute', listener: (exec: { name?: string, arguments?: unknown, agent?: { id?: string } }, next: () => Promise<{ kind: string, reason?: string }>) => Promise<{ kind: string, reason?: string }>): void
+      (name: 'tools/result', listener: (exec: { name?: string, callId?: string, agent?: { id?: string } }, result: { isError: boolean, value?: unknown, content?: unknown[] }) => void): void
       (name: 'agent/created', listener: (payload: { agent: DshAgent }) => void): void
       (name: 'agent/pre-step', listener: (payload: { agent: DshAgent, turn: number }, next: () => Promise<OwnerStep>) => Promise<OwnerStep>): void
       (name: 'agent/turn-stopping', listener: (payload: { agent: DshAgent }) => void): void
@@ -184,8 +197,11 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     }
   }
   events.on?.('tools/pre-execute', async (exec, next) => {
-    if (exec.agent?.id && reviewerSession(app.store, exec.agent.id) && !reviewerToolNames.has(exec.name ?? '')) {
-      return { kind: 'deny', reason: 'Reviewer 只能使用只读的验收观察和提交工具' }
+    if (exec.agent?.id && reviewerSession(app.store, exec.agent.id)) {
+      if (!reviewerToolNames.has(exec.name ?? '')) return { kind: 'deny', reason: 'Reviewer 只能使用只读的验收观察和提交工具' }
+      if ((exec.name === 'read' || exec.name === 'read_image') && !reviewerReadAllowed(app.store, exec.agent.id, exec.arguments)) {
+        return { kind: 'deny', reason: 'Reviewer 只能读取任务工作区内的文件' }
+      }
     }
     const isOwner = !!exec.agent?.id && Boolean(ownerGoal(app.store, exec.agent.id))
     if (isOwner && ['write', 'edit', 'apply_patch', 'bash', 'shell', 'shell_command', 'exec_command'].includes(exec.name ?? '')) {
@@ -195,6 +211,15 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
       return { kind: 'deny', reason: '长程 Owner 的等待由 longterm_wait 登记原生日程。不要 wait_agent。结束本回合，等日程或任务结果唤醒。' }
     }
     return next()
+  })
+  events.on?.('tools/result', (exec, result) => {
+    if (!app || result.isError || !exec.agent?.id || !exec.callId || (exec.name !== 'read' && exec.name !== 'read_image')) return
+    if (!reviewerSession(app.store, exec.agent.id)) return
+    try {
+      app.store.recordNativeObservation(exec.agent.id, exec.callId, exec.name, result.value, result.content ?? [])
+    } catch (error) {
+      app.store.note('reviewer.observation_failed', { error: error instanceof Error ? error.message : String(error) })
+    }
   })
   events.on?.('agent/created', ({ agent }) => {
     if (agent.id && reviewerSession(app.store, agent.id)) restrictRole(agent, 'reviewer')
@@ -241,7 +266,24 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     requestBody: 'buffered',
     fetch: async request => {
       try {
-        const body = await request.json() as { title?: string, goal?: string, workspace?: string, actorId?: string, contract?: GoalContract, requirement?: UserRequirement }
+        type GoalRequest = { title?: string, goal?: string, workspace?: string, actorId?: string, contract?: GoalContract, requirement?: UserRequirement }
+        let body: GoalRequest
+        let attachments: unknown[] = []
+        if (request.headers.get('content-type')?.startsWith('multipart/form-data')) {
+          const form = await request.formData()
+          body = JSON.parse(String(form.get('goal') ?? '{}')) as GoalRequest
+          const files = form.getAll('attachment')
+          if (files.length && !ctx.attachments) throw new LoopError('CAPABILITY_UNAVAILABLE', '附件服务不可用')
+          const parts = []
+          for (const file of files) {
+            if (typeof file === 'string') throw new LoopError('CONTRACT', '附件必须是文件')
+            const ref = await ctx.attachments!.saveFile({ data: new Uint8Array(await file.arrayBuffer()), name: file.name })
+            parts.push({ type: 'file', attachment: ref })
+          }
+          attachments = requirementAttachments(String(body.workspace || process.cwd()), parts)
+        } else {
+          body = await request.json() as GoalRequest
+        }
         if (!body.goal?.trim() || !body.contract || !Array.isArray(body.contract.criteria) || !body.contract.criteria.length) throw new LoopError('CONTRACT', '创建目标前请明确目标和整体验收标准')
         const model = app.config.model || 'step-5'
         const mandate: Mandate = {
@@ -258,7 +300,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
           workspace: String(body.workspace || process.cwd()),
           mandate,
           contract: body.contract,
-          requirement: body.requirement ?? { text: String(body.goal), source: { kind: 'goal-form' } },
+          requirement: { ...(body.requirement ?? { text: String(body.goal), source: { kind: 'goal-form' } }), ...(attachments.length ? { attachments } : {}) },
         })
         if (!created) return json({ error: '没有创建' }, 400)
         return json(created)
@@ -464,6 +506,9 @@ export function resumeGoal(id: string, actor: string): { tasks: string[], held: 
   const app = current
   if (!app) throw new Error('longterm runtime 未启动')
   const result = app.store.resumeGoal(id, actor)
+  clearOwnerRetry(id)
+  app.store.db.prepare('UPDATE lt_owner_progress SET retry_count = 0, retry_at = 0 WHERE long_term_id = ?').run(id)
+  if (ownerEvents(app.store, id).length) queueOwnerWake(id)
   const wait = app.store.goal(id)['wait_json']
   if (wait) {
     const parsed = JSON.parse(String(wait)) as { at?: number, fired?: boolean }
@@ -495,7 +540,78 @@ const ownerSignal = '[longterm-owner-wake]'
 const timerSignal = '[longterm-owner-timer]'
 const ownerWakes = new Map<string, Promise<void>>()
 const admittedOwnerInputs = new WeakMap<DshAgent, { turn: number, eventIds: number[], revision: number }>()
-const ownerRevisions = new WeakMap<DshAgent, number>()
+const ownerRetryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const ownerBudgetReservations = new Set<string>()
+const OWNER_RETRY_LIMIT = 3
+
+function reserveOwnerWake(store: LongTermStore, id: string): boolean {
+  const mandate = store.mandate(id)
+  const ceiling = mandate.maxModelCalls * (1 + INFRA_CALL_ALLOWANCE_RATIO)
+  if (ownerBudgetReservations.has(id) || store.actualCalls(id) >= ceiling || (mandate.deadline !== undefined && store.now() > mandate.deadline)) return false
+  if (!store.reserve(id, 1)) return false
+  ownerBudgetReservations.add(id)
+  return true
+}
+
+function settleOwnerBudget(store: LongTermStore, id: string, reason: string): void {
+  if (!ownerBudgetReservations.delete(id)) return
+  try {
+    store.charge(id, reason === 'error' ? 'infra' : 'work')
+  } finally {
+    store.release(id, 1)
+  }
+}
+
+function deferOwnerCapacity(store: LongTermStore, id: string): void {
+  const mandate = store.mandate(id)
+  const ceiling = mandate.maxModelCalls * (1 + INFRA_CALL_ALLOWANCE_RATIO)
+  if (store.callsLeft(id) <= 0 || store.actualCalls(id) >= ceiling || (mandate.deadline !== undefined && store.now() > mandate.deadline)) {
+    store.note('owner.budget_blocked', { id })
+    return
+  }
+  if (ownerRetryTimers.has(id)) return
+  const timer = setTimeout(() => {
+    ownerRetryTimers.delete(id)
+    queueOwnerWake(id)
+  }, infraRetryDelayMs(1))
+  timer.unref?.()
+  ownerRetryTimers.set(id, timer)
+}
+
+function ownerProgress(store: LongTermStore, id: string): { successfulRevision: number, retryCount: number, retryAt: number } {
+  const row = store.db.prepare('SELECT successful_revision, retry_count, retry_at FROM lt_owner_progress WHERE long_term_id = ?').get(id) as
+    { successful_revision: number, retry_count: number, retry_at: number } | undefined
+  return { successfulRevision: row?.successful_revision ?? 0, retryCount: row?.retry_count ?? 0, retryAt: row?.retry_at ?? 0 }
+}
+
+function clearOwnerRetry(id: string): void {
+  const timer = ownerRetryTimers.get(id)
+  if (timer) clearTimeout(timer)
+  ownerRetryTimers.delete(id)
+}
+
+function scheduleOwnerRetry(store: LongTermStore, id: string): void {
+  const app = current
+  if (!app?.services?.sessionController || !app.services.agents || !canWake(store, id) || !ownerEvents(store, id).length) return
+  const { retryCount, retryAt } = ownerProgress(store, id)
+  if (retryCount > OWNER_RETRY_LIMIT || ownerRetryTimers.has(id)) return
+  const timer = setTimeout(() => {
+    ownerRetryTimers.delete(id)
+    queueOwnerWake(id)
+  }, Math.max(0, retryAt - Date.now()))
+  timer.unref?.()
+  ownerRetryTimers.set(id, timer)
+}
+
+function recordOwnerFailure(store: LongTermStore, id: string): void {
+  if (!canWake(store, id) || !ownerEvents(store, id).length) return
+  const count = ownerProgress(store, id).retryCount + 1
+  const retryAt = Date.now() + infraRetryDelayMs(count)
+  store.db.prepare(`INSERT INTO lt_owner_progress(long_term_id, retry_count, retry_at) VALUES (?, ?, ?)
+    ON CONFLICT(long_term_id) DO UPDATE SET retry_count = excluded.retry_count, retry_at = excluded.retry_at`).run(id, count, retryAt)
+  store.note('owner.retry', { id, attempt: count, retryAt, blocked: count > OWNER_RETRY_LIMIT })
+  scheduleOwnerRetry(store, id)
+}
 
 function ownerGoal(store: LongTermStore, sessionId: string): string | undefined {
   const row = store.db.prepare('SELECT id FROM lt_goals WHERE dsh_session_id = ?').get(sessionId) as { id: string } | undefined
@@ -563,7 +679,7 @@ function ownerStep(store: LongTermStore, id: string, agent: DshAgent, turn: numb
     ...decision,
     messages: [{
       id: randomUUID(), role: 'user', source: { kind: 'longterm' },
-      content: [{ type: 'text', text: buildOwnerInput(store, id, triggers, events, ownerRevisions.get(agent) ?? lastOwnerRevision(agent)) }],
+      content: [{ type: 'text', text: buildOwnerInput(store, id, triggers, events, ownerProgress(store, id).successfulRevision) }],
     }, ...messages],
   }
 }
@@ -587,7 +703,7 @@ function captureRequirementAmendment(store: LongTermStore, id: string, sessionId
     store.reviseRequirement(id, actorId, taskId, scoped.at(-1)?.version ?? 0, {
       text: match[3] ?? '', effect: match[1] === 'replace' ? 'replace' : 'append',
       source: { kind: 'dsh.user', messageId: message.id, sessionId },
-      attachments: blocks.flatMap((block, index) => block.type === 'text' ? [] : [{ index, type: block.type, sessionId, messageId: message.id }]),
+      attachments: requirementAttachments(String(store.goal(id)['workspace']), blocks),
     })
     return { type: 'requirement' }
   } catch (error) {
@@ -595,11 +711,37 @@ function captureRequirementAmendment(store: LongTermStore, id: string, sessionId
   }
 }
 
-function lastOwnerRevision(agent: DshAgent): number {
-  const text = (agent.session.deriveMessages?.() ?? []).findLast(message =>
-    message.source?.kind === 'longterm' && message.content?.[0]?.text?.startsWith('[longterm-owner]'),
-  )?.content?.[0]?.text
-  return Number(text?.split('\n', 1)[0]?.match(/mapRevision=(\d+)$/)?.[1] ?? 0)
+function requirementAttachments(workspacePath: string, blocks: NonNullable<DshMessage['content']>): unknown[] {
+  const parts = blocks.filter(block => block.type === 'file' || block.type === 'image')
+  if (!parts.length) return []
+  const provider = current?.services?.attachments
+  if (!provider) throw new LoopError('CAPABILITY_UNAVAILABLE', '附件服务不可用，需求修改尚未记录')
+  const workspace = realpathSync(workspacePath)
+  let targetDir = workspace
+  for (const name of ['.longterm', 'requirements']) {
+    targetDir = join(targetDir, name)
+    if (!existsSync(targetDir)) mkdirSync(targetDir)
+    if (lstatSync(targetDir).isSymbolicLink() || !lstatSync(targetDir).isDirectory()) throw new LoopError('AUTH', '需求附件目录不可用')
+  }
+  return parts.map(block => {
+    const ref = block['attachment']
+    if (!ref || typeof ref !== 'object') throw new LoopError('CONTRACT', '附件缺少可验证的原始引用')
+    const item = ref as Record<string, unknown>
+    const digest = typeof item['attachmentId'] === 'string' ? /^sha256:([a-f0-9]{64})$/.exec(item['attachmentId'])?.[1] : undefined
+    if (!digest) throw new LoopError('CONTRACT', '附件引用不包含有效的内容哈希')
+    const path = block.type === 'file' ? provider.fileHostPath(ref as never) : provider.imageHostPath(ref as never)
+    if (!path) throw new LoopError('CAPABILITY_UNAVAILABLE', '附件服务无法提供本机文件')
+    const data = readFileSync(path)
+    if (createHash('sha256').update(data).digest('hex') !== digest) throw new LoopError('CONTRACT', '附件内容与原始引用不一致')
+    const extension = typeof item['name'] === 'string' && /^\.[a-z0-9]{1,10}$/i.test(extname(item['name'])) ? extname(item['name']) : ''
+    const target = join(targetDir, `${digest}${extension}`)
+    if (existsSync(target)) {
+      if (lstatSync(target).isSymbolicLink() || createHash('sha256').update(readFileSync(target)).digest('hex') !== digest) throw new LoopError('CONTRACT', '已保存的需求附件内容不一致')
+    } else {
+      writeFileSync(target, data, { flag: 'wx' })
+    }
+    return { type: block.type, ref, path: relative(workspace, target), sha256: digest }
+  })
 }
 
 function settleOwnerStep(store: LongTermStore, agent: DshAgent): void {
@@ -610,29 +752,62 @@ function settleOwnerStep(store: LongTermStore, agent: DshAgent): void {
   if (!id) return
   const events = agent.session.snapshotEvents?.() ?? []
   const end = events.findLast(event => event.type === 'turn/end' && event.data?.turn === input.turn)
-  if (end?.data?.reason?.kind !== 'completed') return
-  store.consumeEvents(id, input.eventIds)
-  ownerRevisions.set(agent, input.revision)
-  if (ownerEvents(store, id).length) queueOwnerWake(id)
+  settleOwnerBudget(store, id, end?.data?.reason?.kind ?? 'error')
+  if (!canWake(store, id)) return
+  if (end?.data?.reason?.kind !== 'completed') {
+    if (!ownerWakes.has(id)) recordOwnerFailure(store, id)
+    return
+  }
+  // Acknowledgement and the map revision belong to the same successful turn.
+  store.db.exec('BEGIN IMMEDIATE')
+  try {
+    store.consumeEvents(id, input.eventIds)
+    store.db.prepare(`INSERT INTO lt_owner_progress(long_term_id, successful_revision) VALUES (?, ?)
+      ON CONFLICT(long_term_id) DO UPDATE SET successful_revision = excluded.successful_revision, retry_count = 0, retry_at = 0`).run(id, input.revision)
+    store.db.exec('COMMIT')
+  } catch (error) {
+    store.db.exec('ROLLBACK')
+    throw error
+  }
+  clearOwnerRetry(id)
+  if (ownerEvents(store, id).length && !ownerWakes.has(id)) queueOwnerWake(id)
 }
 
 function queueOwnerWake(id: string): void {
   const app = current
-  if (!app || !canWake(app.store, id) || ownerWakes.has(id)) return
+  if (!app || !canWake(app.store, id) || ownerWakes.has(id) || !ownerEvents(app.store, id).length) return
+  const progress = ownerProgress(app.store, id)
+  if (progress.retryCount > OWNER_RETRY_LIMIT) return
+  if (progress.retryAt > Date.now()) {
+    scheduleOwnerRetry(app.store, id)
+    return
+  }
+  clearOwnerRetry(id)
   let pendingAtStart: number[] = []
   const job = Promise.resolve().then(async () => {
     const sessionId = await ensureSession(id)
     const agent = sessionId ? await liveAgent(sessionId) : undefined
-    if (!agent?.whenIdle || !agent.followup) return
+    if (!agent?.whenIdle || !agent.followup) throw new Error('Owner 会话不能接收事件')
     await agent.whenIdle()
     if (!canWake(app.store, id)) return
     pendingAtStart = ownerEvents(app.store, id).map(row => Number(row['id']))
     if (!pendingAtStart.length) return
+    if (!reserveOwnerWake(app.store, id)) {
+      pendingAtStart = []
+      deferOwnerCapacity(app.store, id)
+      return
+    }
     agent.followup(ownerWakeMessage('event'))
     await agent.whenIdle()
   }).catch(error => app.store.note('owner.wake_failed', { id, error: String(error) })).finally(() => {
     ownerWakes.delete(id)
-    if (ownerEvents(app.store, id).some(row => !pendingAtStart.includes(Number(row['id']))) && pendingAtStart.length) queueOwnerWake(id)
+    settleOwnerBudget(app.store, id, 'error')
+    if (!canWake(app.store, id)) return
+    const remaining = ownerEvents(app.store, id).map(row => Number(row['id']))
+    if (!remaining.length || !pendingAtStart.length) return
+    const consumed = pendingAtStart.some(eventId => !remaining.includes(eventId))
+    if (consumed) queueOwnerWake(id)
+    else recordOwnerFailure(app.store, id)
   })
   ownerWakes.set(id, job)
 }
@@ -954,11 +1129,26 @@ function trackChild(goalId: string, sessionId: string): void {
   liveChildren.set(goalId, set)
 }
 
-const reviewerToolNames = new Set(['longterm_observe', 'longterm_review'])
+const reviewerExclusiveTools = ['longterm_observe', 'longterm_review']
+const reviewerToolNames = new Set([...reviewerExclusiveTools, 'read', 'read_image'])
 const restrictedReviewers = new WeakSet<DshAgent>()
 
 function reviewerSession(store: LongTermStore, sessionId: string): boolean {
   return Boolean(store.db.prepare("SELECT 1 FROM lt_attempts WHERE role = 'reviewer' AND cursor_chat_id = ? LIMIT 1").get(sessionId))
+}
+
+function reviewerReadAllowed(store: LongTermStore, sessionId: string, args: unknown): boolean {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return false
+  const path = (args as Record<string, unknown>)['file_path']
+  if (typeof path !== 'string' || !path || path.includes('\0')) return false
+  const row = store.db.prepare(`SELECT g.workspace FROM lt_attempts a JOIN lt_task_meta t ON t.task_id = a.task_id JOIN lt_goals g ON g.id = t.long_term_id WHERE a.cursor_chat_id = ? AND a.role = 'reviewer' AND a.status = 'running'`).get(sessionId) as { workspace?: string } | undefined
+  if (!row?.workspace) return false
+  try {
+    const root = realpathSync(row.workspace)
+    const target = realpathSync(resolve(root, path))
+    const inside = relative(root, target)
+    return Boolean(inside) && inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)
+  } catch { return false }
 }
 
 function restrictRole(agent: DshAgent, role: string): void {
@@ -971,7 +1161,7 @@ function restrictRole(agent: DshAgent, role: string): void {
       tools.restrict({ allow: [...reviewerToolNames] })
       restrictedReviewers.add(agent)
     } else {
-      tools.restrict({ deny: [...reviewerToolNames, ...ownerOnly] })
+      tools.restrict({ deny: [...reviewerExclusiveTools, ...ownerOnly] })
     }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
@@ -1032,11 +1222,23 @@ async function wakeOwner(id: string, recovering: boolean): Promise<void> {
   const agent = await liveAgent(sessionId)
   if (!agent?.followup || !agent.whenIdle) throw new Error('Owner 会话不能接收 followup')
   if (!canWake(app.store, id)) return
-  if (recovering && !ownerEvents(app.store, id).length && (lastOwnerRevision(agent) > 0 || app.store.runningCount(id) > 0)) return
+  if (ownerEvents(app.store, id).length) {
+    queueOwnerWake(id)
+    return
+  }
+  if (recovering && !ownerEvents(app.store, id).length && (ownerProgress(app.store, id).successfulRevision > 0 || app.store.runningCount(id) > 0)) return
   await agent.whenIdle()
   if (!canWake(app.store, id)) return
-  agent.followup(ownerWakeMessage(recovering ? 'recover' : 'start'))
-  await agent.whenIdle()
+  if (!reserveOwnerWake(app.store, id)) {
+    app.store.note('owner.budget_blocked', { id })
+    return
+  }
+  try {
+    agent.followup(ownerWakeMessage(recovering ? 'recover' : 'start'))
+    await agent.whenIdle()
+  } finally {
+    settleOwnerBudget(app.store, id, 'error')
+  }
 }
 
 export function launchReady(id: string): string[] {

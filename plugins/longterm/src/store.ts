@@ -364,6 +364,7 @@ export class LongTermStore {
       'ALTER TABLE lt_goals ADD COLUMN contract_json TEXT',
       'ALTER TABLE lt_goals ADD COLUMN finish_reason TEXT',
       'ALTER TABLE lt_attempts ADD COLUMN requirement_versions TEXT',
+      'ALTER TABLE lt_submissions ADD COLUMN requirement_versions TEXT',
       'ALTER TABLE lt_attempts ADD COLUMN contract_version INTEGER',
       'ALTER TABLE lt_goals ADD COLUMN work_calls INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE lt_attempts ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0',
@@ -982,6 +983,68 @@ export class LongTermStore {
     return { ...result, id, artifact, kind }
   }
 
+  /** Bind a successful native read result to the submitted bytes, without trusting the caller's description. */
+  recordNativeObservation(chatId: string, callId: string, tool: 'read' | 'read_image', value: unknown, content: unknown[]): void {
+    const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id = ? AND role = 'reviewer' AND status = 'running'`).get(chatId) as Row | undefined
+    if (!attempt || !value || typeof value !== 'object' || Array.isArray(value)) return
+    const result = value as Record<string, unknown>
+    if (typeof result['path'] !== 'string') return
+    const submission = this.submission(String(attempt['submission_id']))
+    const meta = this.meta(String(attempt['task_id']))
+    const goal = this.goal(String(meta['long_term_id']))
+    const workspace = String(goal['workspace'])
+    const dir = this.attemptDir(workspace, String(submission['attempt_id']))
+    const body = JSON.parse(String(submission['body_json'])) as Record<string, unknown>
+    const stamps = submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) as Record<string, string> : {}
+    let path: string
+    try { path = realpathSync(result['path']) } catch { return }
+    const entry = Object.entries(stamps).find(([name]) => {
+      const located = this.locateArtifact(workspace, dir, name, body)
+      return located.ok && located.path === path
+    })
+    if (!entry) return
+    const [artifact, stamp] = entry
+    const digest = /^file:([a-f0-9]{64}):/.exec(stamp)?.[1]
+    if (!digest) return
+    let kind: string
+    if (tool === 'read') {
+      const lines = result['lines']
+      const offset = result['offset']
+      if (!Array.isArray(lines) || !lines.length || lines.length > 200 || !Number.isSafeInteger(offset) || Number(offset) < 1) return
+      let observed: ReturnType<typeof observeTextArtifact>
+      try { observed = observeTextArtifact(realpathSync(workspace), relative(realpathSync(workspace), path), Number(offset), lines.length) } catch { return }
+      if (observed.sha256 !== digest) return
+      const actual = observed.text.split('\n')
+      const delivered = content.some(block => {
+        if (!block || typeof block !== 'object') return false
+        const textBlock = block as Record<string, unknown>
+        const expected = actual.map((line, index) => `${Number(offset) + index}: ${line}`).join('\n')
+        return textBlock['type'] === 'text' && typeof textBlock['text'] === 'string' && textBlock['text'].includes(`<content>\n${expected}\n\n`)
+      })
+      if (!delivered || actual.length !== lines.length || lines.some((line, index) => {
+        if (!line || typeof line !== 'object') return true
+        const item = line as Record<string, unknown>
+        return item['number'] !== Number(offset) + index || item['text'] !== actual[index]
+      })) return
+      kind = 'native_text'
+    } else {
+      const image = result['image']
+      if (!image || typeof image !== 'object') return
+      const attachment = (image as Record<string, unknown>)['attachmentId']
+      const delivered = content.some(block => {
+        if (!block || typeof block !== 'object') return false
+        const imageBlock = block as Record<string, unknown>
+        const ref = imageBlock['attachment']
+        return imageBlock['type'] === 'image' && ref && typeof ref === 'object' && (ref as Record<string, unknown>)['attachmentId'] === attachment
+      })
+      if (attachment !== `sha256:${digest}` || !delivered || evidenceStamp(path) !== stamp) return
+      kind = 'native_image'
+    }
+    this.db.prepare('INSERT OR IGNORE INTO lt_reviewer_observations(id, attempt_id, submission_id, artifact, sha256, kind) VALUES (?, ?, ?, ?, ?, ?)').run(
+      `native:${String(attempt['id'])}:${callId}`, String(attempt['id']), String(submission['id']), artifact, digest, kind,
+    )
+  }
+
   retryBlockedReview(goalId: string, taskId: string, sessionId: string): void {
     this.requireOwner(goalId, sessionId)
     this.requireActive(goalId)
@@ -1165,6 +1228,15 @@ export class LongTermStore {
     if (verdict === 'PASS' && review['requirement_versions'] != null && String(review['requirement_versions']) !== this.requirementContext(goalId, taskId).stamp) {
       verdict = 'REVISE'
       this.db.prepare("UPDATE lt_reviews SET verdict = 'REVISE', defects_json = ? WHERE id = ?").run(JSON.stringify(['用户需求在验收期间已修改，需按当前要求重新提交并验收。']), String(review['id']))
+    }
+    if (verdict === 'PASS') {
+      const submission = this.submission(submissionId)
+      const requirements = this.requirementContext(goalId, taskId)
+      const recorded = submission['requirement_versions']
+      if (recorded == null ? requirements.effective.length > 0 : String(recorded) !== requirements.stamp) {
+        verdict = 'REVISE'
+        this.db.prepare("UPDATE lt_reviews SET verdict = 'REVISE', defects_json = ? WHERE id = ?").run(JSON.stringify(['提交执行时的用户需求版本已失效，需按当前要求重新执行并验收。']), String(review['id']))
+      }
     }
     if (verdict === 'PASS') {
       const invalid = this.submissionDrift(this.submission(submissionId), meta, this.goal(goalId))
@@ -1401,9 +1473,9 @@ export class LongTermStore {
       this.provider.claim(task.id, { expectedVersion: task.version, sessionId, agentId: sessionId }, actor)
       holding = true
       const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec & { resolvedSkills?: ResolvedSkill[] }
-      this.db.prepare(`INSERT INTO lt_attempts(id, task_id, n, role, session_id, skills_json, model_route, status, started_at, contract_version)
-        VALUES (?, ?, ?, 'executor', ?, ?, ?, 'running', ?, ?)`).run(
-        attemptId, taskId, used + 1, sessionId, JSON.stringify(executor.resolvedSkills ?? []), executor.modelRoute, this.now(), Number(meta['contract_version']),
+      this.db.prepare(`INSERT INTO lt_attempts(id, task_id, n, role, session_id, skills_json, model_route, status, started_at, contract_version, requirement_versions)
+        VALUES (?, ?, ?, 'executor', ?, ?, ?, 'running', ?, ?, ?)`).run(
+        attemptId, taskId, used + 1, sessionId, JSON.stringify(executor.resolvedSkills ?? []), executor.modelRoute, this.now(), Number(meta['contract_version']), this.requirementContext(id, taskId).stamp,
       )
       const dir = join(String(goal['workspace']), '.longterm', 'attempts', attemptId)
       mkdirSync(dir, { recursive: true })
@@ -1562,9 +1634,9 @@ export class LongTermStore {
     }
     const submissionId = randomUUID()
     const evidence = this.evidenceMap(workspace, attemptDir, contract, body)
-    this.db.prepare(`INSERT INTO lt_submissions(id, task_id, attempt_id, contract_version, execution_epoch, body_json, created_at, contract_ok, evidence_json, turn_succeeded)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(
-      submissionId, input.taskId, input.attemptId, contractVersion, Number(goal['execution_epoch']), JSON.stringify(body), this.now(), JSON.stringify(evidence), turnEnded ? 1 : 0,
+    this.db.prepare(`INSERT INTO lt_submissions(id, task_id, attempt_id, contract_version, execution_epoch, body_json, created_at, contract_ok, evidence_json, turn_succeeded, requirement_versions)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`).run(
+      submissionId, input.taskId, input.attemptId, contractVersion, Number(goal['execution_epoch']), JSON.stringify(body), this.now(), JSON.stringify(evidence), turnEnded ? 1 : 0, typeof attempt['requirement_versions'] === 'string' ? attempt['requirement_versions'] : null,
     )
     this.db.prepare('UPDATE lt_attempts SET submission_id = ?, status = ?, ended_at = ?, turn_succeeded = ? WHERE id = ?').run(submissionId, 'submitted', this.now(), turnEnded ? 1 : 0, input.attemptId)
     this.note('task.submitted', { taskId: input.taskId, submissionId, attemptId: input.attemptId })
@@ -1864,12 +1936,18 @@ export class LongTermStore {
       const stamps = submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) as Record<string, string> : {}
       const fields = normalizeSubmissionBody(JSON.parse(String(submission['body_json']))).body.fields
       const hasStructuredResult = Object.keys(stamps).length > 0 || Object.keys(fields).length > 0
+      const native = this.db.prepare(`SELECT * FROM lt_reviewer_observations WHERE attempt_id = ? AND submission_id = ? AND kind IN ('native_text', 'native_image')`).all(String(reviewerAttempt['id']), input.submissionId) as Row[]
+      const nativeVerified = (kind: string | undefined) => native.some(observation => {
+        const match = kind === undefined || (kind === 'text' && observation['kind'] === 'native_text') || (kind === 'image' && observation['kind'] === 'native_image')
+        return match && stamps[String(observation['artifact'])]?.startsWith(`file:${String(observation['sha256'])}:`)
+      })
       for (let index = 0; index < metrics.length; index += 1) {
         const check = (input.verification ?? []).find(item => item && typeof item === 'object' && (item as Record<string, unknown>)['metricIndex'] === index) as Record<string, unknown> | undefined
         const ids = check?.['observationIds']
         const requiredKind = requirements[index]
         // A natural-language result can be assessed directly against the goal.
         if (!requiredKind && !hasStructuredResult) continue
+        if (nativeVerified(requiredKind)) continue
         if (requiredKind && requiredKind !== 'text' && requiredKind !== 'field') {
           throw new LoopError('CAPABILITY_UNAVAILABLE', `指标 ${index + 1} 要求 ${requiredKind} 观测；本宿主没有可用于通过该指标的观测能力，请记录 BLOCKED。`)
         }
@@ -1888,12 +1966,16 @@ export class LongTermStore {
         if (typeof check['criterionId'] !== 'string' || check['verdict'] !== 'satisfied') continue
         const refs = check['evidenceRefs']
         const ids = check['observationIds']
-        const valid = Array.isArray(refs) && refs.length > 0 && Array.isArray(ids) && ids.length > 0 && refs.every(ref => ids.some(id => {
+        const valid = Array.isArray(refs) && refs.length > 0 && refs.every(ref => {
+          const nativeMatch = native.some(observation => ref === observation['artifact'] && stamps[String(ref)]?.startsWith(`file:${String(observation['sha256'])}:`))
+          if (nativeMatch) return true
+          return Array.isArray(ids) && ids.some(id => {
           if (typeof id !== 'string') return false
           const observation = this.db.prepare('SELECT * FROM lt_reviewer_observations WHERE id = ? AND attempt_id = ? AND submission_id = ?').get(id, String(reviewerAttempt['id']), input.submissionId) as Row | undefined
           if (!observation) return false
           return (observation['kind'] === 'text' && ref === observation['artifact'] && stamps[String(ref)]?.startsWith(`file:${String(observation['sha256'])}:`)) || (!(executor.outputContract.requiredArtifacts ?? []).some(name => name !== 'submission.json') && observation['kind'] === 'field' && ref === input.submissionId && observation['sha256'] === createHash('sha256').update(String(submission['body_json'])).digest('hex'))
-        }))
+          })
+        })
         if (!valid) throw new LoopError('CAPABILITY_UNAVAILABLE', `整体条款 ${check['criterionId']} 缺少对应产物的独立观察`)
       }
     }

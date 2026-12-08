@@ -120,17 +120,23 @@ export const longTermApi = {
     return boardToDetail(goal);
   },
 
-  async create(_orgId: string, data: CreateLongTerm & { contract?: { version: number; destination: string; background: string; constraints: string; deliverables: string; allowedConclusions: string; criteria: { id: string; text: string }[] } }): Promise<LongTermWork> {
+  async create(_orgId: string, data: CreateLongTerm & { attachments?: File[]; requirement?: { text: string; source: { kind: string } }; contract?: { version: number; destination: string; background: string; constraints: string; deliverables: string; allowedConclusions: string; criteria: { id: string; text: string }[] } }): Promise<LongTermWork> {
+    const payload = {
+      title: data.title,
+      goal: data.goal,
+      workspace: data.workspaceRelativePath,
+      contract: data.contract,
+      requirement: data.requirement,
+    };
+    const form = new FormData();
+    form.append("goal", JSON.stringify(payload));
+    for (const file of data.attachments ?? []) form.append("attachment", file);
+    const hasAttachments = (data.attachments?.length ?? 0) > 0;
     const response = await fetch("/api/longterm/goals", {
       method: "POST",
       credentials: "same-origin",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        title: data.title,
-        goal: data.goal,
-        workspace: data.workspaceRelativePath,
-        contract: data.contract,
-      }),
+      ...(hasAttachments ? {} : { headers: { "content-type": "application/json" } }),
+      body: hasAttachments ? form : JSON.stringify(payload),
     });
     if (!response.ok) {
       const body = (await response.json().catch(() => ({}))) as { error?: string };
