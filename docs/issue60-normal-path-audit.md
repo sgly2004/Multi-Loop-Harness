@@ -89,7 +89,7 @@
 1. **OpenDesign 热路径拼接历史重启动**：属于 `plugins/open-design`，超出 longterm 范围，本轮未读其代码，未核验。
 2. **`lt_runs.tool_json` 生产全空**：无法判断是采集缺失、还是当时确实没有工具调用记录，因此**无法给出两条提交通道的历史比例**。
 3. **宿主释放加固在真实会话上的表现**：只在 `issue60-host-release.test.ts` 的假 agent 上验证；真实 DSH 会话对 `cancel({kind:'hook'})` 的记录方式未验证。
-4. **本分支全部改动在真实宿主上的行为**：阶段五未做。
+4. **本分支全部改动在真实宿主上的行为**：阶段五已启动。隔离宿主（端口 3191、隔离 DB、`deepseek-v4-flash`）上跑通了「创建任务 → 执行者真实提交 → 回合正常结束 → 验收回合」，`infra_retry_count` / `recovery_count` 均为 0，事件无失败风暴；但**验收始终无法通过**，原因见 `HANDOFF-phase4-to-phase5.md` 第 5.3 节（`longterm_observe` 在 `kind=field` 时要求 `artifact` 为字段名，模型三次都传了产物名；`submission.json` 又永远不可被 `kind=text` 观察）。其余场景与 LATTE 对照仍未做。
 
 ## 5. 交接固定提交与 main 的差异
 
@@ -117,4 +117,9 @@
 
 - `node --test 'plugins/longterm/test/*.test.ts'`：87 项全绿。
 - `tsc --ignoreConfig --noEmit`（longterm 六个模块）：117 个既有错误，与本轮改动前一致，无新增；被删除的 4 个 `TS6133` 已消失。
-- **未做**：真实 DSH 宿主上的场景验证、与 LATTE 的配对实验。
+- **未做**：真实 DSH 宿主上的其余场景验证、与 LATTE 的配对实验。
+
+## 7. 真实宿主验证（阶段五，已启动）
+
+隔离宿主与场景一的原始记录、暴露的真实缺陷与建议修复方向，见工作区根目录的 `HANDOFF-phase4-to-phase5.md` 第 5 节。
+本次验证中插件来自本分支（`plugins/wayfinder/src/index.ts` 相对导入 `../../longterm/src/*`，profile 的 `@local/dsh-wayfinder` 解析到本分支），宿主运行时是 `dsh-rsi` 的 harness（含未提交 WIP）。
