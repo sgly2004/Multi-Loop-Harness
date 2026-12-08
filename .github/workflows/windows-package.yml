@@ -139,7 +139,7 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
           if ($LASTEXITCODE -ne 0) { throw 'DSH dependency install failed' }
-      - name: Stage product payload and CollWe icon
+      - name: Stage product payload
         working-directory: collwe
         run: |
           $stage = Join-Path $env:RUNNER_TEMP 'collwe-product'
@@ -147,8 +147,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Product payload staging failed' }
           node scripts/windows/check-product-payload.mjs $stage
           if ($LASTEXITCODE -ne 0) { throw 'Product payload check failed' }
-          node scripts/windows/render-icon.mjs patches/deepseek-harness/collwe-icon.svg deepseek-harness/apps/desktop/resources/icon-windows.png reference/open-design
-          if ($LASTEXITCODE -ne 0) { throw 'Icon rendering failed' }
           "COLLWE_PRODUCT_STAGE=$stage" >> $env:GITHUB_ENV
       - name: Check packaging toolchain
         working-directory: collwe/deepseek-harness
@@ -176,6 +174,16 @@ jobs:
         with:
           name: collwe-windows-x64-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: collwe/.packaging/windows/artifacts/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload verification manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: collwe-windows-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            collwe/.packaging/windows/artifacts/manifest.json
+            collwe/.packaging/windows/artifacts/SHA256SUMS.txt
+            collwe/.packaging/windows/artifacts/installation.txt
           if-no-files-found: error
           retention-days: 14
       - name: Retain diagnostics

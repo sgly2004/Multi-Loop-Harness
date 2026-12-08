@@ -56,6 +56,10 @@ let focusPrimaryWindow = (): void => {}`,
 )
 await writeFile(join(root, 'apps/desktop/.env.windows'), 'DSH_DESKTOP_APP_ID=com.collwe.desktop\n')
 await copyFile(join(repository, 'patches/deepseek-harness/collwe-icon.svg'), join(root, 'apps/web/public/collwe-icon.svg'))
+await copyFile(
+  join(repository, 'patches/deepseek-harness/collwe-icon-512.png'),
+  join(root, 'apps/desktop/resources/icon-windows.png'),
+)
 
 // Include the prebuilt, versioned product payload as real files outside ASAR.
 await replace(
