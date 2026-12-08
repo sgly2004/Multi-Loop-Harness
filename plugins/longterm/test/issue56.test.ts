@@ -174,3 +174,25 @@ test('引擎路径：提交已记录但回合失败时恢复原角色，幂等�
   assert.equal(attempt.recovery_count, 0)
   store.close()
 })
+
+test('用户暂停或停止完毕后，迟到的回合退出不会记为执行失败', async () => {
+  for (const action of ['pause', 'stop'] as const) {
+    const { store, goalId, taskId } = setup()
+    const engine = new LongTermEngine(store)
+    engine.launch(goalId, {
+      async complete() {
+        if (action === 'pause') store.pauseGoal(goalId, 'user:ada')
+        else store.stop(goalId, 'user:ada')
+        throw new Error('aborted after a user action')
+      },
+    })
+    await engine.whenIdle(goalId)
+    const attempt = store.db.prepare('SELECT status, failure_kind, infra_retry_count, recovery_count FROM lt_attempts WHERE task_id = ?').get(taskId)
+    const run = store.db.prepare('SELECT state FROM lt_runs WHERE task_id = ?').get(taskId)
+    const expected = action === 'pause' ? 'paused' : 'interrupted'
+    assert.deepEqual({ ...attempt }, { status: expected, failure_kind: null, infra_retry_count: 0, recovery_count: 0 })
+    assert.equal(run?.['state'], expected)
+    assert.equal(store.pendingEvents(goalId).some(event => event['type'] === 'task.failed'), false)
+    store.close()
+  }
+})

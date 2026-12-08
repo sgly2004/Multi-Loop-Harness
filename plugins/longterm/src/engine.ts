@@ -281,7 +281,7 @@ export class LongTermEngine {
 
   private async drain(goalId: string, model: RoleModel): Promise<void> {
     for (const task of this.store.tasks(goalId)) {
-      if (task.status !== 'in_review') continue
+      if (task.status !== 'in_review' || this.store.userPaused(task.id)) continue
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1 WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
         if (!pending?.id) break
@@ -382,7 +382,9 @@ export class LongTermEngine {
     const closeAttempt = (message: string, error?: unknown) => {
       if (closed) return
       closed = true
-      if (runId) this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '', trace: (error as { trace?: RoleReply['trace'] } | undefined)?.trace }, prompt))
+      const control = this.store.controlDisposition(taskId, claimed.attemptId)
+      if (runId) this.store.finishRun(runId, control ?? 'failed', message, runTrace({ text: '', sessionId: '', trace: (error as { trace?: RoleReply['trace'] } | undefined)?.trace }, prompt))
+      if (control) return
       const kind = (error as { failureKind?: 'startup_error' | 'resume_error' | 'api_error' | 'blocked' } | undefined)?.failureKind ?? 'execution_error'
       this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, message, kind)
     }
@@ -446,6 +448,11 @@ export class LongTermEngine {
         // executor can finish; the task only advances on a normal end.
         const message = error instanceof Error ? error.message : String(error)
         closeAttempt(message, error)
+        return
+      }
+      const control = this.store.controlDisposition(taskId, claimed.attemptId)
+      if (control) {
+        this.store.finishRun(runId, control, undefined, runTrace(reply, prompt))
         return
       }
       if (reply.sessionId) this.store.rememberChat(claimed.attemptId, reply.sessionId)
@@ -539,7 +546,7 @@ export class LongTermEngine {
     const room = () => mandate.concurrency - live.size
     for (const task of this.store.tasks(goalId)) {
       if (room() <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
-      if (!wave.has(task.id) || live.has(task.id) || task.status !== 'in_review') continue
+      if (!wave.has(task.id) || live.has(task.id) || task.status !== 'in_review' || this.store.userPaused(task.id)) continue
       const pending = this.store.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1 WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(task.id) as { id?: string } | undefined
       if (!pending?.id) {
         wave.delete(task.id)
@@ -700,11 +707,20 @@ export class LongTermEngine {
         prompt,
       })
     } catch (error) {
-      const continued = await this.continueStoredReview(goalId, taskId, submissionId, model, runId, prompt)
-    if (continued) return continued
+      const control = this.store.controlDisposition(taskId, bound.attemptId)
+      if (!control) {
+        const continued = await this.continueStoredReview(goalId, taskId, submissionId, model, runId, prompt)
+        if (continued) return continued
+      }
       const message = error instanceof Error ? error.message : String(error)
-      this.store.finishRun(runId, 'failed', message, runTrace({ text: '', sessionId: '' }, prompt))
-      this.endReviewAttempt(goalId, taskId, bound.attemptId, submissionId)
+      const trace = (error as { trace?: RoleReply['trace'] } | undefined)?.trace
+      this.store.finishRun(runId, control ?? 'failed', message, runTrace({ text: '', sessionId: '', trace }, prompt))
+      if (!control) this.endReviewAttempt(goalId, taskId, bound.attemptId, submissionId)
+      return
+    }
+    const control = this.store.controlDisposition(taskId, bound.attemptId)
+    if (control) {
+      this.store.finishRun(runId, control, undefined, runTrace(reply, prompt))
       return
     }
     // The reviewer turn reached a successful end, so a verdict it recorded

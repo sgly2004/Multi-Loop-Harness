@@ -1528,14 +1528,24 @@ export class LongTermStore {
     }
   }
 
+  controlDisposition(taskId: string, attemptId: string): 'paused' | 'interrupted' | undefined {
+    const goal = this.goal(String(this.meta(taskId)['long_term_id']))
+    const task = this.provider.getTask(taskId)
+    const attempt = this.attempt(attemptId)
+    const status = String(attempt['status'])
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status'])) || task.status === 'canceled' || ['interrupted', 'canceled'].includes(status)) return 'interrupted'
+    if (goal['status'] === 'paused' || this.userPaused(taskId) || ['paused', 'pause_resume'].includes(status)) return 'paused'
+    return undefined
+  }
+
   markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交', failureKind: 'exit_without_submission' | 'execution_error' | 'submission_rejected' | 'startup_error' | 'resume_error' | 'api_error' | 'blocked' = 'exit_without_submission'): 'recover' | 'blocked' {
     const attempt = this.attempt(attemptId)
     if (String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '会话不匹配')
-    // The turn that was running did not end successfully, so anything it
-    // produced stays on record but is not eligible to move the task on.
+    const control = this.controlDisposition(taskId, attemptId)
+    if (control) return control === 'paused' ? 'recover' : 'blocked'
+    // A failed turn may have recorded a submission, but cannot advance it.
     this.db.prepare('UPDATE lt_attempts SET turn_succeeded = 0, failure_kind = ? WHERE id = ?').run(failureKind, attemptId)
     const goalId = String(this.meta(taskId)['long_term_id'])
-    if (String(this.goal(goalId)['status']) === 'paused' || this.userPaused(taskId) || ['paused', 'pause_resume'].includes(String(attempt['status']))) return 'recover'
     // Infrastructure faults are runtime recovery, not semantic rework. They run on
     // their own budget so a failing provider never consumes the budget that the
     // task's real work depends on.
