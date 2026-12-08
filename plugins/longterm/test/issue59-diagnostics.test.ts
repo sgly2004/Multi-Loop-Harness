@@ -130,3 +130,32 @@ test('syntax check is isolated or unavailable, never runs the submitted code', (
   } catch (error) { assert.match(String(error), /CAPABILITY_UNAVAILABLE/) }
   assert.equal(readFileSync(path, 'utf8'), source)
 })
+
+test('a submitted field cannot satisfy a metric that requires listening to audio', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'review-audio-59-'))
+  const store = new LongTermStore(join(dir, 'db.sqlite'))
+  const role: RoleSpec = { role: 'test', instruction: 'inspect', skills: ['investigate'], inputRefs: [], outputContract: { requiredFields: ['result'] }, modelRoute: 'scripted-1' }
+  const goal = store.createGoal({
+    actorId: 'human', title: 'audio', goal: 'listen to audio', workspace: dir,
+    mandate: { scope: 'local', allowedTools: ['read'], maxModelCalls: 10, concurrency: 1, modelRoute: 'scripted-1' },
+  })
+  const { taskId } = store.createTask(goal.id, store.owner(goal.id).sessionId, {
+    title: 'audio', kind: 'execution', objective: 'verify speech', rationale: 'speech must be intelligible',
+    metrics: [{ text: 'Listen and check speech intelligibility', requiresObservation: 'audio' }], executor: role, reviewer: role,
+  })
+  const executor = store.claimExecutor(goal.id, taskId)
+  const { submissionId } = store.submit({ taskId, attemptId: executor.attemptId, sessionId: executor.sessionId, body: { fields: { result: 4 } } })
+  const reviewer = store.beginReview(taskId, submissionId)
+  store.rememberChat(reviewer.attemptId, 'audio-check')
+  const observed = store.observeFromCaller('audio-check', 'result', 'field') as { id: string }
+  assert.throws(() => store.reviewFromCaller('audio-check', {
+    verdict: 'PASS', defects: [], evidence: [],
+    verification: [{ metricIndex: 0, observationIds: [observed.id], location: 'result is numeric' }],
+  }), { code: 'CAPABILITY_UNAVAILABLE' })
+  assert.equal(store.reviewResourceBlocked(taskId), false)
+  store.reviewFromCaller('audio-check', { verdict: 'BLOCKED', defects: ['Audio playback unavailable'], evidence: [] })
+  store.markTurnSucceeded(reviewer.attemptId)
+  assert.equal(store.reviewResourceBlocked(taskId), true)
+  assert.equal(store.canRetryReview(taskId), false)
+  store.close()
+})

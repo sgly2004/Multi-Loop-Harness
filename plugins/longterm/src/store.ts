@@ -1225,6 +1225,16 @@ export class LongTermStore {
     this.db.prepare('DELETE FROM lt_deps WHERE task_id = ? AND depends_on = ?').run(taskId, fromId)
   }
 
+  observationRequirements(taskId: string): (string | undefined)[] {
+    const raw = this.meta(taskId)['metrics_json']
+    const metrics = raw ? JSON.parse(String(raw)) as unknown[] : []
+    return metrics.map(metric => {
+      if (!metric || typeof metric !== 'object') return undefined
+      const kind = (metric as { requiresObservation?: unknown }).requiresObservation
+      return typeof kind === 'string' ? kind.trim() || undefined : undefined
+    })
+  }
+
   contractView(taskId: string): { objective: string, metrics: string[] | null, conflict: boolean, plan: string | null } {
     const meta = this.meta(taskId)
     const objective = String(meta['objective'])
@@ -1743,16 +1753,23 @@ export class LongTermStore {
     }
     if (verdict === 'PASS' && reviewerAttempt['cursor_chat_id']) {
       const metrics = this.contractView(input.taskId).metrics ?? []
+      const requirements = this.observationRequirements(input.taskId)
       const stamps = submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) as Record<string, string> : {}
       for (let index = 0; index < metrics.length; index += 1) {
         const check = (input.verification ?? []).find(item => item && typeof item === 'object' && (item as Record<string, unknown>)['metricIndex'] === index) as Record<string, unknown> | undefined
         const ids = check?.['observationIds']
+        const requiredKind = requirements[index]
+        if (requiredKind && requiredKind !== 'text' && requiredKind !== 'field') {
+          throw new LoopError('CAPABILITY_UNAVAILABLE', `指标 ${index + 1} 要求 ${requiredKind} 观测；本宿主没有可用于通过该指标的观测能力，请记录 BLOCKED。`)
+        }
+        let matchedKind = !requiredKind
         const valid = Array.isArray(ids) && ids.length > 0 && ids.every(id => {
           if (typeof id !== 'string') return false
           const observation = this.db.prepare('SELECT * FROM lt_reviewer_observations WHERE id = ? AND attempt_id = ? AND submission_id = ?').get(id, String(reviewerAttempt['id']), input.submissionId) as Row | undefined
+          if (observation?.['kind'] === requiredKind) matchedKind = true
           return observation && ((observation['kind'] === 'text' && stamps[String(observation['artifact'])]?.startsWith(`file:${String(observation['sha256'])}:`)) || (!(executor.outputContract.requiredArtifacts ?? []).some(name => name !== 'submission.json') && observation['kind'] === 'field' && observation['sha256'] === createHash('sha256').update(String(submission['body_json'])).digest('hex')))
         })
-        if (!valid || typeof check?.['location'] !== 'string' || !check['location'].trim()) throw new LoopError('CAPABILITY_UNAVAILABLE', `指标 ${index + 1} 缺少本轮独立观察及具体位置，不能 PASS`)
+        if (!valid || !matchedKind || typeof check?.['location'] !== 'string' || !check['location'].trim()) throw new LoopError('CAPABILITY_UNAVAILABLE', `指标 ${index + 1} 缺少本轮独立观察及具体位置，不能 PASS`)
       }
       for (const item of input.verification ?? []) {
         if (!item || typeof item !== 'object') continue

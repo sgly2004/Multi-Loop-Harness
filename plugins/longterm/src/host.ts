@@ -7,7 +7,7 @@ import { LoopError } from './errors.ts'
 import { buildOwnerInput, type OwnerTrigger } from './owner-input.ts'
 import { sessionTelemetry } from './session-telemetry.ts'
 import { classifyTermination, isSuccessfulTermination, terminationMessage, COMMITTED_RELEASE_HOOK } from './termination.ts'
-import { LongTermStore, type GoalContract, type Mandate, type UserRequirement } from './store.ts'
+import { LongTermStore, normalizeMetrics, type GoalContract, type Mandate, type UserRequirement } from './store.ts'
 
 interface JobHandle {
   id: string
@@ -304,7 +304,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
       const body = await request.json() as {
         title?: string, objective?: string, workspace?: string, longTermId?: string,
         executorModel?: string, reviewerModel?: string, executorInstruction?: string, reviewerInstruction?: string,
-        priority?: string, metrics?: string[], verificationPlan?: string, requirement?: UserRequirement,
+        priority?: string, metrics?: unknown[], verificationPlan?: string, requirement?: UserRequirement,
       }
       try {
         const model = app.config.model || 'step-5'
@@ -321,7 +321,9 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
           goalId = created.id
         }
         const owner = app.store.owner(goalId)
-        const metrics = Array.isArray(body.metrics) && body.metrics.length ? body.metrics : ['结果写进合同字段']
+        const requestedMetrics = normalizeMetrics(body.metrics)
+        const metrics = requestedMetrics.length ? requestedMetrics : ['结果写进合同字段']
+        const legacyCriteria = metrics.filter((item): item is string => typeof item === 'string')
         const task = app.store.createTask(goalId, owner.sessionId, {
           title: String(body.title || '').trim(),
           kind: 'execution',
@@ -335,7 +337,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
             skills: ['investigate'],
             inputRefs: ['workspace'],
             outputContract: { requiredFields: ['result'] },
-            acceptanceCriteria: metrics,
+            acceptanceCriteria: legacyCriteria,
             modelRoute: body.executorModel || model,
           },
           reviewer: {
@@ -344,7 +346,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
             skills: ['independent-review'],
             inputRefs: ['submission'],
             outputContract: { requiredFields: ['verdict'] },
-            acceptanceCriteria: metrics,
+            acceptanceCriteria: legacyCriteria,
             modelRoute: body.reviewerModel || model,
           },
         })

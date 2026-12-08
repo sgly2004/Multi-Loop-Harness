@@ -24,7 +24,6 @@ test('API 默认字段合同通过原生提交、真实字段观察和验收', a
   const executor = JSON.parse(String(store.meta(taskId)['executor_json']))
   assert.deepEqual(executor.outputContract, { requiredFields: ['result'] })
   assert.match(tools.get('longterm_observe')!.description, /字段名/)
-  assert.doesNotMatch(tools.get('longterm_observe')!.description, /缺少 marker|字段 marker 时必须/)
   engine.launch(goalId, {
     async complete(turn: RoleTurn): Promise<RoleReply> {
       const chatId = `phase5-${turn.role}`
@@ -35,6 +34,7 @@ test('API 默认字段合同通过原生提交、真实字段观察和验收', a
         assert.equal(submitted.accepted, true)
       } else {
         assert.match(turn.prompt, /\{"artifact":"result","kind":"field"\}/)
+        assert.doesNotMatch(turn.prompt, /缺少 marker|字段 marker 时必须/)
         const rejected = await tools.get('longterm_review')!.execute({ verdict: 'PASS', defects: [], evidence: [], verification: [] }, caller) as { code?: string }
         assert.equal(rejected.code, 'CAPABILITY_UNAVAILABLE')
         const observed = await tools.get('longterm_observe')!.execute({ artifact: 'result', kind: 'field' }, caller) as { id: string, value: unknown }

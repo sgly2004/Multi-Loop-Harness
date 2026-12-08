@@ -90,7 +90,7 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
       executor: { type: 'object', required: true, additionalProperties: true },
       reviewer: { type: 'object', required: true, additionalProperties: true },
       dependsOn: { type: 'array' }, kind: { type: 'string' },
-      metrics: { type: 'array', required: true },
+      metrics: { type: 'array', required: true, description: '任务验收指标。需要指定观测方式时可用对象，其中 text 是指标正文，requiresObservation 是观测类型，例如 audio。' },
       verificationPlan: { type: 'string', required: true },
     },
     output,
