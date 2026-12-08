@@ -22,15 +22,15 @@
 | #63 | MaaS 账户中心 | 真实宿主通过 | 目录/余额/流水真实返回；登录/密钥/充值 **BLOCKED** |
 | #64 | 统一模型配置 + Seedream/Seedance | **真实生产接口通过** | 图像、视频均拿到真实产物并可下载 |
 | #65 | OpenDesign | Mock 通过 | 9/9；真实 `od` 项目流程 **BLOCKED** |
-| #66 | Infinite Canvas | 真实宿主通过 | 跨平台启动器实测；无界面 MCP **BLOCKED** |
+| #66 | Infinite Canvas | 真实宿主通过 | 固定版服务无界面列出、创建和读取项目；无界面节点修改与生成 **BLOCKED** |
 | #67 | 跨平台运行时 | 真实宿主通过 | 去掉 bash/lsof/nohup 与 `/usr/bin/curl` |
-| #68 | Windows x64 打包与安装冒烟 | **未开始** | 依赖 #67 与两插件集成；需真实 GitHub Actions + Windows 机器 |
+| #68 | Windows x64 打包与安装冒烟 | 已实现未测试 | 工作流已接入固定版原生打包、静默安装和校验；等待真实 Windows 运行证据 |
 | #70-A | 终止语义 + 恢复预算与退避 | Mock 通过 | longterm 93/93 |
 | #70-B | Task 合同与提交协议 | Mock 通过 | 原生工具接口 fixture 首次 PASS，见 §5 |
-| #70-C | Reviewer 真实观测能力 | 未开始 | |
-| #70-D | Owner 事件队列 drain | 未开始 | |
-| #70-E | 原始需求版本闭环 | 未开始 | 底层能力已存在，缺真实中途修订/附件验证 |
-| #56 | 删主动取消 + 修运行恢复 | Mock 通过 | A 部分已合入 #70-A；Reviewer 部分 = #70-C，未开始 |
+| #70-C | Reviewer 真实观测能力 | 真实宿主通过（文本） | 原生 read 读取实际 CSV，SHA-256 绑定后 PASS；图像绑定 fixture 通过，其余见 §5 |
+| #70-D | Owner 事件队列 drain | 真实宿主通过（批量） | 21/45 条全部确认；故障、并发和重启 fixture 通过，见 §5 |
+| #70-E | 原始需求版本闭环 | 真实宿主通过（创建） | 原文和上传附件哈希核对通过；修订窗口与历史来源 fixture 通过，见 §5 |
+| #56 | 删主动取消 + 修运行恢复 | Mock 通过 | Executor 恢复已验证；Reviewer 同会话基础设施恢复待验 |
 
 ## 2. 逐项证据
 
@@ -95,10 +95,11 @@
 画布启动器已跨平台（见 #66）；`plugins/open-design/src/runtime.ts` 的 `/usr/bin/curl` 健康检查改为 `fetch`。
 这两处是仓库内已知的 Mac 专属依赖。**剩余的 Mac 依赖分布未做全量普查**，#68 打包时需再查一遍。
 
-### #68 Windows x64 打包与安装冒烟 —— 未开始
+### #68 Windows x64 打包与安装冒烟
 
-依赖 #67 生产运行时与 #65/#66 两插件集成，且需真实 GitHub Actions 运行。
-验收要求按 #10：真实 Windows 机器 GUI 截图与操作记录。**当前没有任何 Windows 侧证据。**
+`.github/workflows/windows-package.yml` 固定检出 DSH、共享前端和 OpenDesign，锁定依赖，构建前端并暂存 CollWe 产品运行时。采用 DSH 原生 unsigned x64 NSIS 打包。Windows 冒烟从静默安装后的目录启动桌面应用，检查本地 bundle 注册与升级保留数据标记，生成 SHA-256 和版本清单。
+
+工作流和 staging 脚本完成本地语法与配置检查，共享前端的固定版本已在 macOS 隔离目录构建。安装包、Windows 运行日志、完整项目操作和桌面验收以实际 CI 与安装机证据为准。
 
 ### #70-A 终止语义与恢复预算 —— Mock 通过（93/93）
 
@@ -128,19 +129,18 @@
 | #63 登录 / 密钥 / 充值 | 需用户 JWT 与短信验证码；写操作会落到真实生产库 | 用户参与一次真实授权 |
 | #65 真实 `od` 项目流程 | 上游 OpenDesign CLI 未安装 | 安装上游 CLI |
 | #66 无界面 MCP | 依赖上游 canvas server 的 WebSocket 转发 | 上游修复 |
-| #68 Windows | 未开始 | #67 + 两插件集成 + 真实 GitHub Actions + Windows 机器 |
-| #70-C Reviewer 观测 | 未开始 | 需要跨平台能力（#67）与渲染/媒体工具链 |
-| #70-D Owner drain | 未开始 | |
-| #70-E 需求版本闭环 | 底层版本机制已存在，缺真实中途修订与附件读取验证 | |
+| #68 Windows | 工作流提交，等待运行结果 | GitHub Actions 实际构建、安装与桌面操作 |
+| #70-C Reviewer 观测 | 原生沙箱仅约束文件写入，缺少可验证的网络隔离 | 隐藏测试、Office 渲染、音视频与浏览器能力需要隔离执行环境 |
+| #70-E 需求版本闭环 | 初始附件经原生宿主验证，中途修订与旧 PASS 失效经 fixture 验证 | CoWork 原文绑定和真实中途修订待验 |
 | presentation 构建 | 缺 `reference/collwe` 共享包（`@collwe/shared` 别名指向不存在的目录） | 补该包（**既有阻塞，非本轮引入**） |
 
 ## 4. 可复核的复现命令
 
 ```bash
 cd /Users/liuqiyuan/Documents/RSI/mlh-taskloop
-node --test 'plugins/longterm/test/*.test.ts'          # 93 pass
+node --test 'plugins/longterm/test/*.test.ts'          # 105 pass
 node --test 'plugins/open-design/test/*.test.ts'      #  9 pass
-node --test 'plugins/infinite-canvas/test/*.test.ts'  #  2 pass
+COLLWE_CANVAS_VENDOR="$PWD/.dsh-home/vendor" node --test 'plugins/infinite-canvas/test/*.test.ts' # 5 pass
 node --test 'plugins/collwe-models/test/*.test.ts'    # 15 pass
 node --test 'plugins/context/test/*.test.ts'          #  3 pass
 node --test 'plugins/memory/test/*.test.ts'           #  3 pass
@@ -157,6 +157,22 @@ node --test 'plugins/super-agent/test/*.test.ts'      #  2 pass
 `plugins/longterm/test/issue70-contract.test.ts`：通过原生工具接口创建「计算 2+2」，执行提交 summary，执行回合结束后进入独立验收并首次 PASS。路径交付用实际 CSV 文件；同一内容对调嵌套 JSON 键后重放，提交 ID 与文件时间戳相同，未新增调用。声明后缺少技能、字段或产物均拒绝。执行合同变更、提交后文件变更和验收登记后文件变更均阻止旧结果通过。
 
 本地测试：Long Term 98/98。按相同严格参数与交接 HEAD 比较，未出现新增类型诊断。真实 DSH 模型回合尚需联合验收。
+
+### #70-C 原生文件观测
+
+固定 DSH `841f76d3c51966375ebed9b25512ebce4ac02079` 加仓库 shell patch，服务从独立目录启动，复用预编译依赖。模型测试端点为本机脚本，费用为零。Executor 提交 `fixture.csv` 路径后自然结束。Reviewer 在原生 DSH 回合调用 `read`，宿主自动记录 `native_text` 和 SHA-256 `7907bf8ee2106a9f3caf6af06012ee7f22d061d328a8ce23071ae6ce4e7bdb9b`，随后 `longterm_review` 记录 PASS，回合 `completed` 后生效。图像字节绑定、输出不匹配与越界工具拒绝见 `issue70-reviewer-native.test.ts`。音频、视频画面、Office 渲染、隐藏代码测试、浏览器流程和跨系统验收待具备相应隔离环境后验证。
+
+### #70-D Owner 事件确认
+
+原生宿主隔离库一次注入 21 条、另一个目标 45 条事件，经暂停、恢复后分别 2、3 个 Owner 回合完成确认，无剩余。事件 ID 仅随 `completed` 回合确认。自动唤醒计入角色回合预算。429 类基础设施失败的退避、批次中到达的新事件、进程重启和幂等创建由 `issue70-owner-drain.test.ts` 覆盖。直接由用户发起的 Owner 回合尚未计入自动唤醒预算。
+
+### #70-E 原文与需求附件
+
+在同一真实宿主中经 `/api/longterm/goals` multipart 创建，保留两条原始约束，DSH 保存的附件内容与工作区引用均核对 SHA-256 `6dc1d60e911a4cbf7dfba2e42b31de15e1ef3e0fbc6c0103210483d5a0283ce7`。`issue70-requirement-ingress.test.ts` 验证 Reviewer 获得原文与附件路径并指出遗漏约束。`issue70-requirement.test.ts` 和事件测试覆盖执行中修订、验收已提交但未结束、历史来源缺失及显式命令。CoWork 和原生会话中途修订的完整 UI 流程仍需实测。
+
+### #66 无界面项目操作
+
+`plugins/infinite-canvas/test/real-server.test.ts` 在随机回环端口启动固定版 1.0.0，连接数 0、没有打开画布页面，创建并随后独立读取两个真实项目。启动前后的用户全局 Canvas MCP 配置哈希一致。上游项目写入缺少条件更新，通用 MCP 节点和工作流操作仍依赖已打开的画布；内置 Agent 的统一路由需继续补齐。
 
 ## 6. 本轮明确没有做的事
 
