@@ -39,6 +39,10 @@ jobs:
           COLLWE_SHARED_READ_TOKEN: ${{ secrets.COLLWE_SHARED_READ_TOKEN }}
         run: |
           if (-not $env:COLLWE_SHARED_READ_TOKEN) { throw 'Configure repository secret COLLWE_SHARED_READ_TOKEN for read-only access to the Collwe repository' }
+      - name: Check out sources with LF line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
       - name: Checkout CollWe
         uses: actions/checkout@v4
         with:
@@ -70,6 +74,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24.11.1
+      - name: Apply CollWe shell
+        working-directory: collwe/deepseek-harness
+        run: |
+          git apply --check ../patches/deepseek-harness/collwe-shell.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Shell patch does not apply' }
+          git apply ../patches/deepseek-harness/collwe-shell.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Shell patch failed' }
+          node ../scripts/windows/prepare-desktop.mjs .
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop preparation failed' }
       - name: Install creative runtimes
         working-directory: collwe
         run: |
@@ -114,15 +127,6 @@ jobs:
           if ($dsh -ne '841f76d3c51966375ebed9b25512ebce4ac02079') { throw 'DSH commit mismatch' }
           if ($shared -ne '920709366690ea7a075abafade517e1e604ecb05') { throw 'Shared frontend commit mismatch' }
           git rev-parse HEAD
-      - name: Apply CollWe shell
-        working-directory: collwe/deepseek-harness
-        run: |
-          git apply --check ../patches/deepseek-harness/collwe-shell.patch
-          if ($LASTEXITCODE -ne 0) { throw 'Shell patch does not apply' }
-          git apply ../patches/deepseek-harness/collwe-shell.patch
-          if ($LASTEXITCODE -ne 0) { throw 'Shell patch failed' }
-          node ../scripts/windows/prepare-desktop.mjs .
-          if ($LASTEXITCODE -ne 0) { throw 'Desktop preparation failed' }
       - name: Install frontend dependencies
         working-directory: collwe/presentation
         run: |
