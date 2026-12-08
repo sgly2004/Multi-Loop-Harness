@@ -26,7 +26,7 @@
 | #67 | 跨平台运行时 | 真实宿主通过 | 去掉 bash/lsof/nohup 与 `/usr/bin/curl` |
 | #68 | Windows x64 打包与安装冒烟 | **未开始** | 依赖 #67 与两插件集成；需真实 GitHub Actions + Windows 机器 |
 | #70-A | 终止语义 + 恢复预算与退避 | Mock 通过 | longterm 93/93 |
-| #70-B | 简化 Task 合同与提交协议 | 已实现未测试 | 本轮收尾中，见 §5 |
+| #70-B | Task 合同与提交协议 | Mock 通过 | 原生工具接口 fixture 首次 PASS，见 §5 |
 | #70-C | Reviewer 真实观测能力 | 未开始 | |
 | #70-D | Owner 事件队列 drain | 未开始 | |
 | #70-E | 原始需求版本闭环 | 未开始 | 底层能力已存在，缺真实中途修订/附件验证 |
@@ -152,7 +152,11 @@ node --test 'plugins/super-agent/test/*.test.ts'      #  2 pass
 
 ## 5. #70-B 状态
 
-本轮收尾中（独立 worker 实现中）。完成后在本节补：代码位置、测试输入、终态、证据。
+`plugins/longterm/src/{tools,host,store,engine,submission}.ts`：Native Owner 和 Task 页面可用目标创建任务。共享指标缺省时采用目标，角色缺省时继承目标模型配置。执行仅需提交 summary，用户指定的字段、产物和技能要求继续校验。执行引擎读取统一的提交记录。历史 Cursor 实验 CLI 经独立适配器使用同一提交合同。
+
+`plugins/longterm/test/issue70-contract.test.ts`：通过原生工具接口创建「计算 2+2」，执行提交 summary，执行回合结束后进入独立验收并首次 PASS。路径交付用实际 CSV 文件；同一内容对调嵌套 JSON 键后重放，提交 ID 与文件时间戳相同，未新增调用。声明后缺少技能、字段或产物均拒绝。执行合同变更、提交后文件变更和验收登记后文件变更均阻止旧结果通过。
+
+本地测试：Long Term 98/98。按相同严格参数与交接 HEAD 比较，未出现新增类型诊断。真实 DSH 模型回合尚需联合验收。
 
 ## 6. 本轮明确没有做的事
 

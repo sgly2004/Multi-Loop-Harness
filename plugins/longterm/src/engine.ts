@@ -1,9 +1,10 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { LoopError } from './errors.ts'
 import { loadSkill } from './skills.ts'
-import type { Mandate, RoleSpec } from './store.ts'
+import type { Mandate, RoleInput, RoleSpec } from './store.ts'
 import { INFRA_RETRY_BASE_MS, LongTermStore } from './store.ts'
+import type { SubmissionResult } from './submission.ts'
 
 export interface RoleTurn {
   role: 'owner' | 'executor' | 'reviewer'
@@ -16,12 +17,12 @@ export interface RoleTurn {
   resumeSessionId?: string
   signal?: AbortSignal
   allowedTools?: string[]
+  submit?: (body: unknown) => SubmissionResult
 }
 
 export interface RoleReply {
   text: string
   sessionId: string
-  files?: Record<string, string>
   /** tool：生产子会话只认 longterm_submit / longterm_review。text：脚本模型的回复。 */
   source?: 'tool' | 'text'
   /** Session events of the turn, used to classify how the turn really ended. */
@@ -290,13 +291,13 @@ export class LongTermEngine {
         this.store.createTask(goalId, session, {
           title: String(action['title']),
           kind: action['kind'] === 'execution' ? 'execution' : 'decision',
-          method: action['method'] ? String(action['method']) : undefined,
+          ...(action['method'] ? { method: String(action['method']) } : {}),
           objective: String(action['objective']),
           rationale: String(action['rationale'] ?? ''),
           dependsOn: asIds(action['dependsOn']).map(token => resolveRef(this.store, goalId, token)),
-          attemptBudget: typeof action['attemptBudget'] === 'number' ? action['attemptBudget'] : undefined,
-          metrics: Array.isArray(action['metrics']) ? action['metrics'] : undefined,
-          verificationPlan: action['verificationPlan'] ? String(action['verificationPlan']) : undefined,
+          ...(typeof action['attemptBudget'] === 'number' ? { attemptBudget: action['attemptBudget'] } : {}),
+          ...(Array.isArray(action['metrics']) ? { metrics: action['metrics'] } : {}),
+          ...(action['verificationPlan'] ? { verificationPlan: String(action['verificationPlan']) } : {}),
           executor: asRole(action['executor']),
           reviewer: asRole(action['reviewer']),
           idempotencyKey: action['idempotencyKey'] ? String(action['idempotencyKey']) : String(action['title'] ?? ''),
@@ -494,15 +495,21 @@ export class LongTermEngine {
         longTermId: goalId, role: 'executor', taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, modelRoute: executor.modelRoute, state: 'running',
       })
       let reply: RoleReply
+      let violations: string[] = []
       try {
         const ask = (resumeSessionId?: string, text = prompt) => model.complete({
           role: 'executor',
+          submit: body => {
+            const submitted = this.store.submitDuringTurn({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
+            violations = submitted.violations
+            return submitted
+          },
           cwd: workspace,
           tools: mandate.allowedTools.some(tool => tool === 'write' || tool === 'shell'),
           modelRoute: executor.modelRoute,
           goalId,
           attemptId: claimed.attemptId,
-          resumeSessionId,
+          ...(resumeSessionId ? { resumeSessionId } : {}),
           allowedTools: mandate.allowedTools,
           prompt: text,
         })
@@ -538,37 +545,9 @@ export class LongTermEngine {
       // now advance the task.
       this.store.markTurnSucceeded(claimed.attemptId)
       if (await this.reviewRecordedSubmission(goalId, taskId, claimed.attemptId, model, runId, prompt, reply, () => take())) return
-      if (reply.source === 'tool') {
-        this.store.finishRun(runId, 'failed', 'exit without submission', runTrace(reply, prompt))
-        this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
-        return
-      }
-      writeReplyFiles(claimed.dir, reply.files)
-      const submissionPath = join(claimed.dir, 'submission.json')
-      if (!existsSync(submissionPath)) {
-        try { writeFileSync(submissionPath, JSON.stringify(extractJson(reply.text))) } catch { /* the reply had no submission object */ }
-      }
-      let body: unknown
-      try {
-        body = JSON.parse(readFileSync(submissionPath, 'utf8'))
-      } catch {
-        this.store.finishRun(runId, 'failed', 'exit without submission', runTrace(reply, prompt))
-        this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId)
-        return
-      }
-      const submitted = this.store.submit({ taskId, attemptId: claimed.attemptId, sessionId: claimed.sessionId, body })
-      this.store.finishRun(runId, submitted.rejected ? 'failed' : 'finished', submitted.rejected ? submitted.violations.join('；') : undefined, runTrace(reply, prompt))
-      if (submitted.rejected) {
-        this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, submitted.violations.join('；'), 'submission_rejected')
-        closed = true
-        return
-      }
-      if (this.store.callsLeft(goalId) <= 0) {
-        this.finish(goalId, 'exhausted', '', '预算在验收前用完。提交已保留，任务未自动通过。')
-        return
-      }
-      take()
-      await this.reviewOnce(goalId, taskId, submitted.submissionId, model, false)
+      const reason = violations.length ? violations.join('；') : 'exit without submission'
+      this.store.finishRun(runId, 'failed', reason, runTrace(reply, prompt))
+      this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, reason, violations.length ? 'submission_rejected' : 'exit_without_submission')
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       closeAttempt(message)
@@ -848,8 +827,11 @@ export class LongTermEngine {
   private async reviewRecordedSubmission(goalId: string, taskId: string, attemptId: string, model: RoleModel, runId: string, prompt: string, reply: RoleReply | undefined, take: () => void): Promise<boolean> {
     const recorded = this.store.db.prepare(`SELECT s.id, a.status FROM lt_submissions s JOIN lt_attempts a ON a.id = s.attempt_id WHERE s.attempt_id = ?`).get(attemptId) as { id: string, status: string } | undefined
     if (!recorded) return false
+    if (recorded.status === 'contract_invalid') {
+      this.store.finishRun(runId, 'failed', '正式提交在生效前发生变化', runTrace(reply ?? { text: '', sessionId: '' }, prompt))
+      return true
+    }
     this.store.finishRun(runId, 'finished', undefined, runTrace(reply ?? { text: '', sessionId: '' }, prompt))
-    if (recorded.status === 'contract_invalid') return true
     if (this.store.callsLeft(goalId) <= 0) {
       this.finish(goalId, 'exhausted', '', '预算在验收前用完。提交已保留，任务未自动通过。')
       return true
@@ -925,27 +907,8 @@ function asIds(value: unknown): string[] {
   return value.map(item => String(item))
 }
 
-function asRole(value: unknown): RoleSpec {
-  const record = (value ?? {}) as Record<string, unknown>
-  const contract = (record['outputContract'] ?? {}) as RoleSpec['outputContract']
-  return {
-    role: String(record['role'] ?? ''),
-    instruction: String(record['instruction'] ?? ''),
-    skills: Array.isArray(record['skills']) ? record['skills'].map(item => String(item)) : [],
-    inputRefs: Array.isArray(record['inputRefs']) ? record['inputRefs'].map(item => String(item)) : [],
-    outputContract: contract,
-    acceptanceCriteria: Array.isArray(record['acceptanceCriteria']) ? record['acceptanceCriteria'].map(item => String(item)) : [],
-    modelRoute: String(record['modelRoute'] ?? ''),
-  }
-}
-
-function writeReplyFiles(dir: string, files: Record<string, string> | undefined): void {
-  if (!files) return
-  for (const [name, body] of Object.entries(files)) {
-    const path = join(dir, name)
-    mkdirSync(join(path, '..'), { recursive: true })
-    writeFileSync(path, body)
-  }
+function asRole(value: unknown): RoleInput {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as RoleInput : {}
 }
 
 export function ownerPrompt(store: LongTermStore, goalId: string, events: unknown[]): string {
@@ -955,9 +918,9 @@ export function ownerPrompt(store: LongTermStore, goalId: string, events: unknow
     '你是该长程目标的唯一维护者，不是一次性规划者。先确定 Destination。只给已经清楚的问题建 ticket。Fog 保持未说清的未知。',
     '你不生产正式成果，不代替执行者或验收者；读取证据并维护路线、认识和汇报。每次吸收结果检查 Known、Fog 和里程碑，只有变化时更新。必须遵守创建时的目标合同和整体验收标准。',
     '新增 fog 使用 {id,title,description,sourceNodeIds,relatedNodeIds,status,resolvedByKnownIds} 结构，不要新增字符串；已有字符串保留为历史记录。用 selectedTaskIds 选择正在推进的真实任务。',
-    '每个任务共用一份验收指标 metrics，另给 Reviewer 一份 verificationPlan。执行依赖才放 dependsOn。只是认识来源用 {"type":"relate","from":"上游","to":"下游","reason":"为什么可以走","blocks":false}，不要为此阻塞。真实根节点可以没有前置。',
+    '验收按任务目标进行，可补充共享指标 metrics 和独立验收方案 verificationPlan。执行依赖才放 dependsOn。只是认识来源用 {"type":"relate","from":"上游","to":"下游","reason":"为什么可以走","blocks":false}，不要为此阻塞。真实根节点可以没有前置。',
     '任务结束后根据实际提交改地图和依赖。通过不等于继续原路线。routeValid 为 false 表示交付曾经通过，但决定已变，不能再当作当前依据。看到 decision.invalidated 要改依赖或新开任务，不要把失效结果写成仍然有效。证据不够就结束，不要编造正结果。',
-    '只输出一个 JSON 对象。示例：{"map":{"fog":[{"id":"F1","title":"未知","description":"为何影响目标","sourceNodeIds":[],"relatedNodeIds":[],"status":"open","resolvedByKnownIds":[]}],"outOfScope":["不做的事"]},"actions":[{"type":"create_task","title":"...","kind":"decision","objective":"...","rationale":"...","dependsOn":[],"executor":{"role":"...","instruction":"...","skills":["investigate"],"inputRefs":["workspace"],"outputContract":{"requiredFields":["result"],"requiredArtifacts":["submission.json"]},"acceptanceCriteria":["有 result"],"modelRoute":"执行模型"},"reviewer":{"role":"...","instruction":"只检查提交，不要补结果","skills":["independent-review"],"inputRefs":["submission"],"outputContract":{"requiredFields":["verdict"]},"acceptanceCriteria":["证据和结论一致"],"modelRoute":"验收模型"}},{"type":"dispatch_ready"}]}',
+    '只输出一个 JSON 对象。示例：{"map":{"fog":[{"id":"F1","title":"未知","description":"为何影响目标","sourceNodeIds":[],"relatedNodeIds":[],"status":"open","resolvedByKnownIds":[]}],"outOfScope":["不做的事"]},"actions":[{"type":"create_task","title":"...","kind":"decision","objective":"...","rationale":"...","dependsOn":[]},{"type":"dispatch_ready"}]}',
     '等待用 {"type":"wait","minutes":1,"reason":"为什么现在不能继续"}，minutes 至少为 1，宿主到点自己继续。阶段汇报用 {"type":"milestone","title":"...","body":"..."}。结束用 {"type":"finish","status":"completed","report":"..."}。',
     `授权模型：${view.budget.modelRoute}。剩余调用：${view.callsLeft}。`,
     `工作区文件：${listWorkspace(workspace).join(', ') || '（空）'}`,
@@ -987,7 +950,7 @@ function executorPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, di
     '只调用 longterm_submit 提交正式结果。工具返回 violations 时，按缺陷补齐后在这个会话里再次提交，不要结束这一轮。工具不会替你写文件，缺什么产物就自己写。',
     'longterm_submit 返回 accepted 后立即结束这个回合。不要查找验收记录、数据库或仓库源码。验收在这个回合结束之后才开始。',
     '写工作区文件时使用会话里已有的写文件工具，由 DSH 执行。',
-    `提交参数：summary 一句话说明结果；fields 放合同要求的语义结果；artifacts 放产物名到工作区内相对路径的映射。字段合同为 ${JSON.stringify(spec.outputContract)}。`,
+    `提交参数：summary 一句话说明结果；只有合同需要结构化结果时填写 fields；有文件时用 artifacts 提交工作区路径。字段合同为 ${JSON.stringify(spec.outputContract)}。`,
     '任务编号、会话、合同版本和产物哈希由程序填写，不要自己写。',
     '不要写 PASS，不要把自己标成完成。',
   ].join('\n')

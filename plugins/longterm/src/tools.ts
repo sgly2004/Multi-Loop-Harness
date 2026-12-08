@@ -5,7 +5,7 @@ import { registerMemoryTools } from '../../memory/src/index.ts'
 import { registerSecretaryTools } from '../../super-agent/src/index.ts'
 import { LoopError } from './errors.ts'
 import { arm, dispatchGoal, runtime, startRun, stopGoal, type LongTermConfig } from './host.ts'
-import { LongTermStore, normalizeMetrics, type GoalMap, type RoleSpec } from './store.ts'
+import { LongTermStore, normalizeMetrics, type GoalMap, type RoleInput } from './store.ts'
 
 interface ToolHost {
   tools: { register: (tool: unknown) => void }
@@ -83,35 +83,29 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   }))
   ctx.tools.register(defineTool({
     name: 'longterm_create_task',
-    description: '创建一个任务。执行者和验收者必须使用目标授权的模型、技能和输出合同。',
+    description: '创建一个任务。目标必填，可按任务需要自定义共享验收指标、执行者和验收者。',
     parameters: {
       id: { type: 'string' }, title: { type: 'string', required: true }, objective: { type: 'string', required: true },
-      rationale: { type: 'string', required: true },
-      executor: { type: 'object', required: true, additionalProperties: true },
-      reviewer: { type: 'object', required: true, additionalProperties: true },
+      rationale: { type: 'string' },
+      executor: { type: 'object', additionalProperties: true },
+      reviewer: { type: 'object', additionalProperties: true },
       dependsOn: { type: 'array' }, kind: { type: 'string' },
-      metrics: { type: 'array', required: true, description: '任务验收指标。需要指定观测方式时可用对象，其中 text 是指标正文，requiresObservation 是观测类型，例如 audio。' },
-      verificationPlan: { type: 'string', required: true },
+      metrics: { type: 'array', description: '任务验收指标。需要指定观测方式时可用对象，其中 text 是指标正文，requiresObservation 是观测类型，例如 audio。' },
+      verificationPlan: { type: 'string' },
     },
     output,
     execute: (args, exec) => guard(exec, goalId(args, exec), session => {
-      const metrics = normalizeMetrics(args.metrics)
-      if (!metrics.length || metrics.some(item => typeof item === 'string' ? !item.trim() : item == null)) throw new LoopError('CONTRACT', '创建任务必须给出同一份验收指标 metrics')
-      if (typeof args.verificationPlan !== 'string') throw new LoopError('CONTRACT', '必须明确写出 verificationPlan，没有单独验收方案时传空字符串')
       const id = goalId(args, exec)
-      const modelRoute = app.store.mandate(id).modelRoute
-      const executor = args.executor as RoleSpec
-      const reviewer = args.reviewer as RoleSpec
       const input: Parameters<LongTermStore['createTask']>[2] = {
         title: String(args.title),
         kind: args.kind === 'execution' ? 'execution' : 'decision',
         objective: String(args.objective),
-        rationale: String(args.rationale),
+        rationale: String(args.rationale ?? ''),
         dependsOn: Array.isArray(args.dependsOn) ? args.dependsOn.map(String) : [],
-        metrics,
-        verificationPlan: args.verificationPlan,
-        executor: { ...executor, modelRoute: executor.modelRoute ?? modelRoute },
-        reviewer: { ...reviewer, modelRoute: reviewer.modelRoute ?? modelRoute },
+        ...(Array.isArray(args.metrics) ? { metrics: normalizeMetrics(args.metrics) } : {}),
+        ...(typeof args.verificationPlan === 'string' ? { verificationPlan: args.verificationPlan } : {}),
+        ...(args.executor ? { executor: args.executor as RoleInput } : {}),
+        ...(args.reviewer ? { reviewer: args.reviewer as RoleInput } : {}),
       }
       return app.store.createTask(id, session, { ...input, idempotencyKey: creationKey(input) })
     }),
@@ -222,7 +216,7 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
     description: '执行者提交当前任务的正式结果。只有正在执行的会话可以调用。产物由文件工具写进工作区，提交里只给路径，不要把文件正文放进参数。',
     parameters: {
       summary: { type: 'string', required: true },
-      fields: { type: 'object', required: true, additionalProperties: true },
+      fields: { type: 'object', additionalProperties: true },
       artifacts: { type: 'object', additionalProperties: true },
     },
     output,

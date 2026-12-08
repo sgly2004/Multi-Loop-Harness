@@ -118,7 +118,8 @@ test('脚本通道与原生工具通道收敛到同一份提交记录', async ()
   engine.launch(created.id, {
     async complete(turn: RoleTurn): Promise<RoleReply> {
       if (turn.role === 'executor') {
-        return { text: 'ok', sessionId: 'exec-script', files: { 'submission.json': JSON.stringify({ summary: '得到 2', fields: { result: '2' } }) } }
+        turn.submit!({ summary: '得到 2', fields: { result: '2' } })
+        return { text: 'ok', sessionId: 'exec-script' }
       }
       const chatId = 'rev-script'
       store.rememberChat(turn.attemptId as string, chatId)
@@ -178,7 +179,8 @@ test('输入过长时说明截断长度和读取路径', async () => {
     async complete(turn: RoleTurn): Promise<RoleReply> {
       if (turn.role === 'executor') {
         prompt = turn.prompt
-        return { text: 'ok', sessionId: 'exec-cut', files: { 'submission.json': JSON.stringify({ summary: 's', fields: { result: '1' } }) } }
+        turn.submit!({ summary: 's', fields: { result: '1' } })
+        return { text: 'ok', sessionId: 'exec-cut' }
       }
       return { text: JSON.stringify({ verdict: 'REJECT', defects: ['只测提示词'], evidence: [] }), sessionId: 'rev-cut' }
     },

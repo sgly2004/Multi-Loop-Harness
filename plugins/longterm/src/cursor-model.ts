@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import type { RoleModel, RoleReply, RoleTurn } from './engine.ts'
+import { extractJson, type RoleModel, type RoleReply, type RoleTurn } from './engine.ts'
 
 export function buildCursorArgs(turn: RoleTurn & { chatId: string }): string[] {
   const args = [
@@ -40,9 +40,20 @@ export class CursorRoleModel implements RoleModel {
     if (turn.signal) turn.signal.addEventListener('abort', () => controller.abort(), { once: true })
     try {
       const chatId = turn.resumeSessionId ?? await createChat(this.agentBin, this.timeoutMs, controller.signal)
-      const args = buildCursorArgs({ ...turn, chatId })
+      // The historical Cursor experiment client has no DSH tool registry.
+      // Adapt its response to the same in-turn submission used by the host.
+      const prompt = turn.submit
+        ? `${turn.prompt}
+此实验 CLI 未注册 DSH 工具。请用 JSON 返回同一份 longterm_submit 参数。`
+        : turn.prompt
+      const args = buildCursorArgs({ ...turn, prompt, chatId })
       console.error(`cursor ${turn.role} promptChars=${turn.prompt.length} tools=${turn.tools} resume=${Boolean(turn.resumeSessionId)}`)
       const output = await run(this.agentBin, args, turn.cwd, this.timeoutMs, controller.signal)
+      if (turn.submit) {
+        let body: unknown
+        try { body = extractJson(output) } catch { /* no formal result */ }
+        if (body !== undefined) turn.submit(body)
+      }
       return { text: output, sessionId: chatId }
     } finally {
       if (turn.goalId) live.get(turn.goalId)?.delete(controller)

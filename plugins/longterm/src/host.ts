@@ -322,22 +322,19 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
         }
         const owner = app.store.owner(goalId)
         const requestedMetrics = normalizeMetrics(body.metrics)
-        const metrics = requestedMetrics.length ? requestedMetrics : ['结果写进合同字段']
-        const legacyCriteria = metrics.filter((item): item is string => typeof item === 'string')
+        const metrics = requestedMetrics
         const task = app.store.createTask(goalId, owner.sessionId, {
           title: String(body.title || '').trim(),
           kind: 'execution',
           objective: String(body.objective || '').trim(),
           rationale: '用户在任务页创建',
           metrics,
-          verificationPlan: typeof body.verificationPlan === 'string' ? body.verificationPlan : '',
+          ...(typeof body.verificationPlan === 'string' ? { verificationPlan: body.verificationPlan } : {}),
           executor: {
             role: 'executor',
-            instruction: body.executorInstruction || '按目标完成，并把结果写进合同要求的字段。',
+            instruction: body.executorInstruction || '按目标完成并提交结果。',
             skills: ['investigate'],
             inputRefs: ['workspace'],
-            outputContract: { requiredFields: ['result'] },
-            acceptanceCriteria: legacyCriteria,
             modelRoute: body.executorModel || model,
           },
           reviewer: {
@@ -345,8 +342,6 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
             instruction: body.reviewerInstruction || '只核对提交和产物，不要补做任务。',
             skills: ['independent-review'],
             inputRefs: ['submission'],
-            outputContract: { requiredFields: ['verdict'] },
-            acceptanceCriteria: legacyCriteria,
             modelRoute: body.reviewerModel || model,
           },
         })

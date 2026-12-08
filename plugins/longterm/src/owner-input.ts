@@ -12,7 +12,7 @@ export interface OwnerTrigger {
 const guidance = [
   '你负责理解结果、维护 Known/Fog 和路线、组织任务与汇报。正式成果由 Executor 生产，Reviewer 独立验收。',
   '程序会自动派发依赖已满足的任务。健康任务会继续执行，通常结束本回合即可。只有确需等外部事件时才调用 longterm_wait。',
-  '指标用共享 metrics，验收方案用 verificationPlan。用 longterm_relate 管理关系。旧任务存在指标冲突时用 longterm_confirm_contract。',
+  '默认按目标验收，任务需要时补充共享 metrics 或独立 verificationPlan。用 longterm_relate 管理关系。旧任务存在指标冲突时用 longterm_confirm_contract。',
   '只有产生新认识、路线、里程碑或评价时才写入。PASS 只说明对应交付通过验收。需要详细证据时调用 longterm_get，可按 taskId 查询。验收资源补齐后可用 longterm_retry_review 恢复原提交。',
 ]
 

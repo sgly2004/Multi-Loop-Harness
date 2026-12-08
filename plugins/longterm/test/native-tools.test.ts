@@ -27,9 +27,7 @@ test('真实工具能创建合同、改路线，并走到执行和验收', async
   const relate = tools.get('longterm_relate')
   const confirm = tools.get('longterm_confirm_contract')
   assert.ok(create && relate && confirm)
-  assert.ok(create.parameters.required?.includes('metrics'))
-  assert.ok(create.parameters.required?.includes('verificationPlan'))
-  await assert.rejects(() => create.execute({ id: created.id, title: '缺指标', objective: 'x', rationale: 'x', executor: {}, reviewer: {} }, exec), /metrics|verificationPlan/)
+  assert.deepEqual(create.parameters.required?.sort(), ['objective', 'title'])
   const role = (name: string, skill: string, artifacts: string[] = ['submission.json']) => ({
     role: name, instruction: name, skills: [skill], inputRefs: ['workspace'],
     outputContract: { requiredFields: ['result'], requiredArtifacts: artifacts }, modelRoute: 'scripted-1',
@@ -76,7 +74,8 @@ test('真实工具能创建合同、改路线，并走到执行和验收', async
     async complete(turn: RoleTurn): Promise<RoleReply> {
       prompts.push(turn.prompt)
       if (turn.role === 'executor') {
-        return { text: 'ok', sessionId: 'exec', files: { 'submission.json': JSON.stringify({ summary: '探针', fields: { result: '2' } }) } }
+        turn.submit!({ summary: '探针', fields: { result: '2' } })
+        return { text: 'ok', sessionId: 'exec' }
       }
       return { text: JSON.stringify({ verdict: 'PASS', score: 1, defects: [], evidence: ['结果等于 2'] }), sessionId: 'review' }
     },
@@ -205,7 +204,8 @@ test('真实工具能创建合同、改路线，并走到执行和验收', async
     async complete(turn: RoleTurn): Promise<RoleReply> {
       if (turn.role === 'reviewer') return { text: JSON.stringify({ verdict: 'PASS', defects: [], evidence: [] }), sessionId: 'review-2' }
       if (turn.prompt.includes('原会话已确认不可用')) {
-        return { text: 'ok', sessionId: 'next', files: { 'submission.json': JSON.stringify({ summary: '接上', fields: { result: '1' } }) } }
+        turn.submit!({ summary: '接上', fields: { result: '1' } })
+        return { text: 'ok', sessionId: 'next' }
       }
       if (turn.resumeSessionId) throw new Error('会话不存在')
       return { text: '', source: 'tool', sessionId: 'dead-session' }
@@ -241,7 +241,8 @@ test('接续不占用其他预留，旧合同不能按新指标通过', async ()
     async complete(turn: RoleTurn): Promise<RoleReply> {
       if (turn.prompt.includes('原会话已确认不可用')) {
         continued = true
-        return { text: 'ok', files: { 'submission.json': JSON.stringify({ summary: '接上', fields: { result: '1' } }) } }
+        turn.submit!({ summary: '接上', fields: { result: '1' } })
+        return { text: 'ok' }
       }
       if (turn.resumeSessionId) throw new Error('会话不存在')
       return { text: '', source: 'tool', sessionId: 'dead-session' }

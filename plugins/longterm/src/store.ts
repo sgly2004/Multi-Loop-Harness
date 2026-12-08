@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { isDeepStrictEqual } from 'node:util'
 import { SqliteTaskboardProvider } from '../../taskboard/vendor/lib/sqlite/index.js'
 import type { TaskboardTask } from '../../taskboard/vendor/lib/domain/index.js'
 import { LoopError } from './errors.ts'
@@ -18,6 +19,8 @@ export interface RoleSpec {
   acceptanceCriteria?: string[]
   modelRoute: string
 }
+
+export type RoleInput = Partial<RoleSpec>
 
 export interface Mandate {
   scope: string
@@ -361,6 +364,7 @@ export class LongTermStore {
       'ALTER TABLE lt_goals ADD COLUMN contract_json TEXT',
       'ALTER TABLE lt_goals ADD COLUMN finish_reason TEXT',
       'ALTER TABLE lt_attempts ADD COLUMN requirement_versions TEXT',
+      'ALTER TABLE lt_attempts ADD COLUMN contract_version INTEGER',
       'ALTER TABLE lt_goals ADD COLUMN work_calls INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE lt_attempts ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE lt_reviews ADD COLUMN requirement_versions TEXT',
@@ -998,8 +1002,8 @@ export class LongTermStore {
     attemptBudget?: number
     metrics?: unknown[]
     verificationPlan?: string
-    executor: RoleSpec
-    reviewer: RoleSpec
+    executor?: RoleInput
+    reviewer?: RoleInput
     idempotencyKey?: string
   }): { taskId: string, identifier: string, skillBlock: string | null, reused?: boolean } {
     this.requireOwner(id, sessionId)
@@ -1011,9 +1015,10 @@ export class LongTermStore {
       if (prior) return { ...(JSON.parse(String(prior['result_json'])) as { taskId: string, identifier: string, skillBlock: string | null }), reused: true }
     }
     const mandate = this.mandate(id)
-    for (const spec of [input.executor, input.reviewer]) this.assertRole(spec, mandate.modelRoute)
-    const names = [...input.executor.skills, ...input.reviewer.skills]
-    const resolved = input.executor.skills.map(name => ({ name, skill: resolveSkill(name) }))
+    const executor = this.roleSpec('executor', input.executor, mandate.modelRoute)
+    const reviewer = this.roleSpec('reviewer', input.reviewer, mandate.modelRoute)
+    const names = [...executor.skills, ...reviewer.skills]
+    const resolved = executor.skills.map(name => ({ name, skill: resolveSkill(name) }))
     const missing = [...new Set(names.filter(name => resolveSkill(name) === null))]
     const goal = this.goal(id)
     const owner = this.owner(id)
@@ -1027,17 +1032,18 @@ export class LongTermStore {
       labels: [input.kind],
       source: { longTermId: id, kind: input.kind },
     }, owner)
-    const executorJson = { ...input.executor, resolvedSkills: resolved.filter(item => item.skill).map(item => item.skill as ResolvedSkill) }
-    const executorMetrics = input.executor.acceptanceCriteria ?? []
-    const reviewerMetrics = input.reviewer.acceptanceCriteria ?? []
-    const metrics = input.metrics ? normalizeMetrics(input.metrics) : (JSON.stringify(executorMetrics) === JSON.stringify(reviewerMetrics) ? executorMetrics : undefined)
-    const conflict = input.metrics ? 0 : (executorMetrics.length || reviewerMetrics.length) && JSON.stringify(executorMetrics) !== JSON.stringify(reviewerMetrics) ? 1 : 0
+    const executorJson = { ...executor, resolvedSkills: resolved.filter(item => item.skill).map(item => item.skill as ResolvedSkill) }
+    const executorMetrics = executor.acceptanceCriteria ?? []
+    const reviewerMetrics = reviewer.acceptanceCriteria ?? []
+    const sharedMetrics = normalizeMetrics(input.metrics ?? [])
+    const conflict = !sharedMetrics.length && !isDeepStrictEqual(executorMetrics, reviewerMetrics)
+    const metrics = sharedMetrics.length ? sharedMetrics : conflict ? null : executorMetrics.length ? executorMetrics : [input.objective]
     this.db.prepare(`INSERT INTO lt_task_meta(task_id, long_term_id, kind, method, objective, rationale, executor_json, reviewer_json, attempt_budget, contract_version, execution_epoch, skill_block, created_at, metrics_json, verification_plan, metrics_conflict)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`).run(
       task.id, id, input.kind, input.method ?? null, input.objective, input.rationale,
-      JSON.stringify(executorJson), JSON.stringify(input.reviewer),
+      JSON.stringify(executorJson), JSON.stringify(reviewer),
       input.attemptBudget ?? 3, Number(goal['execution_epoch']), missing.length ? missing.join(',') : null, this.now(),
-      metrics ? JSON.stringify(metrics) : null, input.verificationPlan ?? null, conflict,
+      metrics ? JSON.stringify(metrics) : null, input.verificationPlan?.trim() || null, Number(conflict),
     )
     for (const dep of input.dependsOn ?? []) {
       const dependency = this.provider.getTask(dep)
@@ -1111,6 +1117,15 @@ export class LongTermStore {
     const task = this.provider.getTask(String(attempt['task_id']))
     if (task.status !== 'in_progress') return
     const actor = { kind: 'agent' as const, actorId: String(attempt['session_id']), sessionId: String(attempt['session_id']), agentId: String(attempt['session_id']) }
+    const meta = this.meta(task.id)
+    const goal = this.goal(String(meta['long_term_id']))
+    const invalid = this.submissionDrift(submission, meta, goal)
+    if (invalid.length) {
+      this.db.prepare("UPDATE lt_attempts SET status = 'contract_invalid' WHERE id = ?").run(String(attempt['id']))
+      this.db.prepare('UPDATE lt_submissions SET turn_succeeded = 0 WHERE id = ?').run(String(submission['id']))
+      this.provider.releaseClaim(task.id, task.version, invalid.join('；'), actor)
+      return
+    }
     const body = JSON.parse(String(submission['body_json'])) as { summary?: unknown }
     const summary = typeof body?.summary === 'string' ? body.summary : 'submission'
     try {
@@ -1150,6 +1165,13 @@ export class LongTermStore {
     if (verdict === 'PASS' && review['requirement_versions'] != null && String(review['requirement_versions']) !== this.requirementContext(goalId, taskId).stamp) {
       verdict = 'REVISE'
       this.db.prepare("UPDATE lt_reviews SET verdict = 'REVISE', defects_json = ? WHERE id = ?").run(JSON.stringify(['用户需求在验收期间已修改，需按当前要求重新提交并验收。']), String(review['id']))
+    }
+    if (verdict === 'PASS') {
+      const invalid = this.submissionDrift(this.submission(submissionId), meta, this.goal(goalId))
+      if (invalid.length) {
+        verdict = 'REVISE'
+        this.db.prepare("UPDATE lt_reviews SET verdict = 'REVISE', defects_json = ? WHERE id = ?").run(JSON.stringify(invalid), String(review['id']))
+      }
     }
     if (verdict === 'PASS') {
       const deps = this.db.prepare('SELECT depends_on, resolution_version FROM lt_deps WHERE task_id = ?').all(taskId)
@@ -1379,9 +1401,9 @@ export class LongTermStore {
       this.provider.claim(task.id, { expectedVersion: task.version, sessionId, agentId: sessionId }, actor)
       holding = true
       const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec & { resolvedSkills?: ResolvedSkill[] }
-      this.db.prepare(`INSERT INTO lt_attempts(id, task_id, n, role, session_id, skills_json, model_route, status, started_at)
-        VALUES (?, ?, ?, 'executor', ?, ?, ?, 'running', ?)`).run(
-        attemptId, taskId, used + 1, sessionId, JSON.stringify(executor.resolvedSkills ?? []), executor.modelRoute, this.now(),
+      this.db.prepare(`INSERT INTO lt_attempts(id, task_id, n, role, session_id, skills_json, model_route, status, started_at, contract_version)
+        VALUES (?, ?, ?, 'executor', ?, ?, ?, 'running', ?, ?)`).run(
+        attemptId, taskId, used + 1, sessionId, JSON.stringify(executor.resolvedSkills ?? []), executor.modelRoute, this.now(), Number(meta['contract_version']),
       )
       const dir = join(String(goal['workspace']), '.longterm', 'attempts', attemptId)
       mkdirSync(dir, { recursive: true })
@@ -1508,6 +1530,10 @@ export class LongTermStore {
     if (Number(goal['execution_epoch']) !== Number(meta['execution_epoch'])) throw new LoopError('EPOCH', '停止后的提交无效')
     if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) throw new LoopError('STOPPED', '目标已结束')
     if (goal['status'] === 'paused' || this.userPaused(input.taskId)) throw new LoopError('PAUSED', '任务已暂停')
+    const contractVersion = Number(meta['contract_version'])
+    if (attempt['contract_version'] != null && Number(attempt['contract_version']) !== contractVersion) {
+      throw new LoopError('STALE', '执行期间任务合同已变更，需要按当前合同重新执行')
+    }
     const contract = (JSON.parse(String(meta['executor_json'])) as RoleSpec).outputContract
     const normalized = normalizeSubmissionBody(input.body, contract)
     if (normalized.violations.length) {
@@ -1520,7 +1546,9 @@ export class LongTermStore {
       // The same effective submission is idempotent: no second record, no
       // second write. A different content never replaces a frozen delivery.
       const stored = normalizeSubmissionBody(JSON.parse(String(existing['body_json'])), contract)
-      if (JSON.stringify(stored.body) !== JSON.stringify(body)) throw new LoopError('STATE', '这一轮已经有正式提交，不能换成另一份')
+      const invalid = this.submissionDrift(existing, meta, goal)
+      if (invalid.length) throw new LoopError('STALE', invalid.join('；'))
+      if (!isDeepStrictEqual(stored.body, body)) throw new LoopError('STATE', '这一轮已经有正式提交，不能换成另一份')
       this.applyPendingTransition(input.attemptId)
       return { submissionId: String(existing['id']), recovered: true, accepted: true, violations: [], facts: this.submissionFacts(input.taskId, String(existing['id'])) }
     }
@@ -1536,7 +1564,7 @@ export class LongTermStore {
     const evidence = this.evidenceMap(workspace, attemptDir, contract, body)
     this.db.prepare(`INSERT INTO lt_submissions(id, task_id, attempt_id, contract_version, execution_epoch, body_json, created_at, contract_ok, evidence_json, turn_succeeded)
       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(
-      submissionId, input.taskId, input.attemptId, Number(meta['contract_version']), Number(goal['execution_epoch']), JSON.stringify(body), this.now(), JSON.stringify(evidence), turnEnded ? 1 : 0,
+      submissionId, input.taskId, input.attemptId, contractVersion, Number(goal['execution_epoch']), JSON.stringify(body), this.now(), JSON.stringify(evidence), turnEnded ? 1 : 0,
     )
     this.db.prepare('UPDATE lt_attempts SET submission_id = ?, status = ?, ended_at = ?, turn_succeeded = ? WHERE id = ?').run(submissionId, 'submitted', this.now(), turnEnded ? 1 : 0, input.attemptId)
     this.note('task.submitted', { taskId: input.taskId, submissionId, attemptId: input.attemptId })
@@ -1721,8 +1749,7 @@ export class LongTermStore {
   checkArtifacts(workspace: string, attemptDir: string, contract: RoleSpec['outputContract'], body: unknown): { op: string, ok: boolean, detail: string }[] {
     const record = body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {}
     const checks: { op: string, ok: boolean, detail: string }[] = []
-    for (const name of contract.requiredArtifacts ?? []) {
-      if (name === 'submission.json') continue
+    for (const name of submissionArtifactNames(contract, record)) {
       const located = this.locateArtifact(workspace, attemptDir, name, record)
       if (located.ok && located.path && statSync(located.path).isDirectory()) {
         checks.push({ op: 'read', ok: false, detail: `产物 ${name} 是目录，不能当作完整证据，请写明具体文件` })
@@ -1835,10 +1862,14 @@ export class LongTermStore {
       const metrics = this.contractView(input.taskId).metrics ?? []
       const requirements = this.observationRequirements(input.taskId)
       const stamps = submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) as Record<string, string> : {}
+      const fields = normalizeSubmissionBody(JSON.parse(String(submission['body_json']))).body.fields
+      const hasStructuredResult = Object.keys(stamps).length > 0 || Object.keys(fields).length > 0
       for (let index = 0; index < metrics.length; index += 1) {
         const check = (input.verification ?? []).find(item => item && typeof item === 'object' && (item as Record<string, unknown>)['metricIndex'] === index) as Record<string, unknown> | undefined
         const ids = check?.['observationIds']
         const requiredKind = requirements[index]
+        // A natural-language result can be assessed directly against the goal.
+        if (!requiredKind && !hasStructuredResult) continue
         if (requiredKind && requiredKind !== 'text' && requiredKind !== 'field') {
           throw new LoopError('CAPABILITY_UNAVAILABLE', `指标 ${index + 1} 要求 ${requiredKind} 观测；本宿主没有可用于通过该指标的观测能力，请记录 BLOCKED。`)
         }
@@ -2267,8 +2298,7 @@ export class LongTermStore {
       const value = fields[name]
       if (value === undefined || value === null || value === '') violations.push(`缺少字段 ${name}`)
     }
-    for (const name of contract.requiredArtifacts ?? []) {
-      if (name === 'submission.json') continue
+    for (const name of submissionArtifactNames(contract, record)) {
       const located = this.locateArtifact(workspace, attemptDir, name, record)
       if (!located.ok) violations.push(located.detail)
       else if (located.path && statSync(located.path).isDirectory()) violations.push(`产物 ${name} 是目录，不能当作完整证据，请写明具体文件`)
@@ -2280,14 +2310,20 @@ export class LongTermStore {
   private evidenceMap(workspace: string, attemptDir: string, contract: RoleSpec['outputContract'], body: unknown): Record<string, string> {
     const record = body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {}
     const evidence: Record<string, string> = {}
-    for (const name of contract.requiredArtifacts ?? []) {
-      if (name === 'submission.json') continue
+    for (const name of submissionArtifactNames(contract, record)) {
       const located = this.locateArtifact(workspace, attemptDir, name, record)
       if (located.ok && located.path && statSync(located.path).isFile() && readableFile(located.path)) {
         try { evidence[name] = evidenceStamp(located.path) } catch { evidence[name] = 'unreadable' }
       }
     }
     return evidence
+  }
+
+  private submissionDrift(submission: Row, meta: Row, goal: Row): string[] {
+    const problems = this.evidenceDrift(submission, String(goal['workspace']))
+    if (Number(submission['contract_version']) !== Number(meta['contract_version'])) problems.push('正式提交绑定的任务合同已变更')
+    if (Number(submission['execution_epoch']) !== Number(goal['execution_epoch'])) problems.push('正式提交绑定的执行纪元已变更')
+    return problems
   }
 
   private evidenceDrift(submission: Row, workspace: string): string[] {
@@ -2298,28 +2334,31 @@ export class LongTermStore {
     const drifted: string[] = []
     for (const [name, stamp] of Object.entries(stored)) {
       const located = this.locateArtifact(workspace, attemptDir, name, body)
-      if (!located.ok || !located.path || evidenceStamp(located.path) !== stamp) drifted.push(`产物已变化 ${name}`)
+      try {
+        if (located.ok && located.path && evidenceStamp(located.path) === stamp) continue
+      } catch { /* missing or unreadable artifact */ }
+      drifted.push(`产物已变化 ${name}`)
     }
     return drifted
   }
 
   private locateArtifact(workspace: string, attemptDir: string, name: string, record: Record<string, unknown>): { ok: boolean, detail: string, path?: string } {
-    if (name.includes('\0') || name.split('/').includes('..') || name.startsWith('/')) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
+    if (name.includes('\0') || name.split(/[\\/]/).includes('..') || isAbsolute(name)) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
     // The schema puts the artifact path under artifacts. Bodies written before
     // the schema named it at the top level; that history stays readable.
     const declared = record['artifacts'] !== null && typeof record['artifacts'] === 'object' && !Array.isArray(record['artifacts'])
       ? (record['artifacts'] as Record<string, unknown>)[name]
       : undefined
     const claimed = typeof declared === 'string' ? declared : (typeof record[name] === 'string' ? String(record[name]) : '')
-    if (claimed.includes('\0') || claimed.split('/').includes('..')) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
+    if (claimed.includes('\0') || claimed.split(/[\\/]/).includes('..')) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
     const root = existsSync(workspace) ? realpathSync(workspace) : workspace
     const candidate = claimed
-      ? (claimed.startsWith('/') ? claimed : join(root, claimed))
+      ? (isAbsolute(claimed) ? claimed : join(root, claimed))
       : (existsSync(join(attemptDir, name)) ? join(attemptDir, name) : join(root, name))
     if (!existsSync(candidate)) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
     let resolved = candidate
     try { resolved = realpathSync(candidate) } catch { return { ok: false, detail: `产物不存在或不在工作区 ${name}` } }
-    if (resolved !== root && !resolved.startsWith(`${root}/`)) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
+    if (resolved !== root && !resolved.startsWith(`${root}${sep}`)) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
     return { ok: true, detail: name, path: resolved }
   }
 
@@ -2343,14 +2382,17 @@ export class LongTermStore {
     }
   }
 
-  private assertRole(spec: RoleSpec, route: string): void {
-    if (!spec.role?.trim() || !spec.instruction?.trim()) throw new LoopError('CONTRACT', '角色和指令不能为空')
-    if (!spec.skills?.length) throw new LoopError('CONTRACT', '必须写明要加载的 skills')
-    const fields = spec.outputContract?.requiredFields ?? []
-    const artifacts = spec.outputContract?.requiredArtifacts ?? []
-    if (fields.length + artifacts.length === 0) throw new LoopError('CONTRACT', 'output contract 不能为空')
-    if (!spec.modelRoute?.trim()) throw new LoopError('ROUTE', '执行和验收都要写明各自的模型')
-    void route
+  private roleSpec(role: 'executor' | 'reviewer', input: RoleInput | undefined, route: string): RoleSpec {
+    if (input?.modelRoute !== undefined && !input.modelRoute.trim()) throw new LoopError('ROUTE', '模型路由不能为空')
+    return {
+      ...input,
+      role: input?.role?.trim() || role,
+      instruction: input?.instruction?.trim() || (role === 'executor' ? '按任务目标完成并提交结果。' : '独立核对提交是否满足任务目标。'),
+      skills: input?.skills ?? [role === 'executor' ? 'investigate' : 'independent-review'],
+      inputRefs: input?.inputRefs ?? [role === 'executor' ? 'workspace' : 'submission'],
+      outputContract: input?.outputContract ?? {},
+      modelRoute: input?.modelRoute?.trim() ?? route,
+    }
   }
 
   private nid(prefix: string, name: string): string {
@@ -2407,4 +2449,9 @@ function directoryStamp(path: string): string {
     else hash.update(`${name}:${fileHash(child)}:${info.size}`)
   }
   return `dir:${hash.digest('hex')}:files=${names.length}`
+}
+
+function submissionArtifactNames(contract: RoleSpec['outputContract'], body: Record<string, unknown>): string[] {
+  const required = (contract.requiredArtifacts ?? []).filter(name => name !== 'submission.json')
+  return [...new Set([...required, ...Object.keys((body['artifacts'] ?? {}) as Record<string, unknown>)])]
 }

@@ -115,5 +115,6 @@ export function normalizeSubmissionBody(body: unknown, contract: SubmissionContr
   } else if (source !== null && typeof source === 'object' && !Array.isArray(source)) {
     for (const [key, value] of Object.entries(source as Record<string, unknown>)) fields[key] = value
   }
+  if (!summary && !Object.keys(fields).length && !Object.keys(artifacts).length && !artifactNames.size) violations.push('提交缺少结果')
   return { body: { summary, fields, artifacts }, violations }
 }

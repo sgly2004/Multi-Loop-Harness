@@ -223,7 +223,7 @@ test('场景 C：权限、幂等、预算、重启和停止', async () => {
 function scenarioA(store: LongTermStore): { complete(turn: { role: string, prompt: string, attemptId?: string }): Promise<{ text: string, sessionId: string, files?: Record<string, string> }> } {
   return {
     async complete(turn) {
-      if (turn.role === 'executor') return executor(turn.prompt)
+      if (turn.role === 'executor') return executor(turn)
       if (turn.role === 'reviewer') {
         const result = reviewer(turn.prompt)
         if (turn.prompt.includes('汇总')) {
@@ -293,7 +293,8 @@ function scenarioB(): { complete(turn: { role: string, prompt: string }): Promis
   return {
     async complete(turn) {
       if (turn.role === 'executor') {
-        return { text: '提交', sessionId: 'exec', files: { 'submission.json': JSON.stringify({ summary: '没有材料', fields: { result: 'no source found' } }) } }
+        turn.submit!({ summary: '没有材料', fields: { result: 'no source found' } })
+        return { text: '提交', sessionId: 'exec' }
       }
       if (turn.role === 'reviewer') return reviewer(turn.prompt)
       const state = JSON.parse(turn.prompt.slice(turn.prompt.indexOf('STATE=') + 6)) as { tasks: TaskView[] }
@@ -320,7 +321,8 @@ function scenarioB(): { complete(turn: { role: string, prompt: string }): Promis
   }
 }
 
-function executor(prompt: string): { text: string, sessionId: string, files: Record<string, string> } {
+function executor(turn: Parameters<RoleModel['complete']>[0]) {
+  const { prompt } = turn
   let result: string | undefined
   if (prompt.includes('方案 A 探针')) result = 'scheme A throws: missing binding'
   else if (prompt.includes('方案 B 探针') && prompt.includes('第 1 次') && !prompt.includes('缺少字段')) result = undefined
@@ -330,11 +332,8 @@ function executor(prompt: string): { text: string, sessionId: string, files: Rec
   else if (prompt.includes('汇总')) result = 'delivered 17'
   else result = 'noted'
   const fields = result === undefined ? {} : { result }
-  return {
-    text: '已写入提交',
-    sessionId: 'executor',
-    files: { 'submission.json': JSON.stringify({ summary: result ?? '不完整', fields }) },
-  }
+  turn.submit!({ summary: result ?? '不完整', fields })
+  return { text: '已提交', sessionId: 'executor' }
 }
 
 function reviewer(prompt: string): { text: string, sessionId: string } {
