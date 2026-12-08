@@ -869,7 +869,7 @@ function executorPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, di
   const goalId = String(meta['long_term_id'])
   const contract = store.contractView(taskId)
   return [
-    'Ask 模式只是模型通道。必须调用 longterm_submit 完成正式提交。合同要求的文件放进 files，键是工作区内的相对路径，值是文件正文，由宿主写入。不要因为 Ask 模式停止。',
+    'Ask 模式只是模型通道。必须调用 longterm_submit 完成正式提交。合同要求的产物由会话里的文件工具直接写进工作区，提交里只写产物路径，不要把文件正文放进提交参数。不要因为 Ask 模式停止。',
     `角色：${spec.role}`,
     spec.instruction,
     `执行目标：${contract.objective}`,
@@ -881,10 +881,11 @@ function executorPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, di
     resume ? `恢复原执行会话 ${resume}。保留该会话里已经写过的文件，只按缺陷修订，不要整包重跑已完成的实验。` : '这是这个任务的第一次执行。',
     `第 ${attempt} 次提交`,
     defectsJson ? `上一轮验收缺陷：${defectsJson}` : '没有上一轮缺陷',
-    '只调用 longterm_submit 提交正式结果。工具返回 violations 时，按缺陷补齐后在这个会话里再次提交，不要结束这一轮。宿主会写入 files 里的正文。',
+    '只调用 longterm_submit 提交正式结果。工具返回 violations 时，按缺陷补齐后在这个会话里再次提交，不要结束这一轮。工具不会替你写文件，缺什么产物就自己写。',
     'longterm_submit 返回 accepted 后立即结束这个回合。不要查找验收记录、数据库或仓库源码。验收在这个回合结束之后才开始。',
     '写工作区文件时使用会话里已有的写文件工具，由 DSH 执行。',
-    `JSON 需要 summary 和 fields，字段合同为 ${JSON.stringify(spec.outputContract)}。`,
+    `提交参数：summary 一句话说明结果；fields 放合同要求的语义结果；artifacts 放产物名到工作区内相对路径的映射。字段合同为 ${JSON.stringify(spec.outputContract)}。`,
+    '任务编号、会话、合同版本和产物哈希由程序填写，不要自己写。',
     '不要写 PASS，不要把自己标成完成。',
   ].join('\n')
 }

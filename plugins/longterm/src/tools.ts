@@ -220,13 +220,24 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   }))
   ctx.tools.register(defineTool({
     name: 'longterm_submit',
-    description: '执行者提交当前任务的正式结果。只有正在执行的会话可以调用。',
-    parameters: { body: { type: 'object', required: true, additionalProperties: true } },
+    description: '执行者提交当前任务的正式结果。只有正在执行的会话可以调用。产物由文件工具写进工作区，提交里只给路径，不要把文件正文放进参数。',
+    parameters: {
+      summary: { type: 'string', required: true },
+      fields: { type: 'object', required: true, additionalProperties: true },
+      artifacts: { type: 'object', additionalProperties: true },
+    },
     output,
     execute(args, exec) {
       const session = caller(exec)
       if (!session) return Promise.resolve({ code: 'AUTH', error: '没有会话' })
-      try { return Promise.resolve(app.store.submitFromCaller(session, args.body)) }
+      // The program fills in the task, the session, the contract version and
+      // the artifact hashes. The model only states the result and the paths.
+      const body = {
+        summary: String(args.summary ?? ''),
+        fields: (args.fields ?? {}) as Record<string, unknown>,
+        artifacts: (args.artifacts ?? {}) as Record<string, string>,
+      }
+      try { return Promise.resolve(app.store.submitFromCaller(session, body)) }
       catch (error) { return Promise.resolve({ code: error instanceof LoopError ? error.code : 'ERROR', error: error instanceof Error ? error.message : String(error) }) }
     },
   }))

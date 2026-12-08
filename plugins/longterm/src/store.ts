@@ -6,6 +6,7 @@ import { SqliteTaskboardProvider } from '../../taskboard/vendor/lib/sqlite/index
 import type { TaskboardTask } from '../../taskboard/vendor/lib/domain/index.js'
 import { LoopError } from './errors.ts'
 import { listSkills, loadSkill, resolveSkill, type ResolvedSkill } from './skills.ts'
+import { normalizeSubmissionBody, type SubmissionFacts, type SubmissionResult } from './submission.ts'
 
 export interface RoleSpec {
   role: string
@@ -807,7 +808,7 @@ export class LongTermStore {
     return 'not_achieved'
   }
 
-  submitFromCaller(chatId: string, body: unknown): { submissionId: string, recovered: boolean, accepted: boolean, violations: string[] } {
+  submitFromCaller(chatId: string, body: unknown): SubmissionResult {
     const ids = [chatId, chatId.replace(/^session-/, ''), chatId.startsWith('session-') ? chatId : `session-${chatId}`]
     const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id IN (${ids.map(() => '?').join(',')}) AND role = 'executor' AND status = 'running'`).get(...ids) as Row | undefined
     if (!attempt) throw new LoopError('AUTH', '当前会话不是正在执行的任务')
@@ -819,32 +820,10 @@ export class LongTermStore {
     if (String(attempt['status']) !== 'running') throw new LoopError('STATE', '这一轮执行已经结束，不能再提交')
     if (Number(goal['execution_epoch']) !== Number(meta['execution_epoch'])) throw new LoopError('EPOCH', '停止后的提交无效')
     if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) throw new LoopError('STOPPED', '目标已结束')
-    const workspace = String(goal['workspace'])
-    if (body && typeof body === 'object' && !Array.isArray(body)) {
-      const files = (body as { files?: unknown }).files
-      if (files && typeof files === 'object' && !Array.isArray(files)) this.writeSubmittedFiles(workspace, files as Record<string, unknown>)
-    }
     // The tool call happens inside a running turn, so the submission is not
-    // reviewable until that turn reaches a successful end.
+    // reviewable until that turn reaches a successful end. Nothing is written
+    // here: the artifact is produced by the file tools and referenced by path.
     return this.submitDuringTurn({ taskId, attemptId: String(attempt['id']), sessionId: String(attempt['session_id']), body })
-  }
-
-  private writeSubmittedFiles(workspace: string, files: Record<string, unknown>): void {
-    const root = realpathSync(workspace)
-    for (const [name, content] of Object.entries(files)) {
-      if (typeof content !== 'string' || name.includes('\0') || name.split('/').includes('..') || name.startsWith('/')) {
-        throw new LoopError('CONTRACT', `文件 ${name} 不能写入工作区`)
-      }
-      const path = join(root, name)
-      mkdirSync(dirname(path), { recursive: true })
-      const parent = realpathSync(dirname(path))
-      if (parent !== root && !parent.startsWith(`${root}/`)) throw new LoopError('CONTRACT', `文件 ${name} 超出工作区`)
-      if (existsSync(path) && lstatSync(path).isSymbolicLink()) {
-        const resolved = realpathSync(path)
-        if (resolved !== root && !resolved.startsWith(`${root}/`)) throw new LoopError('CONTRACT', `文件 ${name} 超出工作区`)
-      }
-      writeFileSync(path, content)
-    }
   }
 
   reviewFromCaller(chatId: string, input: { verdict: 'PASS' | 'REVISE' | 'REJECT', score?: number, defects: string[], evidence: string[], verification?: unknown[] }): { status: string } {
@@ -1334,7 +1313,7 @@ export class LongTermStore {
    * immediately eligible for review. Use `submitDuringTurn` for a submission
    * recorded from inside a still running turn.
    */
-  submit(input: { taskId: string, attemptId: string, sessionId: string, body: unknown }): { submissionId: string, recovered: boolean, rejected?: boolean, accepted: boolean, violations: string[] } {
+  submit(input: { taskId: string, attemptId: string, sessionId: string, body: unknown }): SubmissionResult {
     return this.recordSubmission(input, true)
   }
 
@@ -1344,23 +1323,16 @@ export class LongTermStore {
    * The submission is on record but not reviewable yet: it becomes eligible
    * only once the turn that produced it reaches a successful end.
    */
-  submitDuringTurn(input: { taskId: string, attemptId: string, sessionId: string, body: unknown }): { submissionId: string, recovered: boolean, rejected?: boolean, accepted: boolean, violations: string[] } {
+  submitDuringTurn(input: { taskId: string, attemptId: string, sessionId: string, body: unknown }): SubmissionResult {
     return this.recordSubmission(input, false)
   }
 
-  private recordSubmission(input: { taskId: string, attemptId: string, sessionId: string, body: unknown }, turnEnded: boolean): { submissionId: string, recovered: boolean, rejected?: boolean, accepted: boolean, violations: string[] } {
+  private recordSubmission(input: { taskId: string, attemptId: string, sessionId: string, body: unknown }, turnEnded: boolean): SubmissionResult {
     const task = this.provider.getTask(input.taskId)
     if (task.status === 'canceled' || task.status === 'done') throw new LoopError('STATE', '已结束的任务不能再提交')
-    const existing = this.db.prepare('SELECT * FROM lt_submissions WHERE attempt_id = ?').get(input.attemptId) as Row | undefined
-    if (existing) {
-      if (String(existing['body_json']) !== JSON.stringify(input.body)) throw new LoopError('STATE', '这一轮已经有正式提交，不能换成另一份')
-      // Repeating the same submission is idempotent: no second record, no second
-      // write. It may still complete a transition that waited for the turn.
-      this.applyPendingTransition(input.attemptId)
-      return { submissionId: String(existing['id']), recovered: true, accepted: true, violations: [] }
-    }
+    // Identity, permission, epoch and contract version are checked before
+    // anything is written.
     const attempt = this.attempt(input.attemptId)
-    if (String(attempt['status']) !== 'running') throw new LoopError('STATE', '这一轮执行已经结束，不能再提交')
     if (String(attempt['session_id']) !== input.sessionId || String(attempt['role']) !== 'executor') {
       throw new LoopError('AUTH', '只有本轮执行会话可以提交')
     }
@@ -1369,25 +1341,68 @@ export class LongTermStore {
     if (Number(goal['execution_epoch']) !== Number(meta['execution_epoch'])) throw new LoopError('EPOCH', '停止后的提交无效')
     if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) throw new LoopError('STOPPED', '目标已结束')
     const contract = (JSON.parse(String(meta['executor_json'])) as RoleSpec).outputContract
+    const normalized = normalizeSubmissionBody(input.body, contract)
+    if (normalized.violations.length) {
+      this.note('task.submit_rejected', { taskId: input.taskId, attemptId: input.attemptId, violations: normalized.violations })
+      return { submissionId: '', recovered: false, rejected: true, accepted: false, violations: normalized.violations }
+    }
+    const body = normalized.body
+    const existing = this.db.prepare('SELECT * FROM lt_submissions WHERE attempt_id = ?').get(input.attemptId) as Row | undefined
+    if (existing) {
+      // The same effective submission is idempotent: no second record, no
+      // second write. A different content never replaces a frozen delivery.
+      const stored = normalizeSubmissionBody(JSON.parse(String(existing['body_json'])), contract)
+      if (JSON.stringify(stored.body) !== JSON.stringify(body)) throw new LoopError('STATE', '这一轮已经有正式提交，不能换成另一份')
+      this.applyPendingTransition(input.attemptId)
+      return { submissionId: String(existing['id']), recovered: true, accepted: true, violations: [], facts: this.submissionFacts(input.taskId, String(existing['id'])) }
+    }
+    if (String(attempt['status']) !== 'running') throw new LoopError('STATE', '这一轮执行已经结束，不能再提交')
     const workspace = String(goal['workspace'])
     const attemptDir = this.attemptDir(workspace, input.attemptId)
-    const checked = this.contractViolations(workspace, attemptDir, contract, input.body)
+    const checked = this.contractViolations(workspace, attemptDir, contract, body)
     if (checked.length) {
       this.note('task.submit_rejected', { taskId: input.taskId, attemptId: input.attemptId, violations: checked })
       return { submissionId: '', recovered: false, rejected: true, accepted: false, violations: checked }
     }
     const submissionId = randomUUID()
-    const evidence = this.evidenceMap(workspace, attemptDir, contract, input.body)
+    const evidence = this.evidenceMap(workspace, attemptDir, contract, body)
     this.db.prepare(`INSERT INTO lt_submissions(id, task_id, attempt_id, contract_version, execution_epoch, body_json, created_at, contract_ok, evidence_json, turn_succeeded)
       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(
-      submissionId, input.taskId, input.attemptId, Number(meta['contract_version']), Number(goal['execution_epoch']), JSON.stringify(input.body), this.now(), JSON.stringify(evidence), turnEnded ? 1 : 0,
+      submissionId, input.taskId, input.attemptId, Number(meta['contract_version']), Number(goal['execution_epoch']), JSON.stringify(body), this.now(), JSON.stringify(evidence), turnEnded ? 1 : 0,
     )
     this.db.prepare('UPDATE lt_attempts SET submission_id = ?, status = ?, ended_at = ?, turn_succeeded = ? WHERE id = ?').run(submissionId, 'submitted', this.now(), input.attemptId, turnEnded ? 1 : 0)
     this.note('task.submitted', { taskId: input.taskId, submissionId, attemptId: input.attemptId })
     // The submission only becomes reviewable once the producing turn ended
     // successfully, so the task is not handed over to review from here.
     this.applyPendingTransition(input.attemptId)
-    return { submissionId, recovered: false, accepted: true, violations: [] }
+    return { submissionId, recovered: false, accepted: true, violations: [], facts: this.submissionFacts(input.taskId, submissionId) }
+  }
+
+  /**
+   * The facts the program knows about a submission.
+   *
+   * The model never has to state the task, the contract version, the epoch or
+   * the artifact hashes; they are recorded here and returned to the caller.
+   */
+  submissionFacts(taskId: string, submissionId: string): SubmissionFacts {
+    const submission = this.submission(submissionId)
+    const meta = this.meta(taskId)
+    const goal = this.goal(String(meta['long_term_id']))
+    const workspace = String(goal['workspace'])
+    const attemptDir = this.attemptDir(workspace, String(submission['attempt_id']))
+    const body = JSON.parse(String(submission['body_json'])) as Record<string, unknown>
+    const artifacts: Record<string, { path: string, hash: string }> = {}
+    for (const name of Object.keys((body['artifacts'] ?? {}) as Record<string, unknown>)) {
+      const located = this.locateArtifact(workspace, attemptDir, name, body)
+      if (!located.ok || !located.path) continue
+      artifacts[name] = { path: located.path, hash: evidenceStamp(located.path) }
+    }
+    return {
+      taskId,
+      contractVersion: Number(submission['contract_version']),
+      executionEpoch: Number(submission['execution_epoch']),
+      artifacts,
+    }
   }
 
   markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交', failureKind: 'exit_without_submission' | 'execution_error' | 'submission_rejected' | 'startup_error' | 'resume_error' | 'api_error' | 'blocked' = 'exit_without_submission'): 'recover' | 'blocked' {
@@ -2030,7 +2045,12 @@ export class LongTermStore {
 
   private locateArtifact(workspace: string, attemptDir: string, name: string, record: Record<string, unknown>): { ok: boolean, detail: string, path?: string } {
     if (name.includes('\0') || name.split('/').includes('..') || name.startsWith('/')) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
-    const claimed = typeof record[name] === 'string' ? String(record[name]) : ''
+    // The schema puts the artifact path under artifacts. Bodies written before
+    // the schema named it at the top level; that history stays readable.
+    const declared = record['artifacts'] !== null && typeof record['artifacts'] === 'object' && !Array.isArray(record['artifacts'])
+      ? (record['artifacts'] as Record<string, unknown>)[name]
+      : undefined
+    const claimed = typeof declared === 'string' ? declared : (typeof record[name] === 'string' ? String(record[name]) : '')
     if (claimed.includes('\0') || claimed.split('/').includes('..')) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
     const root = existsSync(workspace) ? realpathSync(workspace) : workspace
     const candidate = claimed
