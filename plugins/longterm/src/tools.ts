@@ -253,8 +253,8 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   }))
   ctx.tools.register(defineTool({
     name: 'longterm_observe',
-    description: '独立验收时只读观察提交。text 返回产物指定行；field 返回提交字段；media 只返回媒体元数据，不能证明视听内容质量。',
-    parameters: { artifact: { type: 'string', required: true }, kind: { type: 'string', required: true }, startLine: { type: 'number' }, lineCount: { type: 'number' } },
+    description: '独立验收时只读观察提交。kind=field 时 artifact 必须是提交 fields 中的字段名（例如 {"artifact":"result","kind":"field"}），不是 submission.json；text 返回绑定产物指定行；media 只返回媒体元数据，不能证明视听内容质量。',
+    parameters: { artifact: { type: 'string', required: true, description: 'field 使用提交 fields 的字段名；其他类型使用提交时绑定的合同产物名。' }, kind: { type: 'string', required: true, description: 'field、text、syntax 或 media' }, startLine: { type: 'number' }, lineCount: { type: 'number' } },
     output,
     execute(args, exec) {
       const session = caller(exec)

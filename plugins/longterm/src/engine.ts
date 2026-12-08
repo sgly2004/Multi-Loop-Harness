@@ -674,7 +674,7 @@ export class LongTermEngine {
       attemptDir = join(workspace, '.longterm', 'attempts', String(this.store.submission(submissionId)['attempt_id']))
       const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec
       verification = this.store.checkArtifacts(workspace, attemptDir, executor.outputContract, submission?.body ?? {})
-      prompt = reviewerPrompt(this.store, taskId, reviewer, submission.body, verification, attemptDir)
+      prompt = reviewerPrompt(this.store, taskId, reviewer, submission.body, verification, attemptDir, submissionId)
       runId = this.store.recordRun({
         longTermId: goalId, role: 'reviewer', taskId, attemptId: bound.attemptId, sessionId: bound.sessionId, modelRoute: reviewer.modelRoute, state: 'running',
       })
@@ -897,7 +897,7 @@ function executorPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, di
   ].join('\n')
 }
 
-function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, body: unknown, verification: { op: string, ok: boolean, detail: string }[], attemptDir: string): string {
+function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, body: unknown, verification: { op: string, ok: boolean, detail: string }[], attemptDir: string, submissionId: string): string {
   const meta = store.meta(taskId)
   const goalId = String(meta['long_term_id'])
   const workspace = String(store.goal(goalId)['workspace'])
@@ -907,6 +907,11 @@ function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, bo
   const bound = store.db.prepare('SELECT contract_version FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1').get(taskId) as { contract_version?: number } | undefined
   const boundVersion = Number(bound?.contract_version ?? meta['contract_version'])
   const currentVersion = Number(meta['contract_version'])
+  const fields = body && typeof body === 'object' && !Array.isArray(body) ? (body as { fields?: unknown }).fields : undefined
+  const fieldNames = fields && typeof fields === 'object' && !Array.isArray(fields) ? Object.keys(fields) : []
+  const submission = store.submission(submissionId)
+  const artifactNames = Object.keys(submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) : {})
+  const calls = [...fieldNames.map(artifact => ({ artifact, kind: 'field' })), ...artifactNames.map(artifact => ({ artifact, kind: 'text' }))]
   return [
     'Ask 模式只是模型通道。必须调用 longterm_review 提交 PASS、REVISE、REJECT 或 BLOCKED。缺少验证能力或隔离不可用时用 BLOCKED，并在 defects 说明缺少的资源；不要当作执行者缺陷。',
     `角色：${spec.role}`,
@@ -915,7 +920,8 @@ function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, bo
     `执行目标：${contract.objective}`,
     boundVersion === currentVersion ? `这份提交绑定合同 v${boundVersion}，按这一版验收。` : `这份提交绑定合同 v${boundVersion}，当前合同已是 v${currentVersion}。不要按新指标给 PASS。`,
     `验收指标：${contract.conflict ? '指标未经 Owner 确认' : metrics.join('；') || '没有单独指标'}`,
-    `逐项独立检查任务指标：${JSON.stringify(metrics.map((text, metricIndex) => ({ metricIndex, text })))}。用 longterm_observe 读取提交绑定的真实产物；每一项的 verification 必须含 {"metricIndex":0,"observationIds":["观察返回的 id"],"location":"具体观察位置和事实"}。缺少真实观察不得 PASS。media 仅为技术元数据，不能证明画面、声音或业务质量；无法实际检查时报告能力不足，不要伪装成执行者质量缺陷。`,
+    'REVISE 或 REJECT 的每项缺陷都要指出相关的本任务验收指标及实际观察到的事实；不要添加合同或用户要求之外的字段和指标。',
+    `逐项独立检查任务指标：${JSON.stringify(metrics.map((text, metricIndex) => ({ metricIndex, text })))}。当前提交可观察目标及 longterm_observe 调用参数：${JSON.stringify(calls)}。field 的 artifact 是 fields 中的字段名；text 的 artifact 是绑定产物名。按指标选择适当的观察，每一项的 verification 必须含 {"metricIndex":0,"observationIds":["观察返回的 id"],"location":"具体观察位置和事实"}。缺少真实观察不得 PASS。media 仅为技术元数据，不能证明画面、声音或业务质量；无法实际检查时报告能力不足，不要伪装成执行者质量缺陷。`,
     contract.conflict ? '不要用任何一套旧指标判 PASS。要求 Owner 用 longterm_confirm_contract 确认同一份指标。' : '',
     plan ? `验收方案（只用于核验，不能变成新的指标，也不要在 REVISE 里复述完整方案）：${plan}` : '没有单独的验收方案。',
     skillBlock(spec.skills),

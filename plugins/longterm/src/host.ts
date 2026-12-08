@@ -334,7 +334,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
             instruction: body.executorInstruction || '按目标完成，并把结果写进合同要求的字段。',
             skills: ['investigate'],
             inputRefs: ['workspace'],
-            outputContract: { requiredFields: ['result'], requiredArtifacts: ['submission.json'] },
+            outputContract: { requiredFields: ['result'] },
             acceptanceCriteria: metrics,
             modelRoute: body.executorModel || model,
           },
