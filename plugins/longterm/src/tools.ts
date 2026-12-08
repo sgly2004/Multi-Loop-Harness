@@ -267,7 +267,7 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
   ctx.tools.register(defineTool({
     name: 'longterm_review',
     description: '验收者提交 PASS、REVISE、REJECT 或能力不足时的 BLOCKED。执行者不能调用。',
-    parameters: { verdict: { type: 'string', required: true }, defects: { type: 'array' }, evidence: { type: 'array' }, verification: { type: 'array' }, score: { type: 'number' } },
+    parameters: { verdict: { type: 'string', required: true }, defects: { type: 'array', items: { type: 'string' } }, evidence: { type: 'array', items: { type: 'string' } }, verification: { type: 'array' }, score: { type: 'number' } },
     output,
     execute(args, exec) {
       const session = caller(exec)

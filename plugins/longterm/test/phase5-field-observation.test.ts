@@ -24,6 +24,7 @@ test('API 默认字段合同通过原生提交、真实字段观察和验收', a
   const executor = JSON.parse(String(store.meta(taskId)['executor_json']))
   assert.deepEqual(executor.outputContract, { requiredFields: ['result'] })
   assert.match(tools.get('longterm_observe')!.description, /字段名/)
+  assert.doesNotMatch(tools.get('longterm_observe')!.description, /缺少 marker|字段 marker 时必须/)
   engine.launch(goalId, {
     async complete(turn: RoleTurn): Promise<RoleReply> {
       const chatId = `phase5-${turn.role}`
