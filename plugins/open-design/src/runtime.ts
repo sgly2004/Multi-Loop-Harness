@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { applyBuiltinStudio } from './builtin-studio.ts'
@@ -94,17 +94,23 @@ function readPid(dataDir: string): number {
   }
 }
 
-/** Any HTTP response means a daemon is already bound. 404 still counts. */
-function httpResponds(url: string): boolean {
+/**
+ * Whether something answers on the URL.
+ *
+ * Any HTTP response means a daemon is already bound; a 404 still counts. The
+ * check uses the runtime's own HTTP client: a packaged install has no
+ * system curl, and shelling out to one is what made this Mac-only.
+ */
+async function httpResponds(url: string): Promise<boolean> {
   try {
-    execFileSync('/usr/bin/curl', ['-sS', '-o', '/dev/null', '-m', '2', url], { stdio: 'ignore' })
+    await fetch(url, { signal: AbortSignal.timeout(2000) })
     return true
   } catch {
     return false
   }
 }
 
-export function startRuntime(config: OpenDesignConfig): () => void {
+export async function startRuntime(config: OpenDesignConfig): Promise<() => void> {
   openDesignConfig(config)
   if (!config.dataDir || !config.sourceDir) {
     publish({ state: 'error', error: 'OpenDesign 需要 dataDir 和 sourceDir', dataDir: config.dataDir, sourceDir: config.sourceDir })
@@ -118,7 +124,7 @@ export function startRuntime(config: OpenDesignConfig): () => void {
   if (child && status.state === 'ready') return stopRuntime
   const daemonUrl = `http://127.0.0.1:${config.daemonPort}`
   const webUrl = `http://127.0.0.1:${config.webPort}`
-  if (httpResponds(daemonUrl)) {
+  if (await httpResponds(daemonUrl)) {
     publish({
       state: 'ready',
       error: '',
@@ -201,9 +207,9 @@ export function startRuntime(config: OpenDesignConfig): () => void {
     stderrText += chunk.toString('utf8')
     appendFileSync(join(config.dataDir, 'tools-dev.log'), chunk)
   })
-  proc.on('exit', code => {
+  proc.on('exit', async code => {
     if (child === proc) child = undefined
-    if (code && /already running/.test(stderrText) && httpResponds(daemonUrl)) {
+    if (code && /already running/.test(stderrText) && await httpResponds(daemonUrl)) {
       publish({ state: 'ready', error: '', daemonUrl, webUrl, pid: null })
       return
     }

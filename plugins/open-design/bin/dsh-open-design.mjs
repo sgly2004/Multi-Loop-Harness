@@ -63,9 +63,10 @@ if (args.includes('--stdio')) {
     if (command.type !== 'execute') return
     const requestId = command.request_id
     const sessionId = command.resume_session_id || `session-${requestId}`
-    const requestedProvider = command.model?.provider || 'bupt'
-    const model = command.model?.id || 'deepseek-v4-flash'
-    const provider = requestedProvider === 'step' && model === 'deepseek-v4-flash' ? 'bupt' : requestedProvider
+    const configured = configuredTextRoute()
+    const requestedProvider = command.model?.provider || configured.provider
+    const model = command.model?.id || configured.model
+    const provider = requestedProvider
     const patchDir = join(home, 'open-design', 'data')
     mkdirSync(patchDir, { recursive: true })
     const patch = join(patchDir, 'dsh-model.patch.yml')
@@ -107,6 +108,23 @@ if (args.includes('--stdio')) {
       })}\n`)
     })
   }
+}
+
+/**
+ * The text route the host configured.
+ *
+ * The design agent used to run on a hardcoded route, which meant the model
+ * settings had no effect on it and the account credentials lived in a second
+ * place. The host writes its default text model next to the other CollWe
+ * state, so the agent inherits the same route the rest of the product uses.
+ */
+function configuredTextRoute() {
+  try {
+    const raw = JSON.parse(readFileSync(join(home, 'collwe', 'models.json'), 'utf8'))
+    const ref = raw?.text
+    if (ref?.provider && ref?.model) return { provider: ref.provider, model: ref.model }
+  } catch { /* the host has no default yet */ }
+  return { provider: 'bupt', model: 'deepseek-v4-flash' }
 }
 
 function modelPatch(provider, model) {
