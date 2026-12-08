@@ -10,6 +10,10 @@ const required = [
   'plugins/open-design/src/index.ts',
   'plugins/infinite-canvas/src/index.ts',
   'vendor/open-design/apps/daemon/bin/od.mjs',
+  'vendor/open-design/apps/packaged/dist/headless.mjs',
+  'vendor/open-design/apps/daemon/dist/sidecar/index.js',
+  'vendor/open-design/apps/web/dist/sidecar/index.js',
+  'vendor/open-design/apps/web/.next/BUILD_ID',
   'vendor/open-design/tools/dev/dist/index.mjs',
   'vendor/infinite-canvas/node_modules/@basketikun/infinite-canvas/dist/index.js',
   'node24/node.exe',
@@ -22,5 +26,6 @@ const manifest = JSON.parse(readFileSync(join(root, 'collwe-manifest.json'), 'ut
 if (!/^[a-f0-9]{40}$/.test(manifest.collweCommit)
   || manifest.dshCommit !== '841f76d3c51966375ebed9b25512ebce4ac02079'
   || manifest.openDesignCommit !== '2fadcd53cdd628e4e5f771f31a7298c15a288658'
+  || manifest.openDesignRuntime !== 'packaged-headless'
   || manifest.infiniteCanvasVersion !== '1.0.0') throw new Error('CollWe runtime manifest is invalid')
 console.log('CollWe product payload present')

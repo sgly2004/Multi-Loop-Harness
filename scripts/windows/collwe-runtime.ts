@@ -47,7 +47,7 @@ export function installCollweRuntime(profile: string): void {
   writeFileSync(join(pluginRoot, 'wayfinder', 'cordis.patch.yml'),
     '- insert:\n    - id: wayfinder\n      name: "@local/dsh-wayfinder"\n')
   writeFileSync(join(pluginRoot, 'open-design', 'cordis.patch.yml'),
-    `- insert:\n    - id: open-design\n      name: "@local/dsh-open-design"\n      config:\n        sourceDir: ${config(openDesign)}\n        nodeBin: ${config(nodeBin)}\n`)
+    `- insert:\n    - id: open-design\n      name: "@local/dsh-open-design"\n      config:\n        runtimeMode: packaged\n        sourceDir: ${config(openDesign)}\n        nodeBin: ${config(nodeBin)}\n`)
   writeFileSync(join(pluginRoot, 'infinite-canvas', 'cordis.patch.yml'),
     `- insert:\n    - id: infinite-canvas\n      name: "@local/dsh-infinite-canvas"\n      config:\n        vendorDir: ${config(canvas)}\n        nodeBin: ${config(nodeBin)}\n    - id: mcp-infinite-canvas\n      name: "@deepseek-ai/dsh-mcp-manager/server"\n      config:\n        serverName: infinite_canvas\n        transport: streamable-http\n        url: http://127.0.0.1:17371/mcp\n        startupTimeoutMs: 10000\n        toolLoading: eager\n`)
 

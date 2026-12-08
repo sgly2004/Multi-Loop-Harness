@@ -95,8 +95,17 @@ jobs:
           try {
             npx --yes pnpm@10.33.2 install --frozen-lockfile
             if ($LASTEXITCODE -ne 0) { throw 'OpenDesign install failed' }
-            node tools/dev/bin/tools-dev.mjs --help
-            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign tools-dev smoke failed' }
+            $env:OD_WEB_OUTPUT_MODE = 'server'
+            $env:OD_WEB_TYPECHECK = 'external'
+            $env:NODE_OPTIONS = '--max-old-space-size=4096'
+            npx --yes pnpm@10.33.2 --filter '@open-design/dsh-runtime...' --workspace-concurrency=1 --if-present run build
+            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign DSH runtime build failed' }
+            npx --yes pnpm@10.33.2 --filter '@open-design/packaged^...' --workspace-concurrency=1 --if-present run build
+            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign packaged dependency build failed' }
+            npx --yes pnpm@10.33.2 --filter '@open-design/web' run build:sidecar
+            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign web sidecar build failed' }
+            npx --yes pnpm@10.33.2 --filter '@open-design/packaged' run build
+            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign production launcher build failed' }
             node apps/daemon/bin/od.mjs --help
             if ($LASTEXITCODE -ne 0) { throw 'OpenDesign CLI smoke failed' }
           } finally { Pop-Location }
@@ -184,6 +193,7 @@ jobs:
             collwe/.packaging/windows/artifacts/manifest.json
             collwe/.packaging/windows/artifacts/SHA256SUMS.txt
             collwe/.packaging/windows/artifacts/installation.txt
+            collwe/.packaging/windows/smoke/installed-window.png
           if-no-files-found: error
           retention-days: 14
       - name: Retain diagnostics

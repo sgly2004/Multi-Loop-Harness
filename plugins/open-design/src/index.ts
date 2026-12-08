@@ -77,7 +77,7 @@ export function ensureHeadlessProfile(): void {
   } catch { /* the profile is optional */ }
 }
 
-export async function apply(ctx: Host, config?: { dataDir?: string, sourceDir?: string, nodeBin?: string, daemonPort?: number, webPort?: number, upstreamRef?: string, upstreamCommit?: string }): Promise<void> {
+export async function apply(ctx: Host, config?: { runtimeMode?: 'development' | 'packaged', dataDir?: string, sourceDir?: string, nodeBin?: string, daemonPort?: number, webPort?: number, upstreamRef?: string, upstreamCommit?: string }): Promise<void> {
   const resolved = openDesignConfig(config)
   const stop = await startRuntime(resolved)
   ctx.effect?.(() => stop)

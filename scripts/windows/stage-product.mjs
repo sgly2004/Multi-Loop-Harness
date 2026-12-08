@@ -10,6 +10,16 @@ const node = resolve(process.argv[5] ?? process.execPath)
 const commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repository, encoding: 'utf8' }).trim()
 const odCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: openDesign, encoding: 'utf8' }).trim()
 if (odCommit !== '2fadcd53cdd628e4e5f771f31a7298c15a288658') throw new Error('OpenDesign commit mismatch')
+const productionRuntimeFiles = [
+  'apps/packaged/dist/headless.mjs',
+  'apps/daemon/dist/sidecar/index.js',
+  'apps/web/dist/sidecar/index.js',
+  'apps/web/.next/BUILD_ID',
+]
+const missingProductionRuntimeFiles = productionRuntimeFiles.filter(path => !existsSync(join(openDesign, path)))
+if (missingProductionRuntimeFiles.length) {
+  throw new Error(`OpenDesign production runtime has not been built: ${missingProductionRuntimeFiles.join(', ')}. Build packaged headless, daemon sidecar, web sidecar, and Next server output before staging.`)
+}
 if (!existsSync(join(openDesign, 'node_modules')) || !existsSync(join(canvas, 'node_modules', '@basketikun', 'infinite-canvas', 'dist', 'index.js'))) {
   throw new Error('Creative dependencies have not been installed')
 }
@@ -33,6 +43,8 @@ cpSync(join(repository, 'presentation', 'dist-client'), join(output, 'presentati
 // trees. Junctions are reconstructed against the user's installed copy.
 const links = []
 function copyOpenDesign(path, destination) {
+  const relativePath = relative(openDesign, path).replaceAll('\\', '/')
+  if (relativePath === 'apps/web/.next/cache' || relativePath.startsWith('apps/web/.next/cache/')) return
   const info = lstatSync(path)
   if (info.isSymbolicLink()) {
     const target = realpathSync(path)
@@ -67,5 +79,6 @@ writeFileSync(join(output, 'collwe-manifest.json'), JSON.stringify({
   dshCommit: '841f76d3c51966375ebed9b25512ebce4ac02079',
   sharedCommit: '920709366690ea7a075abafade517e1e604ecb05',
   openDesignCommit: odCommit,
+  openDesignRuntime: 'packaged-headless',
   infiniteCanvasVersion: canvasVersion,
 }, null, 2) + '\n')

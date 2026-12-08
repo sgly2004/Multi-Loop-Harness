@@ -8,6 +8,7 @@ export const UPSTREAM_COMMIT = '2fadcd53cdd628e4e5f771f31a7298c15a288658'
 export const PANEL_ID = 'open-design'
 
 export interface OpenDesignConfig {
+  runtimeMode?: 'development' | 'packaged'
   upstreamRef: string
   upstreamCommit: string
   dataDir: string
@@ -33,6 +34,7 @@ type Listener = (status: RuntimeStatus) => void
 
 let current: OpenDesignConfig | undefined
 let child: ChildProcess | undefined
+let childKind: 'tools-dev' | 'packaged-headless' | undefined
 let status: RuntimeStatus = {
   state: 'stopped',
   upstreamRef: UPSTREAM_REF,
@@ -51,6 +53,7 @@ export function openDesignConfig(config?: Partial<OpenDesignConfig>): OpenDesign
   const home = process.env.DSH_HOME || ''
   const root = home ? join(home, 'open-design') : ''
   const resolved: OpenDesignConfig = {
+    runtimeMode: config?.runtimeMode || 'development',
     upstreamRef: config?.upstreamRef || UPSTREAM_REF,
     upstreamCommit: config?.upstreamCommit || UPSTREAM_COMMIT,
     dataDir: config?.dataDir || (root ? join(root, 'data') : ''),
@@ -122,6 +125,13 @@ export async function startRuntime(config: OpenDesignConfig): Promise<() => void
   const existing = readPid(config.dataDir)
   if (existing && pidAlive(existing) && status.state === 'ready') return stopRuntime
   if (child && status.state === 'ready') return stopRuntime
+  if (config.runtimeMode === 'packaged') {
+    if (process.platform !== 'win32' || !packagedProductionReady(config.sourceDir) || !existsSync(config.nodeBin)) {
+      publish({ state: 'error', sourceDir: config.sourceDir, dataDir: config.dataDir, error: 'Installed OpenDesign production runtime is incomplete or unsupported on this platform.' })
+      return () => {}
+    }
+    return startPackagedProduction(config)
+  }
   const daemonUrl = `http://127.0.0.1:${config.daemonPort}`
   const webUrl = `http://127.0.0.1:${config.webPort}`
   if (await httpResponds(daemonUrl)) {
@@ -180,6 +190,7 @@ export async function startRuntime(config: OpenDesignConfig): Promise<() => void
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   child = proc
+  childKind = 'tools-dev'
   writeFileSync(join(config.dataDir, 'tools-dev.pid'), String(proc.pid || ''))
   let buffer = ''
   let stderrText = ''
@@ -216,6 +227,128 @@ export async function startRuntime(config: OpenDesignConfig): Promise<() => void
     publish({ state: code === 0 || code === null ? 'stopped' : 'error', pid: null, error: code ? `tools-dev 退出 ${code}` : '' })
   })
   return stopRuntime
+}
+
+export function packagedProductionReady(sourceDir: string): boolean {
+  return [
+    join(sourceDir, 'apps', 'packaged', 'dist', 'headless.mjs'),
+    join(sourceDir, 'apps', 'daemon', 'dist', 'sidecar', 'index.js'),
+    join(sourceDir, 'apps', 'web', 'dist', 'sidecar', 'index.js'),
+    join(sourceDir, 'apps', 'web', '.next', 'BUILD_ID'),
+  ].every(existsSync)
+}
+
+const sidecarProbe = `
+import { getSidecarStatus } from '@open-design/sidecar';
+const common = { channel: 'stable', namespace: 'collwe', source: 'packaged', mode: 'headless' };
+const [daemon, web] = await Promise.all([
+  getSidecarStatus({ ...common, app: 'daemon' }, { timeoutMs: 900 }).catch(() => null),
+  getSidecarStatus({ ...common, app: 'web' }, { timeoutMs: 900 }).catch(() => null),
+]);
+process.stdout.write(JSON.stringify({ daemon, web }));
+`
+
+export function isLoopbackUrl(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' && ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname)
+  } catch {
+    return false
+  }
+}
+
+async function readPackagedSidecarStatus(config: OpenDesignConfig): Promise<{ daemonUrl: string, webUrl: string } | null> {
+  return await new Promise(resolve => {
+    const proc = spawn(config.nodeBin, ['--input-type=module', '-e', sidecarProbe], {
+      cwd: join(config.sourceDir, 'apps', 'packaged'),
+      env: { ...process.env, OD_DATA_DIR: config.dataDir, OD_RESOURCE_ROOT: config.sourceDir },
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    })
+    let output = ''
+    const timeout = setTimeout(() => {
+      try { proc.kill() } catch { /* process already exited */ }
+      resolve(null)
+    }, 3000)
+    proc.stdout?.on('data', chunk => { output += chunk.toString('utf8') })
+    proc.on('error', () => { clearTimeout(timeout); resolve(null) })
+    proc.on('exit', code => {
+      clearTimeout(timeout)
+      if (code !== 0) return resolve(null)
+      try {
+        const value = JSON.parse(output) as {
+          daemon?: { state?: string, url?: unknown }
+          web?: { state?: string, url?: unknown }
+        }
+        if (value.daemon?.state !== 'running' || value.web?.state !== 'running'
+          || !isLoopbackUrl(value.daemon.url) || !isLoopbackUrl(value.web.url)) return resolve(null)
+        resolve({ daemonUrl: value.daemon.url, webUrl: value.web.url })
+      } catch { resolve(null) }
+    })
+  })
+}
+
+async function packagedHealth(urls: { daemonUrl: string, webUrl: string }): Promise<boolean> {
+  try {
+    const daemon = await fetch(new URL('/api/health', urls.daemonUrl), { signal: AbortSignal.timeout(3000) })
+    if (!daemon.ok) return false
+    const health = await daemon.json() as { ok?: unknown, version?: unknown }
+    if (health.ok !== true || typeof health.version !== 'string') return false
+    const web = await fetch(urls.webUrl, { signal: AbortSignal.timeout(5000), redirect: 'manual' })
+    if (web.status < 200 || web.status >= 400) return false
+    return (web.headers.get('content-type') || '').includes('text/html')
+  } catch {
+    return false
+  }
+}
+
+async function startPackagedProduction(config: OpenDesignConfig): Promise<() => void> {
+  const entry = join(config.sourceDir, 'apps', 'packaged', 'dist', 'headless.mjs')
+  publish({ state: 'starting', error: '', sourceDir: config.sourceDir, dataDir: config.dataDir })
+  const env = { ...process.env, OD_DATA_DIR: config.dataDir, OD_RESOURCE_ROOT: config.sourceDir, OD_PACKAGED_NAMESPACE: 'collwe', OD_WEB_OUTPUT_MODE: 'server' }
+  const proc = spawn(config.nodeBin, [entry, '--headless'], {
+    cwd: config.sourceDir,
+    env,
+    stdio: 'ignore',
+    windowsHide: true,
+  })
+  child = proc
+  childKind = 'packaged-headless'
+  writeFileSync(join(config.dataDir, 'packaged-headless.pid'), String(proc.pid || ''))
+  let startupError = false
+  proc.on('error', () => {
+    startupError = true
+    if (child !== proc) return
+    child = undefined
+    childKind = undefined
+    publish({ state: 'error', pid: null, error: 'OpenDesign packaged runtime could not be launched.' })
+  })
+  proc.on('exit', code => {
+    if (child !== proc) return
+    child = undefined
+    childKind = undefined
+    publish({ state: code === 0 || code === null ? 'stopped' : 'error', pid: null, error: code ? `OpenDesign packaged runtime exited ${code}` : '' })
+  })
+
+  const startedAt = Date.now()
+  const startupTimeoutMs = 120_000
+  while (Date.now() - startedAt < startupTimeoutMs) {
+    if (startupError || proc.exitCode !== null || proc.signalCode !== null) {
+      publish({ state: 'error', pid: null, error: `OpenDesign packaged runtime exited before readiness (${proc.exitCode ?? proc.signalCode ?? 'unknown'})` })
+      return stopRuntime
+    }
+    const urls = await readPackagedSidecarStatus(config)
+    if (urls && await packagedHealth(urls)) {
+      void markBuiltinStudio(config, urls.daemonUrl)
+      publish({ state: 'ready', daemonUrl: urls.daemonUrl, webUrl: urls.webUrl, pid: proc.pid ?? null, error: '' })
+      return stopRuntime
+    }
+    await new Promise(resolve => setTimeout(resolve, 750))
+  }
+  publish({ state: 'error', pid: proc.pid ?? null, error: 'OpenDesign packaged runtime timed out waiting for daemon API and web UI health' })
+  stopRuntime()
+  return () => {}
 }
 
 function foregroundReady(buffer: string): { daemonUrl: string, webUrl: string } | null {
@@ -299,7 +432,15 @@ export function stopRuntime(): void {
     publish({ state: 'stopped', pid: null })
     return
   }
-  try { process.kill(proc.pid, 'SIGTERM') } catch { /* already gone */ }
+  if (process.platform === 'win32' && childKind === 'packaged-headless') {
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows'
+    const taskkill = join(systemRoot, 'System32', 'taskkill.exe')
+    const killer = spawn(taskkill, ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    killer.on('error', () => { try { process.kill(proc.pid!, 'SIGTERM') } catch { /* already gone */ } })
+  } else {
+    try { process.kill(proc.pid, 'SIGTERM') } catch { /* already gone */ }
+  }
+  childKind = undefined
   publish({ state: 'stopped', pid: null })
 }
 

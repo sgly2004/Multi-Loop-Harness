@@ -134,24 +134,42 @@ try {
     const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store' })
     const body = await response.text()
     let state = ''
-    if (path.endsWith('/status')) { try { state = JSON.parse(body).state || '' } catch {} }
-    rows.push({ path, status: response.status, bodyLength: body.length, contentType: response.headers.get('content-type') || '', state })
+    let daemonUrl = ''
+    if (path.endsWith('/status')) {
+      try {
+        const runtime = JSON.parse(body)
+        state = runtime.state || ''
+        daemonUrl = runtime.daemonUrl || ''
+      } catch {}
+    }
+    rows.push({ path, status: response.status, bodyLength: body.length, contentType: response.headers.get('content-type') || '', state, daemonUrl })
   }
   return rows
 })()
 '@
+    $daemon = $null
     foreach ($route in $api) {
       if ($route.status -ne 200 -or $route.bodyLength -lt 20) { throw "Installed Host API check failed for $($route.path) (HTTP $($route.status))" }
       $expectedType = if ($route.path.EndsWith('.js')) { 'javascript' } elseif ($route.path.EndsWith('.css')) { 'text/css' } else { 'application/json' }
       if ($route.contentType -notlike "*$expectedType*") { throw "Installed Host returned an unexpected content type for $($route.path)" }
-      if ($route.path -eq '/api/open-design/status' -and $route.state -notin @('starting', 'ready', 'stopped', 'error')) {
-        throw 'Installed Host returned an invalid OpenDesign status response'
+      if ($route.path -eq '/api/open-design/status') {
+        if ($route.state -ne 'ready') { throw "Installed OpenDesign is not ready ($($route.state))" }
+        $daemon = $route.daemonUrl
       }
     }
     'Installed dsh-app product shell rendered; authenticated Host served CollWe assets, Task data, model and account routes, and OpenDesign status' | Add-Content -LiteralPath $log
     $canvas = Invoke-RestMethod -Uri 'http://127.0.0.1:17371/health' -TimeoutSec 15
     if (-not $canvas.ok -or $canvas.protocolVersion -ne 12) { throw 'Installed Infinite Canvas service failed its health check' }
     'Installed Infinite Canvas responded on its loopback endpoint' | Add-Content -LiteralPath $log
+    $manifest = Get-Content -LiteralPath (Join-Path $installDir 'resources/collwe/collwe-manifest.json') -Raw | ConvertFrom-Json
+    $runtime = Join-Path $dataDir "collwe-runtime/$($manifest.collweCommit)"
+    $installedNode = Join-Path $runtime 'node24/node.exe'
+    & $installedNode (Join-Path $repo 'scripts/windows/verify-creative-projects.mjs') $runtime $daemon $testRoot | Tee-Object -FilePath $log -Append
+    if ($LASTEXITCODE -ne 0) { throw 'Installed creative project smoke failed' }
+    $screenshot = Invoke-DevTools -Socket $socket -Method 'Page.captureScreenshot' -Params @{ format = 'png' }
+    if (-not $screenshot.data) { throw 'Installed product did not return a window screenshot' }
+    [System.IO.File]::WriteAllBytes((Join-Path $logDir 'installed-window.png'), [Convert]::FromBase64String($screenshot.data))
+
   } finally { $socket.Dispose() }
 } finally {
   if (-not $process.HasExited) {
