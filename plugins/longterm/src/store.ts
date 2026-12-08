@@ -277,6 +277,31 @@ export function normalizeMetrics(value: unknown): unknown[] {
   })
 }
 
+/**
+ * How long an infrastructure failure waits before the same role is retried.
+ *
+ * The wait grows with every retry and is capped: a provider that stays down
+ * must not turn the task loop into a hot loop, and the role has to come back
+ * on its own once the provider answers again.
+ */
+export const INFRA_RETRY_BASE_MS = 2_000
+
+/**
+ * How far the actual call count may run past the effective work budget.
+ *
+ * A provider outage must not spend the budget the task's own work depends on,
+ * but the real calls still cost money. The actual count is therefore allowed
+ * to run up to twice the work budget and no further, so an outage can never
+ * spend without bound.
+ */
+export const INFRA_CALL_ALLOWANCE_RATIO = 1
+const INFRA_RETRY_MAX_MS = 60_000
+
+export function infraRetryDelayMs(retryNumber: number): number {
+  const delay = INFRA_RETRY_BASE_MS * Math.pow(2, Math.max(0, retryNumber - 1))
+  return Math.min(INFRA_RETRY_MAX_MS, Math.round(delay))
+}
+
 export class LongTermStore {
   readonly provider: SqliteTaskboardProvider
   readonly db: DatabaseSync
@@ -336,10 +361,14 @@ export class LongTermStore {
       'ALTER TABLE lt_goals ADD COLUMN contract_json TEXT',
       'ALTER TABLE lt_goals ADD COLUMN finish_reason TEXT',
       'ALTER TABLE lt_attempts ADD COLUMN requirement_versions TEXT',
+      'ALTER TABLE lt_goals ADD COLUMN work_calls INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE lt_attempts ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE lt_reviews ADD COLUMN requirement_versions TEXT',
     ]) {
       try { this.db.exec(sql) } catch { /* column already exists */ }
     }
+    // Goals that already spent calls before the split keep that history as work.
+    try { this.db.exec('UPDATE lt_goals SET work_calls = model_calls WHERE work_calls = 0 AND model_calls > 0') } catch { /* nothing to migrate */ }
     // An earlier development snapshot stored this as "ended normally", which also
     // claimed a host release was a normal finish. The rename keeps that
     // distinction honest, and the old column carries no meaning.
@@ -576,13 +605,26 @@ export class LongTermStore {
     this.db.prepare('DELETE FROM lt_leases WHERE long_term_id = ? AND session_id = ?').run(id, sessionId)
   }
 
-  charge(id: string): void {
+  /**
+   * Record one model call against the goal.
+   *
+   * Two budgets are kept apart. The effective work budget is what the task
+   * may spend on its own work; an infrastructure recovery - a provider outage,
+   * a failed startup, a session that could not be resumed - runs on the same
+   * role and must not eat that budget, or a failing provider would end the
+   * task. The actual call count is still recorded for every call, because the
+   * money spent is real and the user's cost ceiling still applies.
+   */
+  charge(id: string, kind: 'work' | 'infra' = 'work'): void {
     const goal = this.goal(id)
     const mandate = this.mandate(id)
-    const used = Number(goal['model_calls'])
+    const actual = Number(goal['model_calls'])
+    const work = Number(goal['work_calls'] ?? 0)
     if (mandate.deadline !== undefined && this.now() > mandate.deadline) throw new LoopError('BUDGET', '已过授权截止时间，不会更换模型')
-    if (used >= mandate.maxModelCalls) throw new LoopError('BUDGET', '模型调用预算已用完，不会更换模型')
-    this.db.prepare('UPDATE lt_goals SET model_calls = model_calls + 1, updated_at = ? WHERE id = ?').run(this.now(), id)
+    const ceiling = mandate.maxModelCalls * (1 + INFRA_CALL_ALLOWANCE_RATIO)
+    if (actual >= ceiling) throw new LoopError('BUDGET', '模型调用预算已用完，不会更换模型')
+    if (kind === 'work' && work >= mandate.maxModelCalls) throw new LoopError('BUDGET', '有效工作预算已用完，不会更换模型')
+    this.db.prepare('UPDATE lt_goals SET model_calls = model_calls + 1, work_calls = work_calls + ?, updated_at = ? WHERE id = ?').run(kind === 'work' ? 1 : 0, this.now(), id)
   }
 
   reserve(id: string, count: number): boolean {
@@ -602,8 +644,14 @@ export class LongTermStore {
     return this.reserved.get(id) ?? 0
   }
 
+  /** The effective work budget that is left. Infrastructure recoveries do not use it. */
   callsLeft(id: string): number {
-    return this.mandate(id).maxModelCalls - Number(this.goal(id)['model_calls'])
+    return this.mandate(id).maxModelCalls - Number(this.goal(id)['work_calls'] ?? 0)
+  }
+
+  /** Every model call the goal actually made, including infrastructure recoveries. */
+  actualCalls(id: string): number {
+    return Number(this.goal(id)['model_calls'])
   }
 
   claimWake(id: string, messageId: string): boolean {
@@ -1555,7 +1603,12 @@ export class LongTermStore {
       // The same attempt is recovered. A commit that is already on record is not
       // redone; the role only has to finish its turn so the commit can take
       // effect. The semantic rework budget is not touched by this.
-      this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', ${counter} = ?, ended_at = NULL WHERE id = ?`).run(used + 1, attemptId)
+      // The first retry after a provider fault goes straight back to the same
+      // role. Only a repeated fault waits, and that wait runs on the wall clock
+      // rather than on the business clock the store injects: a frozen test
+      // clock must not park a task in recovery forever.
+      const retryAt = infrastructure && used > 0 ? Date.now() + infraRetryDelayMs(used + 1) : 0
+      this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', ${counter} = ?, retry_at = ?, ended_at = NULL WHERE id = ?`).run(used + 1, retryAt, attemptId)
       this.note(infrastructure ? 'task.infra_retry' : 'task.recover', { taskId, attemptId, reason, failureKind, [infrastructure ? 'infraRetry' : 'recovery']: used + 1, afterSubmission: committed })
       return 'recover'
     }
@@ -1606,7 +1659,27 @@ export class LongTermStore {
     return this.reviewerFailures(taskId, String(pending['id'])) < 2
   }
 
+  /**
+   * Whether the executor may be resumed right now.
+   *
+   * An infrastructure failure waits before the same role is tried again, so a
+   * provider that stays down cannot spin the loop.
+   */
   needsRecovery(taskId: string): boolean {
+    const row = this.db.prepare(`SELECT status, retry_at FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
+    if (row?.['status'] !== 'needs_recovery') return false
+    return Number(row['retry_at'] ?? 0) <= Date.now()
+  }
+
+  /** When the pending recovery may run, or 0 when nothing is waiting. */
+  recoveryRetryAt(taskId: string): number {
+    const row = this.db.prepare(`SELECT status, retry_at FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
+    if (row?.['status'] !== 'needs_recovery') return 0
+    return Number(row['retry_at'] ?? 0)
+  }
+
+  /** Whether an attempt is still waiting to be recovered, whatever the backoff says. */
+  recoveryPending(taskId: string): boolean {
     const row = this.db.prepare(`SELECT status FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
     return row?.['status'] === 'needs_recovery'
   }

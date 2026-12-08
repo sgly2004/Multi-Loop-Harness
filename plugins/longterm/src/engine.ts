@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { LoopError } from './errors.ts'
 import { loadSkill } from './skills.ts'
 import type { Mandate, RoleSpec } from './store.ts'
-import { LongTermStore } from './store.ts'
+import { INFRA_RETRY_BASE_MS, LongTermStore } from './store.ts'
 
 export interface RoleTurn {
   role: 'owner' | 'executor' | 'reviewer'
@@ -54,12 +54,23 @@ interface OwnerDecision {
 
 const TERMINAL = new Set(['completed', 'exhausted', 'failed', 'cancelled'])
 
+/**
+ * The failures that belong to the runtime rather than to the task's own work.
+ *
+ * A turn that follows one of them continues the same attempt, so it must not
+ * consume the effective work budget. The money it spends is still recorded.
+ */
+const INFRASTRUCTURE_FAILURE_KINDS = new Set(['api_error', 'startup_error', 'resume_error'])
+
 export class LongTermEngine {
   readonly store: LongTermStore
   readonly logFile: string | undefined
   onTerminal?: (goalId: string, taskId: string, status: string) => void
   private readonly waves = new Map<string, Set<string>>()
   private readonly running = new Map<string, Map<string, Promise<void>>>()
+  /** The backoff each infrastructure recovery is currently sitting in. */
+  private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly retryFiredAt = new Map<string, number>()
   constructor(store: LongTermStore, logFile?: string) {
     this.store = store
     this.logFile = logFile
@@ -81,6 +92,9 @@ export class LongTermEngine {
       }
     }
     this.waves.set(goalId, wave)
+    // A task that is waiting out an infrastructure backoff is woken when the wait
+    // is over, also after a restart that left no timer behind.
+    for (const task of this.store.tasks(goalId)) this.armRecovery(goalId, task.id, model)
     this.pump(goalId, model)
     return started
   }
@@ -91,6 +105,57 @@ export class LongTermEngine {
     return Promise.allSettled([...live.values()]).then(() => this.whenIdle(goalId))
   }
 
+  /**
+   * Bring a task back after an infrastructure failure waited out its backoff.
+   *
+   * The same role is retried after a provider fault, but not right away: a
+   * provider that stays down must not turn the task loop into a hot loop. The
+   * wait runs on the wall clock, so it does not depend on the business clock the
+   * store injects, and the task resumes on its own once the wait is over.
+   */
+  private armRecovery(goalId: string, taskId: string, model: RoleModel, fireAt?: number): void {
+    try {
+      const due = this.store.recoveryRetryAt(taskId)
+      if (!due) return
+      const key = `${goalId}:${taskId}`
+      const target = Math.max(fireAt ?? 0, due)
+      const armed = this.retryFiredAt.get(key)
+      if (armed !== undefined && armed <= target) return
+      const existing = this.retryTimers.get(key)
+      if (existing) clearTimeout(existing)
+      const timer = setTimeout(() => {
+        this.retryTimers.delete(key)
+        this.retryFiredAt.delete(key)
+        this.wakeRecovery(goalId, taskId, model)
+      }, Math.max(0, target - Date.now()))
+      ;(timer as unknown as { unref?: () => void }).unref?.()
+      this.retryTimers.set(key, timer)
+      this.retryFiredAt.set(key, target)
+    } catch (error) {
+      console.error(`longterm recovery wait failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /** Run the task that waited out its backoff, and keep waiting if it is still pending. */
+  private wakeRecovery(goalId: string, taskId: string, model: RoleModel): void {
+    try {
+      const due = this.store.recoveryRetryAt(taskId)
+      if (!due) return
+      if (due > Date.now()) {
+        // The deadline moved while the wait was running.
+        this.armRecovery(goalId, taskId, model)
+        return
+      }
+      this.pump(goalId, model)
+      if (!this.store.recoveryPending(taskId)) return
+      // The task was not picked up - the goal was busy or held. Come back later
+      // instead of spinning on it.
+      this.armRecovery(goalId, taskId, model, Date.now() + INFRA_RETRY_BASE_MS)
+    } catch (error) {
+      console.error(`longterm recovery wait failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
   async run(goalId: string, model: RoleModel, maxTicks = 12): Promise<unknown> {
     this.store.recover(goalId)
     if (String(this.store.goal(goalId)['status']) === 'paused') return this.store.view(goalId)
@@ -99,7 +164,7 @@ export class LongTermEngine {
       if (TERMINAL.has(status)) return this.store.view(goalId)
       this.fireFallback(goalId)
       const pending = this.store.pendingEvents(goalId)
-      const calls = Number(this.store.goal(goalId)['model_calls'])
+      const calls = Number(this.store.goal(goalId)['work_calls'] ?? 0)
       if (calls === 0 || pending.length > 0) {
         const tick = await this.ownerTick(goalId, model)
         if (tick === 'busy' || tick === 'rejected') return this.store.view(goalId)
@@ -314,6 +379,7 @@ export class LongTermEngine {
           ? this.reviewPending(goalId, taskId, model)
           : this.executeOnce(goalId, taskId, model)).finally(() => {
           inflight.delete(job)
+          this.armRecovery(goalId, taskId, model)
           if (this.store.needsRecovery(taskId) || this.store.canRetryReview(taskId)) started.delete(taskId)
         })
         inflight.add(job)
@@ -373,9 +439,16 @@ export class LongTermEngine {
     let runId: string | undefined
     let prompt = ''
     let closed = false
+    // A turn that continues a failed infrastructure attempt is not new work:
+    // it finishes the attempt the provider interrupted, so it is charged to
+    // the actual call count and not to the effective work budget.
+    const previousFailure = recovering
+      ? (this.store.db.prepare('SELECT failure_kind FROM lt_attempts WHERE id = ?').get(claimed.attemptId) as { failure_kind?: string } | undefined)?.failure_kind
+      : undefined
+    const infrastructureRecovery = recovering && INFRASTRUCTURE_FAILURE_KINDS.has(String(previousFailure ?? ''))
     const take = () => {
       if (unused <= 0) throw new Error('本轮没有剩余预留，不能占用其他任务的预算')
-      this.store.charge(goalId)
+      this.store.charge(goalId, infrastructureRecovery ? 'infra' : 'work')
       this.store.release(goalId, 1)
       unused -= 1
     }
@@ -588,6 +661,7 @@ export class LongTermEngine {
         console.error(`longterm recover failed: ${error instanceof Error ? error.message : String(error)}`)
       }).finally(() => {
         live.delete(taskId)
+        this.armRecovery(goalId, taskId, model)
         const next = this.store.provider.getTask(taskId).status
         if (next !== 'todo' && next !== 'backlog' && !this.store.needsRecovery(taskId) && !this.store.needsPauseResume(taskId) && !this.store.canRetryReview(taskId)) wave.delete(taskId)
         this.finishTask(goalId, taskId)
@@ -606,6 +680,7 @@ export class LongTermEngine {
         console.error(`longterm execute failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
       }).finally(() => {
         live.delete(taskId)
+        this.armRecovery(goalId, taskId, model)
         const next = this.store.provider.getTask(taskId).status
         if (next !== 'todo' && next !== 'backlog' && !this.store.needsRecovery(taskId) && !this.store.needsPauseResume(taskId) && !this.store.canRetryReview(taskId)) wave.delete(taskId)
         this.finishTask(goalId, taskId)
