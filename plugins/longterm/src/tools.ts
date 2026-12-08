@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { defineTool } from '../../../deepseek-harness/packages/core/tools/lib/index.js'
+import { defineTool } from '../../toolkit/src/define-tool.ts'
 import { registerContextTools } from '../../context/src/index.ts'
 import { registerMemoryTools } from '../../memory/src/index.ts'
 import { registerSecretaryTools } from '../../super-agent/src/index.ts'

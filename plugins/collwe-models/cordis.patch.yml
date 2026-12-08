@@ -1,0 +1,29 @@
+# CollWe account center and unified model configuration.
+#
+# The account center, the model catalog and the media adapters live in the
+# CollWe host plugin. The text models of the MaaS provider are served by the
+# native DSH provider route below, so a text call keeps the native streaming,
+# tool-call and reasoning-effort behaviour instead of a second implementation.
+#
+# The key is not written here: the host stores it under the credential
+# reference below and the route resolves that reference per request.
+- insert:
+    - id: collwe-models
+      name: "@local/dsh-collwe-models"
+    - id: llm-pi-ai-collwe
+      name: "@deepseek-ai/dsh-llm-pi-ai/provider"
+      config:
+        provider: collwe
+        displayName: CollWe
+        apiKeyEnv: COLLWE_MAAS_API_KEY
+        api: openai-completions
+        baseURL: https://weibusui.com/v1
+        models:
+          - id: deepseek-v4-flash
+            name: DeepSeek V4 Flash
+          - id: deepseek-v4-pro
+            name: DeepSeek V4 Pro
+          - id: gpt-5-6-sol
+            name: GPT-5.6 Sol
+          - id: claude-opus-5-5
+            name: Claude Opus 5.5

@@ -1,0 +1,12 @@
+{
+  "name": "@local/dsh-collwe-models",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "CollWe 账户中心与统一模型配置：MaaS 凭据、模型目录、默认模型、Seedream/Seedance 媒体调用。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": ["src", "cordis.patch.yml"],
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
+}

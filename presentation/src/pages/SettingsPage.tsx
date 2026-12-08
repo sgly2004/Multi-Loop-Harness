@@ -13,11 +13,13 @@ import { Cpu, Palette, Sparkles, Wallet } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { AppearanceSettingsSection } from "@/pages/settings/AppearanceSettingsSection";
+import { MaaSAccountCenter } from "@/pages/settings/MaaSAccountCenter";
+import { ModelSettingsSection } from "@/pages/settings/ModelSettingsSection";
 
 function SettingsSidebar() {
   const location = useLocation();
   const items = [
-    { to: "/settings/account", label: "账号与余额", icon: Wallet },
+    { to: "/settings/account", label: "MaaS 账户", icon: Wallet },
     { to: "/settings/appearance", label: "通用设置", icon: Palette },
     { to: "/settings/models", label: "模型", icon: Cpu },
     { to: "/settings/presets", label: "Agent 预设", icon: Sparkles },
