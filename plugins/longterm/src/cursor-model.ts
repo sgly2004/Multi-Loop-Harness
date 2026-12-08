@@ -96,4 +96,3 @@ function run(command: string, args: string[], cwd: string, timeoutMs: number, si
     })
   })
 }
-

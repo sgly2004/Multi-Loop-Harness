@@ -1079,4 +1079,3 @@ function listWorkspace(workspace: string): string[] {
     return []
   }
 }
-
