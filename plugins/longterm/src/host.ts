@@ -6,7 +6,7 @@ import { LongTermEngine, sessionUnavailable, type RoleModel, type RoleReply, typ
 import { LoopError } from './errors.ts'
 import { sessionTelemetry } from './session-telemetry.ts'
 import { classifyTermination, isSuccessfulTermination, terminationMessage, COMMITTED_RELEASE_HOOK } from './termination.ts'
-import { LongTermStore, type GoalContract, type Mandate } from './store.ts'
+import { LongTermStore, type GoalContract, type Mandate, type UserRequirement } from './store.ts'
 
 interface JobHandle {
   id: string
@@ -219,7 +219,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
     requestBody: 'buffered',
     fetch: async request => {
       try {
-        const body = await request.json() as { title?: string, goal?: string, workspace?: string, actorId?: string, contract?: GoalContract }
+        const body = await request.json() as { title?: string, goal?: string, workspace?: string, actorId?: string, contract?: GoalContract, requirement?: UserRequirement }
         if (!body.goal?.trim() || !body.contract || !Array.isArray(body.contract.criteria) || !body.contract.criteria.length) throw new LoopError('CONTRACT', '创建目标前请明确目标和整体验收标准')
         const model = app.config.model || 'step-5'
         const mandate: Mandate = {
@@ -236,6 +236,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
           workspace: String(body.workspace || process.cwd()),
           mandate,
           contract: body.contract,
+          requirement: body.requirement ?? { text: String(body.goal), source: { kind: 'goal-form' } },
         })
         if (!created) return json({ error: '没有创建' }, 400)
         return json(created)
@@ -281,7 +282,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
       const body = await request.json() as {
         title?: string, objective?: string, workspace?: string, longTermId?: string,
         executorModel?: string, reviewerModel?: string, executorInstruction?: string, reviewerInstruction?: string,
-        priority?: string, metrics?: string[], verificationPlan?: string,
+        priority?: string, metrics?: string[], verificationPlan?: string, requirement?: UserRequirement,
       }
       try {
         const model = app.config.model || 'step-5'
@@ -293,6 +294,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
             goal: String(body.objective || '').trim(),
             workspace: String(body.workspace || process.cwd()),
             mandate: { scope: '用户创建的任务', allowedTools: ['read', 'shell'], maxModelCalls: app.config.maxModelCalls ?? 24, concurrency: 2, modelRoute: model },
+            requirement: body.requirement ?? { text: String(body.objective || ''), source: { kind: 'task-form' } },
           })
           goalId = created.id
         }
@@ -324,6 +326,7 @@ export function apply(ctx: FetchHost & DshServices, config: LongTermConfig | und
             modelRoute: body.reviewerModel || model,
           },
         })
+        if (body.longTermId) app.store.recordTaskRequirement(goalId, task.taskId, 'user:local', body.requirement ?? { text: String(body.objective || ''), source: { kind: 'task-form' } })
         startRun(goalId)
         return json({ goalId, ...task })
       } catch (error) {

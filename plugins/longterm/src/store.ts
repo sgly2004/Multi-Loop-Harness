@@ -27,6 +27,13 @@ export interface Mandate {
   modelRoute: string
 }
 
+export interface UserRequirement {
+  text: string
+  source: { kind: string, messageId?: string, sessionId?: string }
+  attachments?: unknown[]
+  effect?: 'append' | 'replace'
+}
+
 export interface GoalContract {
   version: number
   destination: string
@@ -166,6 +173,15 @@ CREATE TABLE IF NOT EXISTS lt_task_cancellations (
   task_id TEXT PRIMARY KEY,
   reason TEXT NOT NULL,
   created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lt_user_requirements (
+  long_term_id TEXT NOT NULL,
+  task_id TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL,
+  requirement_json TEXT NOT NULL,
+  authorized_by TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (long_term_id, task_id, version)
 );
 CREATE TABLE IF NOT EXISTS lt_goal_contract_versions (
   long_term_id TEXT NOT NULL,
@@ -314,6 +330,8 @@ export class LongTermStore {
       'ALTER TABLE lt_goals ADD COLUMN archived_at INTEGER',
       'ALTER TABLE lt_goals ADD COLUMN contract_json TEXT',
       'ALTER TABLE lt_goals ADD COLUMN finish_reason TEXT',
+      'ALTER TABLE lt_attempts ADD COLUMN requirement_versions TEXT',
+      'ALTER TABLE lt_reviews ADD COLUMN requirement_versions TEXT',
     ]) {
       try { this.db.exec(sql) } catch { /* column already exists */ }
     }
@@ -332,7 +350,7 @@ export class LongTermStore {
     this.trace.push({ at: this.now(), type, detail })
   }
 
-  createGoal(input: { actorId: string, title: string, goal: string, workspace: string, mandate: Mandate, contract?: GoalContract }): { id: string, projectId: string } {
+  createGoal(input: { actorId: string, title: string, goal: string, workspace: string, mandate: Mandate, contract?: GoalContract, requirement?: UserRequirement }): { id: string, projectId: string } {
     if (input.contract && (input.contract.version !== 1 || input.contract.destination !== input.goal || !Array.isArray(input.contract.criteria) || !input.contract.criteria.length || input.contract.criteria.some(c => !c || typeof c.id !== 'string' || !c.id.trim() || typeof c.text !== 'string' || !c.text.trim()) || new Set(input.contract.criteria.map(c => c.id)).size !== input.contract.criteria.length)) throw new LoopError('CONTRACT', '目标合同必须包含原始目标及唯一、非空的整体验收条款')
     const id = this.nid('LT-', 'lt')
     const key = `L${String(this.count('lt_key')).padStart(2, '0')}`.slice(0, 10)
@@ -351,6 +369,7 @@ export class LongTermStore {
       this.db.prepare('UPDATE lt_goals SET contract_json = ? WHERE id = ?').run(serialized, id)
       this.db.prepare('INSERT INTO lt_goal_contract_versions(long_term_id, version, contract_json, authorized_by, reason, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, input.contract.version, serialized, input.actorId, '创建时用户授权', this.now())
     }
+    if (input.requirement) this.recordInitialRequirement(id, '', input.actorId, input.requirement)
     this.note('goal.created', { id, by: input.actorId })
     return { id, projectId: project.id }
   }
@@ -388,6 +407,40 @@ export class LongTermStore {
       this.db.exec('COMMIT')
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
     this.enqueue(id, 'goal.contract_changed', { version: next.version, reason }, `goal-contract:${next.version}`)
+  }
+
+  private recordInitialRequirement(id: string, taskId: string, actorId: string, requirement: UserRequirement): void {
+    if (!requirement.text?.trim() || !requirement.source?.kind?.trim() || (requirement.attachments !== undefined && !Array.isArray(requirement.attachments))) throw new LoopError('CONTRACT', '用户需求须包含原文和来源')
+    this.db.prepare('INSERT INTO lt_user_requirements(long_term_id, task_id, version, requirement_json, authorized_by, created_at) VALUES (?, ?, 1, ?, ?, ?)').run(id, taskId, JSON.stringify(requirement), actorId, this.now())
+  }
+
+  recordTaskRequirement(id: string, taskId: string, actorId: string, requirement: UserRequirement): void {
+    if (String(this.goal(id)['created_by']) !== actorId || String(this.meta(taskId)['long_term_id']) !== id) throw new LoopError('AUTH', '只有目标创建用户可以提供任务原始需求')
+    this.recordInitialRequirement(id, taskId, actorId, requirement)
+  }
+
+  reviseRequirement(id: string, actorId: string, taskId: string | null, expectedVersion: number, requirement: UserRequirement): void {
+    const goal = this.goal(id)
+    if (actorId !== String(goal['created_by']) || actorId === String(goal['owner_session_id']) || actorId === String(goal['dsh_session_id'])) throw new LoopError('AUTH', '只有创建目标的用户可以修改需求')
+    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) throw new LoopError('STOPPED', '已结束的目标不能修改需求')
+    const scope = taskId ?? ''
+    if (scope && String(this.meta(scope)['long_term_id']) !== id) throw new LoopError('AUTH', '任务不属于目标')
+    if (!requirement.text?.trim() || !requirement.source?.kind?.trim() || (requirement.attachments !== undefined && !Array.isArray(requirement.attachments))) throw new LoopError('CONTRACT', '用户需求须包含原文和来源')
+    const current = this.db.prepare('SELECT MAX(version) AS version FROM lt_user_requirements WHERE long_term_id = ? AND task_id = ?').get(id, scope) as Row
+    if (Number(current['version'] ?? 0) !== expectedVersion) throw new LoopError('STALE', '用户需求版本已变化')
+    this.db.prepare('INSERT INTO lt_user_requirements(long_term_id, task_id, version, requirement_json, authorized_by, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, scope, expectedVersion + 1, JSON.stringify(requirement), actorId, this.now())
+    this.enqueue(id, 'requirement.changed', { taskId: taskId ?? null, version: expectedVersion + 1 }, `requirement:${scope}:${expectedVersion + 1}`)
+  }
+
+  requirementContext(id: string, taskId?: string): { status: string, versions: unknown[], effective: unknown[], stamp: string } {
+    this.goal(id)
+    if (taskId && String(this.meta(taskId)['long_term_id']) !== id) throw new LoopError('AUTH', '任务不属于目标')
+    const rows = this.db.prepare('SELECT * FROM lt_user_requirements WHERE long_term_id = ? AND (task_id = ? OR task_id = ?) ORDER BY task_id, version').all(id, '', taskId ?? '') as Row[]
+    const versions = rows.map(row => ({ taskId: row['task_id'] || null, version: Number(row['version']), requirement: JSON.parse(String(row['requirement_json'])), authorizedBy: row['authorized_by'], createdAt: row['created_at'] }))
+    // Amendments add to the original unless the user explicitly replaces it.
+    const effective = versions.filter((item, i) => !versions.slice(i + 1).some(next => next.taskId === item.taskId && (next.requirement as UserRequirement).effect === 'replace'))
+    const stamp = JSON.stringify(effective.map(item => [item.taskId, item.version]))
+    return { status: versions.some(item => item.taskId === null) ? 'available' : 'source_missing', versions, effective, stamp }
   }
 
   mapOf(id: string): GoalMap {
@@ -1000,7 +1053,11 @@ export class LongTermStore {
       agentId: String(review['reviewer_session_id']),
       submissionId,
     }
-    const verdict = String(review['verdict'])
+    let verdict = String(review['verdict'])
+    if (verdict === 'PASS' && review['requirement_versions'] != null && String(review['requirement_versions']) !== this.requirementContext(goalId, taskId).stamp) {
+      verdict = 'REVISE'
+      this.db.prepare("UPDATE lt_reviews SET verdict = 'REVISE', defects_json = ? WHERE id = ?").run(JSON.stringify(['用户需求在验收期间已修改，需按当前要求重新提交并验收。']), String(review['id']))
+    }
     if (verdict === 'PASS') {
       const deps = this.db.prepare('SELECT depends_on, resolution_version FROM lt_deps WHERE task_id = ?').all(taskId)
       this.db.prepare('UPDATE lt_task_meta SET accepted_resolution = ?, accepted_deps_json = ? WHERE task_id = ?').run(this.resolutionOf(taskId), JSON.stringify(deps), taskId)
@@ -1267,7 +1324,12 @@ export class LongTermStore {
   basisStale(taskId: string, seen = new Set<string>()): boolean {
     if (seen.has(taskId)) return false
     seen.add(taskId)
-    const meta = this.db.prepare('SELECT resolution_version, accepted_resolution, accepted_deps_json FROM lt_task_meta WHERE task_id = ?').get(taskId) as Row | undefined
+    const meta = this.db.prepare('SELECT long_term_id, resolution_version, accepted_resolution, accepted_deps_json FROM lt_task_meta WHERE task_id = ?').get(taskId) as Row | undefined
+    const accepted = this.db.prepare("SELECT requirement_versions FROM lt_reviews WHERE task_id = ? AND verdict = 'PASS' AND applied = 1 ORDER BY rowid DESC LIMIT 1").get(taskId) as Row | undefined
+    if (meta && accepted) {
+      const context = this.requirementContext(String(meta['long_term_id']), taskId)
+      if (accepted['requirement_versions'] == null ? context.effective.length > 0 : String(accepted['requirement_versions']) !== context.stamp) return true
+    }
     if (meta && meta['accepted_resolution'] != null && Number(meta['resolution_version']) > Number(meta['accepted_resolution'])) return true
     const deps = meta?.['accepted_deps_json']
       ? JSON.parse(String(meta['accepted_deps_json'])) as { depends_on: string, resolution_version: number }[]
@@ -1553,6 +1615,7 @@ export class LongTermStore {
       VALUES (?, ?, ?, 'reviewer', ?, ?, ?, 'running', ?, ?)`).run(
       attemptId, taskId, n, sessionId, JSON.stringify(reviewer.skills.map(name => resolveSkill(name)).filter(Boolean)), reviewer.modelRoute, submissionId, this.now(),
     )
+    this.db.prepare('UPDATE lt_attempts SET requirement_versions = ? WHERE id = ?').run(this.requirementContext(String(meta['long_term_id']), taskId).stamp, attemptId)
     return { attemptId, sessionId }
   }
 
@@ -1606,6 +1669,10 @@ export class LongTermStore {
     const verification = [...hostChecks, ...(input.verification ?? [])]
     const failedCheck = verification.some(item => item != null && typeof item === 'object' && (item as { ok?: boolean }).ok === false)
     if (drifted.length) defects.push(...drifted)
+    if (String(reviewerAttempt['requirement_versions'] ?? '') !== this.requirementContext(String(meta['long_term_id']), input.taskId).stamp) {
+      verdict = 'REVISE'
+      defects.push('用户需求在验收期间已修改，需按当前要求重新提交并验收。')
+    }
     const submittedVersion = Number(submission['contract_version'])
     const currentVersion = Number(meta['contract_version'])
     if (submittedVersion !== currentVersion) {
@@ -1633,6 +1700,7 @@ export class LongTermStore {
         JSON.stringify(verification), turnEnded ? 1 : 0,
       )
     }
+    this.db.prepare('UPDATE lt_reviews SET requirement_versions = ? WHERE submission_id = ?').run(reviewerAttempt['requirement_versions'] ?? null, input.submissionId)
     this.db.prepare('UPDATE lt_attempts SET status = ?, ended_at = ?, turn_succeeded = ? WHERE id = ?').run(verdict, this.now(), String(reviewerAttempt['id']), turnEnded ? 1 : 0)
     // The verdict only takes effect once the reviewer turn ends successfully.
     this.applyPendingTransition(String(reviewerAttempt['id']))
@@ -1860,6 +1928,7 @@ export class LongTermStore {
       finalReport: goal['final_report'],
       finishReason: goal['finish_reason'] ?? null,
       contract: goal['contract_json'] ? JSON.parse(String(goal['contract_json'])) : null,
+      requirementContext: this.requirementContext(id),
       contractHistory: (this.db.prepare('SELECT version, contract_json, authorized_by, reason, created_at FROM lt_goal_contract_versions WHERE long_term_id = ? ORDER BY version').all(id) as Row[]).map(row => ({ version: row['version'], contract: JSON.parse(String(row['contract_json'])), authorizedBy: row['authorized_by'], reason: row['reason'], createdAt: row['created_at'] })),
       acceptanceProblems: this.completionProblems(id, String(goal['final_report'] ?? '')),
       criterionEvidence: goal['contract_json'] ? Object.fromEntries((JSON.parse(String(goal['contract_json'])) as GoalContract).criteria.map(criterion => [criterion.id, this.criterionEvidence(id, criterion.id)])) : {},
@@ -1929,6 +1998,7 @@ export class LongTermStore {
       kind: meta['kind'],
       objective: meta['objective'],
       rationale: meta['rationale'],
+      requirementContext: this.requirementContext(String(meta['long_term_id']), task.id),
       priority: task.priority,
       version: task.version,
       attemptBudget: meta['attempt_budget'],
