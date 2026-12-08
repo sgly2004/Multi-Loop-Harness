@@ -868,16 +868,12 @@ export class LongTermStore {
 
   submitFromCaller(chatId: string, body: unknown): SubmissionResult {
     const ids = [chatId, chatId.replace(/^session-/, ''), chatId.startsWith('session-') ? chatId : `session-${chatId}`]
-    const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id IN (${ids.map(() => '?').join(',')}) AND role = 'executor' AND status = 'running'`).get(...ids) as Row | undefined
-    if (!attempt) throw new LoopError('AUTH', '当前会话不是正在执行的任务')
+    const attempt = this.db.prepare(`SELECT a.* FROM lt_attempts a
+      WHERE a.cursor_chat_id IN (${ids.map(() => '?').join(',')}) AND a.role = 'executor'
+        AND a.id = (SELECT latest.id FROM lt_attempts latest WHERE latest.task_id = a.task_id AND latest.role = a.role ORDER BY latest.rowid DESC LIMIT 1)
+      ORDER BY a.rowid DESC LIMIT 1`).get(...ids) as Row | undefined
+    if (!attempt || !['running', 'submitted'].includes(String(attempt['status']))) throw new LoopError('AUTH', '当前会话不是正在执行或刚提交的任务')
     const taskId = String(attempt['task_id'])
-    const meta = this.meta(taskId)
-    const goal = this.goal(String(meta['long_term_id']))
-    const task = this.provider.getTask(taskId)
-    if (task.status === 'canceled' || task.status === 'done') throw new LoopError('STATE', '已结束的任务不能再提交')
-    if (String(attempt['status']) !== 'running') throw new LoopError('STATE', '这一轮执行已经结束，不能再提交')
-    if (Number(goal['execution_epoch']) !== Number(meta['execution_epoch'])) throw new LoopError('EPOCH', '停止后的提交无效')
-    if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) throw new LoopError('STOPPED', '目标已结束')
     // The tool call happens inside a running turn, so the submission is not
     // reviewable until that turn reaches a successful end. Nothing is written
     // here: the artifact is produced by the file tools and referenced by path.
@@ -1456,13 +1452,14 @@ export class LongTermStore {
     // Identity, permission, epoch and contract version are checked before
     // anything is written.
     const attempt = this.attempt(input.attemptId)
-    if (String(attempt['session_id']) !== input.sessionId || String(attempt['role']) !== 'executor') {
+    if (String(attempt['task_id']) !== input.taskId || String(attempt['session_id']) !== input.sessionId || String(attempt['role']) !== 'executor') {
       throw new LoopError('AUTH', '只有本轮执行会话可以提交')
     }
     const meta = this.meta(input.taskId)
     const goal = this.goal(String(meta['long_term_id']))
     if (Number(goal['execution_epoch']) !== Number(meta['execution_epoch'])) throw new LoopError('EPOCH', '停止后的提交无效')
     if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) throw new LoopError('STOPPED', '目标已结束')
+    if (goal['status'] === 'paused' || this.userPaused(input.taskId)) throw new LoopError('PAUSED', '任务已暂停')
     const contract = (JSON.parse(String(meta['executor_json'])) as RoleSpec).outputContract
     const normalized = normalizeSubmissionBody(input.body, contract)
     if (normalized.violations.length) {

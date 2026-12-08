@@ -30,8 +30,11 @@ test('API 默认字段合同通过原生提交、真实字段观察和验收', a
       store.rememberChat(turn.attemptId as string, chatId)
       const caller = { agent: { id: chatId } }
       if (turn.role === 'executor') {
-        const submitted = await tools.get('longterm_submit')!.execute({ summary: '计算完成', fields: { result: 4 }, artifacts: {} }, caller) as { accepted?: boolean }
+        const submitted = await tools.get('longterm_submit')!.execute({ summary: '计算完成', fields: { result: 4 }, artifacts: {} }, caller) as { accepted?: boolean, submissionId?: string }
         assert.equal(submitted.accepted, true)
+        const repeat = await tools.get('longterm_submit')!.execute({ fields: { result: 4 }, summary: '计算完成' }, caller) as { submissionId?: string, recovered?: boolean }
+        assert.equal(repeat.recovered, true)
+        assert.equal(repeat.submissionId, submitted.submissionId)
       } else {
         assert.match(turn.prompt, /\{"artifact":"result","kind":"field"\}/)
         assert.doesNotMatch(turn.prompt, /缺少 marker|字段 marker 时必须/)

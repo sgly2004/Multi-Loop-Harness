@@ -383,7 +383,8 @@ export class LongTermEngine {
       if (closed) return
       closed = true
       const control = this.store.controlDisposition(taskId, claimed.attemptId)
-      if (runId) this.store.finishRun(runId, control ?? 'failed', message, runTrace({ text: '', sessionId: '', trace: (error as { trace?: RoleReply['trace'] } | undefined)?.trace }, prompt))
+      const trace = (error as { trace?: RoleReply['trace'] } | undefined)?.trace
+      if (runId) this.store.finishRun(runId, control ?? 'failed', message, runTrace({ text: '', sessionId: '', ...(trace ? { trace } : {}) }, prompt))
       if (control) return
       const kind = (error as { failureKind?: 'startup_error' | 'resume_error' | 'api_error' | 'blocked' } | undefined)?.failureKind ?? 'execution_error'
       this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, message, kind)
@@ -714,7 +715,7 @@ export class LongTermEngine {
       }
       const message = error instanceof Error ? error.message : String(error)
       const trace = (error as { trace?: RoleReply['trace'] } | undefined)?.trace
-      this.store.finishRun(runId, control ?? 'failed', message, runTrace({ text: '', sessionId: '', trace }, prompt))
+      this.store.finishRun(runId, control ?? 'failed', message, runTrace({ text: '', sessionId: '', ...(trace ? { trace } : {}) }, prompt))
       if (!control) this.endReviewAttempt(goalId, taskId, bound.attemptId, submissionId)
       return
     }
