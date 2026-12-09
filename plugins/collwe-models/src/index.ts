@@ -251,17 +251,62 @@ function errorResponse(error: unknown): Response {
  * It is fetched with the inference key and cached briefly, because the model
  * list changes rarely and the settings page asks for it on every open.
  */
-async function catalogOf(ctx: PluginContext, options: { capability?: string | undefined, detailed?: boolean | undefined, force?: boolean | undefined } = {}): Promise<MaasModel[]> {
+/** The declared parameters of a model, cached because they rarely change. */
+const paramsCache = new Map<string, { at: number, params: MaasModel['params'] }>()
+const PARAMS_CACHE_MS = 10 * 60_000
+
+/**
+ * Attach the parameters a model declares.
+ *
+ * The account catalogue names the models but does not carry the parameters
+ * they accept, so those are read from the model itself. The reads are free,
+ * bounded and cached, so a settings page that opens often does not ask the
+ * provider again for the same catalogue.
+ */
+async function attachParams(apiClient: MaasClient, models: MaasModel[]): Promise<void> {
+  const now = Date.now()
+  const pending: MaasModel[] = []
+  for (const model of models) {
+    const cached = paramsCache.get(model.id)
+    if (cached && now - cached.at < PARAMS_CACHE_MS) {
+      model.params = cached.params
+      continue
+    }
+    pending.push(model)
+  }
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(4, pending.length) }, async () => {
+    while (cursor < pending.length) {
+      const model = pending[cursor++]
+      try {
+        const params = await modelParams(apiClient, model.id)
+        model.params = params
+        paramsCache.set(model.id, { at: Date.now(), params })
+      } catch {
+        // A model that does not answer keeps its catalogue entry without
+        // parameters, and the page shows no parameter line for it.
+      }
+    }
+  })
+  await Promise.all(workers)
+}
+
+async function catalogOf(ctx: PluginContext, options: { capability?: string | undefined, detailed?: boolean | undefined, force?: boolean | undefined, params?: boolean | undefined } = {}): Promise<MaasModel[]> {
   const now = Date.now()
   const cache = state?.catalog
   const fresh = cache && now - cache.at < 60_000
+  let models: MaasModel[]
   if (!fresh || options.force) {
     const apiClient = await client(ctx, 'api-key')
-    const models = await listModels(apiClient, { capability: options.capability, detailed: options.detailed })
+    models = await listModels(apiClient, { capability: options.capability, detailed: options.detailed })
     if (state) state.catalog = { at: now, models }
-    return models
+  } else {
+    models = options.capability ? cache.models.filter(model => model.capability === options.capability) : cache.models
   }
-  return options.capability ? cache.models.filter(model => model.capability === options.capability) : cache.models
+  // The parameters are attached on every read, not only when the catalogue
+  // is fetched: a cached catalogue entry has to show its parameters too.
+  if (options.params) await attachParams(await client(ctx, 'api-key'), models)
+  return models
 }
 
 /**
@@ -327,7 +372,9 @@ async function refreshProviderRoute(ctx: PluginContext): Promise<void> {
 
 /** The three categories CollWe exposes, with their available models. */
 async function unifiedCatalog(ctx: PluginContext): Promise<{ categories: Record<ModelCategory, MaasModel[]>, defaults: Record<string, ModelRef | undefined>, provider: string, providerLabel: string }> {
-  const models = await catalogOf(ctx)
+  // The model page shows what each model declares, so the parameters are read
+  // here as well and not only in the marketplace tab.
+  const models = await catalogOf(ctx, { params: true })
   const categories: Record<ModelCategory, MaasModel[]> = { text: [], image: [], video: [] }
   for (const model of models) {
     if (model.capability === 'chat') categories.text.push(model)
@@ -523,7 +570,7 @@ export function apply(ctx: PluginContext, config?: CollWeModelsConfig): void {
         const url = new URL(request.url)
         const capability = textParam(url, 'capability')
         const detailed = url.searchParams.get('detailed') === 'true'
-        const models = await catalogOf(ctx, { capability, detailed })
+        const models = await catalogOf(ctx, { capability, detailed, params: true })
         const providers = await listProviders(await client(ctx, 'api-key'))
         return json({ providers, models, provider: MAAS_PROVIDER, providerLabel: MAAS_PROVIDER_LABEL })
       } catch (error) {

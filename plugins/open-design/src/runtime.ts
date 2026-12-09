@@ -120,7 +120,15 @@ export async function startRuntime(config: OpenDesignConfig): Promise<() => void
     return () => {}
   }
   mkdirSync(config.dataDir, { recursive: true })
-  applyBuiltinStudio(config.sourceDir)
+  try {
+    applyBuiltinStudio(config.sourceDir)
+  } catch (error) {
+    // The checkout is not an OpenDesign source tree. The studio patch cannot
+    // be applied, so the runtime reports that instead of taking the whole
+    // host down with it.
+    publish({ state: 'error', sourceDir: config.sourceDir, dataDir: config.dataDir, error: 'OpenDesign 源码目录不可用：' + (error instanceof Error ? error.message : String(error)) })
+    return () => {}
+  }
   ensureDshBridge(config)
   const existing = readPid(config.dataDir)
   if (existing && pidAlive(existing) && status.state === 'ready') return stopRuntime

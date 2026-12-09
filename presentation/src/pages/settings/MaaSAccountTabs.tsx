@@ -148,7 +148,9 @@ export function CatalogTab() {
                 <code className="text-[12px] text-muted-foreground">{model.slug}</code>
                 <Badge variant="secondary">{CAPABILITY_LABEL[model.capability] ?? model.capability}</Badge>
                 {model.vendor ? <span>{model.vendor}</span> : null}
-                {price ? <span>价格 {price}</span> : null}
+                {/* The account catalogue decides whether a price is published. A model
+                    without one says so, instead of leaving the price out. */}
+                <span>价格 {price ?? "账户目录未提供"}</span>
                 {params ? <span>参数 {params}</span> : null}
                 {model.routable === false ? <Badge variant="destructive">未接入调用路由</Badge> : null}
               </span>
