@@ -17,3 +17,48 @@ index edfd9cd..bce990a 100644
  const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64'])
  
  /**
+diff --git a/apps/desktop/scripts/electron-builder-config.mjs b/apps/desktop/scripts/electron-builder-config.mjs
+index 3478a30..daf87a6 100644
+--- a/apps/desktop/scripts/electron-builder-config.mjs
++++ b/apps/desktop/scripts/electron-builder-config.mjs
+@@ -72,7 +72,12 @@ export function createElectronBuilderConfig(
+   if (resolvedPlatform === 'win32') installWindowsDirectoryInstaller()
+   const macOSSigning = packagesMacOS && !unsigned ? resolveMacOSSigningEnvironment(env) : undefined
+   if (packagesMacOS && !unsigned && !skipNotarization) resolveMacOSNotarizationEnvironment(env)
+-  const buildPaths = desktopTargetBuildPaths(resolveDesktopBuildTarget(env, hostPlatform, hostArch), env)
++  const buildTarget = resolveDesktopBuildTarget(env, hostPlatform, hostArch)
++  const buildPaths = desktopTargetBuildPaths(buildTarget, env)
++  const installerUi = join(fileURLToPath(new URL('..', import.meta.url)), '.desktop-build', 'targets', buildTarget, 'installer-ui')
++  // The NSIS script includes the installer strings relative to this checkout,
++  // so those files are written where the script looks for them even when
++  // the build root was moved to a short directory.
+   const output = desktopArtifactOutput(buildPaths, { unsigned, skipNotarization })
+   let primaryRuntimeDestination
+   let dshDestination
+@@ -132,12 +137,12 @@ export function createElectronBuilderConfig(
+       if (resolvedPlatform !== 'win32') return true
+       await promisify(execFile)('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+         fileURLToPath(new URL('./prepare-windows-installer.ps1', import.meta.url)),
+-        '-OutputDirectory', join(buildPaths.root, 'installer-ui')], {
++        '-OutputDirectory', installerUi], {
+         env: scrubWindowsSigningEnvironment(env), windowsHide: true,
+       })
+-      await writeFile(join(buildPaths.root, 'installer-ui', 'strings.nsh'), renderInstallerStrings(readInstallerLocales()), 'utf8')
++      await writeFile(join(installerUi, 'strings.nsh'), renderInstallerStrings(readInstallerLocales()), 'utf8')
+       if (windowsSigner !== undefined) {
+-        await windowsSigner({ path: join(buildPaths.root, 'installer-ui', 'window-frame.dll'), hash: 'sha256', isNest: false })
++        await windowsSigner({ path: join(installerUi, 'window-frame.dll'), hash: 'sha256', isNest: false })
+       }
+       // A falsy result tells electron-builder to omit its production node_modules collection.
+       return true
+@@ -264,8 +269,8 @@ export function createElectronBuilderConfig(
+     },
+     nsis: {
+       uninstallDisplayName: '${productName}',
+-      installerSidebar: join(buildPaths.root, 'installer-ui', 'uninstaller-sidebar.bmp'),
+-      uninstallerSidebar: join(buildPaths.root, 'installer-ui', 'uninstaller-sidebar.bmp'),
++      installerSidebar: join(installerUi, 'uninstaller-sidebar.bmp'),
++      uninstallerSidebar: join(installerUi, 'uninstaller-sidebar.bmp'),
+       include: fileURLToPath(new URL('./installer.nsh', import.meta.url)),
+       oneClick: false,
+       perMachine: false,
