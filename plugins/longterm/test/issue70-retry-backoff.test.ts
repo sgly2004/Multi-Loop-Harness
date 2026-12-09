@@ -79,9 +79,10 @@ test('退避结束后引擎自己把任务叫醒，且不消耗有效工作预�
   await new Promise(resolve => setTimeout(resolve, 2600))
   assert.ok(calls >= 3, '退避结束后任务应被引擎叫醒')
   const goal = store.goal(goalId)
-  // Only the first attempt was real work. The two recoveries that followed are
-  // runtime, so they must not have eaten the effective work budget.
-  assert.equal(Number(goal['work_calls']), 1, '基础设施恢复不消耗有效工作预算')
+  // The first turn failed in the provider and delivered nothing, so it gives
+  // the effective work budget back. The two recoveries that followed are
+  // runtime, so they must not have eaten it either.
+  assert.equal(Number(goal['work_calls']), 0, '基础设施恢复不消耗有效工作预算')
   assert.ok(Number(goal['model_calls']) >= 3, '实际调用数照实记录')
   assert.equal(store.db.prepare('SELECT status FROM lt_attempts WHERE task_id = ?').get(taskId) !== undefined, true)
   store.close()

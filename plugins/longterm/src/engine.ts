@@ -382,7 +382,12 @@ export class LongTermEngine {
       const ready = this.store.tasks(goalId).filter(task => !this.store.userPaused(task.id) && wave.has(task.id) && !started.has(task.id) && (this.store.ready(goalId).some(item => item.id === task.id) || this.store.needsRecovery(task.id) || this.store.needsPauseResume(task.id) || this.store.canRetryReview(task.id))).slice(0, room)
       for (const task of ready) {
         const reviewing = this.store.canRetryReview(task.id)
-        if (!this.takeSlot(goalId, task.id, reviewing ? 1 : 2, reviewing && this.store.reviewerInfraRetryPending(task.id))) return
+        // A role that continues an interrupted attempt is not new work: it must
+        // not need the work budget the rest of the task depends on.
+        const infrastructure = reviewing
+          ? this.store.reviewerInfraRetryPending(task.id)
+          : this.store.executorInfraRetryPending(task.id)
+        if (!this.takeSlot(goalId, task.id, reviewing ? 1 : 2, infrastructure)) return
         started.add(task.id)
         const taskId = task.id
         const job = (reviewing
@@ -460,9 +465,16 @@ export class LongTermEngine {
       ? (this.store.db.prepare('SELECT failure_kind FROM lt_attempts WHERE id = ?').get(claimed.attemptId) as { failure_kind?: string } | undefined)?.failure_kind
       : undefined
     const infrastructureRecovery = recovering && INFRASTRUCTURE_FAILURE_KINDS.has(String(previousFailure ?? ''))
-    const take = () => {
+    // The work charges this attempt took. A turn that ends in a provider fault
+    // without delivering anything gives them back: the effective work budget
+    // belongs to work that was really done.
+    let workCharges = 0
+    const take = (kind: 'turn' | 'review' = 'turn') => {
       if (unused <= 0) throw new Error('本轮没有剩余预留，不能占用其他任务的预算')
-      this.store.charge(goalId, infrastructureRecovery ? 'infra' : 'work')
+      // Only the executor's own turn can be a runtime continuation. The review
+      // that follows is real work, whatever ended the turn before it.
+      if (kind === 'turn' && infrastructureRecovery) this.store.charge(goalId, 'infra')
+      else { this.store.charge(goalId, 'work'); workCharges += 1 }
       this.store.release(goalId, 1)
       unused -= 1
     }
@@ -475,6 +487,14 @@ export class LongTermEngine {
       if (control) return
       const kind = (error as { failureKind?: 'startup_error' | 'resume_error' | 'api_error' | 'blocked' } | undefined)?.failureKind ?? 'execution_error'
       this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, message, kind)
+      // A provider fault that delivered nothing must not spend the work
+      // budget. A recorded submission is work that was really done, so it
+      // keeps its charge.
+      const delivered = Boolean(this.store.db.prepare('SELECT id FROM lt_submissions WHERE attempt_id = ?').get(claimed.attemptId))
+      if (!delivered && INFRASTRUCTURE_FAILURE_KINDS.has(kind) && workCharges > 0) {
+        this.store.creditWork(goalId, workCharges)
+        workCharges = 0
+      }
     }
     /**
      * The role submitted but the turn did not end normally. The submission stays
@@ -553,7 +573,7 @@ export class LongTermEngine {
       // The turn reached a successful end, so a commit recorded during it may
       // now advance the task.
       this.store.markTurnSucceeded(claimed.attemptId)
-      if (await this.reviewRecordedSubmission(goalId, taskId, claimed.attemptId, model, runId, prompt, reply, () => take())) return
+      if (await this.reviewRecordedSubmission(goalId, taskId, claimed.attemptId, model, runId, prompt, reply, () => take('review'))) return
       const reason = violations.length ? violations.join('；') : 'exit without submission'
       this.store.finishRun(runId, 'failed', reason, runTrace(reply, prompt))
       this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, reason, violations.length ? 'submission_rejected' : 'exit_without_submission')
@@ -652,7 +672,10 @@ export class LongTermEngine {
       if (room() <= 0 || TERMINAL.has(String(this.store.goal(goalId)['status']))) return
       if (!wave.has(task.id) || live.has(task.id) || task.status !== 'in_progress' || !(this.store.needsRecovery(task.id) || this.store.needsPauseResume(task.id))) continue
       if (this.holdForContract(goalId, task.id)) { wave.delete(task.id); continue }
-      if (!this.takeSlot(goalId, task.id, 2)) return
+      // The recovery continues an attempt the provider interrupted, so it is
+      // reserved on the infrastructure allowance. Otherwise a task whose work
+      // budget is nearly spent could not even recover, let alone be reviewed.
+      if (!this.takeSlot(goalId, task.id, 2, this.store.executorInfraRetryPending(task.id))) return
       const taskId = task.id
       const job = this.executeOnce(goalId, taskId, model).then(() => undefined, error => {
         console.error(`longterm recover failed: ${error instanceof Error ? error.message : String(error)}`)

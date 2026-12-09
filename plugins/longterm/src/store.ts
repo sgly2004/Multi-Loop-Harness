@@ -632,6 +632,18 @@ export class LongTermStore {
     this.db.prepare('UPDATE lt_goals SET model_calls = model_calls + 1, work_calls = work_calls + ?, updated_at = ? WHERE id = ?').run(kind === 'work' ? 1 : 0, this.now(), id)
   }
 
+  /**
+   * Give work budget back to calls that delivered no work.
+   *
+   * A turn that ended in a provider fault produced nothing, so it must not
+   * spend the budget the task's real work depends on. The call stays in the
+   * actual count: the money was really spent.
+   */
+  creditWork(id: string, count: number): void {
+    const work = Number(this.goal(id)['work_calls'] ?? 0)
+    this.db.prepare('UPDATE lt_goals SET work_calls = ?, updated_at = ? WHERE id = ?').run(Math.max(0, work - count), this.now(), id)
+  }
+
   reserve(id: string, count: number): boolean {
     const held = this.reserved.get(id) ?? 0
     if (this.callsLeft(id) - held < count) return false
@@ -1781,6 +1793,20 @@ export class LongTermStore {
   reviewerInfrastructureRecovery(attemptId: string): boolean {
     const row = this.db.prepare('SELECT failure_kind, infra_retry_count FROM lt_attempts WHERE id = ? AND role = \'reviewer\'').get(attemptId) as Row | undefined
     return Boolean(row && Number(row['infra_retry_count'] ?? 0) > 0 && INFRASTRUCTURE_FAILURES.has(String(row['failure_kind'] ?? '')))
+  }
+
+  /**
+   * Whether the executor's pending recovery is a runtime fault rather than a
+   * semantic rework.
+   *
+   * A runtime fault continues the attempt the provider interrupted, so it runs
+   * on the infrastructure allowance. A rework is the task's own work and keeps
+   * using the effective work budget.
+   */
+  executorInfraRetryPending(taskId: string): boolean {
+    const row = this.db.prepare(`SELECT status, failure_kind FROM lt_attempts
+      WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
+    return row?.['status'] === 'needs_recovery' && INFRASTRUCTURE_FAILURES.has(String(row['failure_kind'] ?? ''))
   }
 
   reviewerInfraRetryPending(taskId: string): boolean {
