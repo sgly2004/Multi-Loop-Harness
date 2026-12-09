@@ -4,6 +4,8 @@ presentation/node_modules/
 presentation/dist/
 presentation/dist-client/
 .dsh-home/
+.dsh-home-test/
+.dsh-home-story/
 .agents-home/
 .tools/
 workspace/
