@@ -1,6 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $repo = (Get-Location).Path
-$buildRoot = Join-Path $repo 'deepseek-harness/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts'
+$buildRoot = if ($env:DSH_DESKTOP_BUILD_ROOT) {
+  Join-Path $env:DSH_DESKTOP_BUILD_ROOT 'targets/win-x64/unsigned-artifacts'
+} else {
+  Join-Path $repo 'deepseek-harness/apps/desktop/.desktop-build/targets/win-x64/unsigned-artifacts'
+}
 $installers = @(Get-ChildItem -LiteralPath $buildRoot -Filter 'CollWe-*-win-x64-unsigned.exe' -File)
 if ($installers.Count -ne 1) { throw "Expected one unsigned CollWe installer, found $($installers.Count)" }
 $installer = $installers[0]

@@ -1,0 +1,19 @@
+diff --git a/apps/desktop/scripts/desktop-build-paths.mjs b/apps/desktop/scripts/desktop-build-paths.mjs
+index edfd9cd..bce990a 100644
+--- a/apps/desktop/scripts/desktop-build-paths.mjs
++++ b/apps/desktop/scripts/desktop-build-paths.mjs
+@@ -3,7 +3,13 @@
+ import { isAbsolute, join, resolve } from 'node:path'
+ 
+ const APP_ROOT = resolve(import.meta.dirname, '..')
+-const BUILD_ROOT = join(APP_ROOT, '.desktop-build')
++// The build root can be moved to a short directory. On a Windows agent the
++// checkout path is long enough to exceed the path limit of the packaged
++// runtime's own file access; every path derived from this root stays
++// absolute, so moving the root does not change what is built.
++const BUILD_ROOT = process.env.DSH_DESKTOP_BUILD_ROOT?.trim()
++  ? resolve(process.env.DSH_DESKTOP_BUILD_ROOT.trim())
++  : join(APP_ROOT, '.desktop-build')
+ const SUPPORTED_TARGETS = new Set(['mac-arm64', 'mac-x64', 'win-x64'])
+ 
+ /**
