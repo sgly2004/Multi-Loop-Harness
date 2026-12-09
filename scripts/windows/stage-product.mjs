@@ -80,7 +80,17 @@ cpSync(canvas, join(output, 'vendor', 'infinite-canvas'), { recursive: true, der
   const target = join(staged, 'node_modules', '@basketikun', 'infinite-canvas', 'dist', 'index.js')
   const pristine = '4ce1d78dcb857bfedc0ed92e4d3ca924128f4ee8a6b0285c757a5626157dd123'
   const patched = '0fd2f9a17c78ebc50147d951068416b183315015fd37fa1330ed0966e3de3219'
-  const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
+  // The Windows patch tool rewrites the file it touches in text mode, so the
+  // staged copy can differ from the verified artifact by line endings only.
+  // Normalise the bytes back to LF and then compare the exact digest, so the
+  // shipped runtime stays byte-identical to the artifact verified on macOS.
+  const normalize = (file) => {
+    const current = readFileSync(file)
+    const normalized = Buffer.from(current.toString('latin1').replace(/\r\n/g, '\n'), 'latin1')
+    if (!normalized.equals(current)) writeFileSync(file, normalized)
+    return normalized
+  }
+  const digest = (file) => createHash('sha256').update(normalize(file)).digest('hex')
   const before = digest(target)
   if (before !== pristine) {
     if (before !== patched) throw new Error(`Infinite Canvas upstream drifted: ${before}`)

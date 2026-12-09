@@ -25,10 +25,19 @@ if [ ! -f "$target" ]; then
 fi
 
 digest() {
+  # 某些平台上的 patch 以文本模式重写文件，把 LF 变成 CRLF。摘要按归一化后的
+  # 内容计算，因此与在 macOS 上验证过的产物可比。
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
+    tr -d '\r' < "$1" | sha256sum | cut -d' ' -f1
   else
-    shasum -a 256 "$1" | cut -d' ' -f1
+    tr -d '\r' < "$1" | shasum -a 256 | cut -d' ' -f1
+  fi
+}
+
+normalize() {
+  # 把被 patch 工具改成 CRLF 的文件还原成 LF，使产物与验证过的字节一致。
+  if LC_ALL=C grep -q "$(printf '\r')" "$1" 2>/dev/null; then
+    tr -d '\r' < "$1" > "$1.collwe-tmp" && mv "$1.collwe-tmp" "$1"
   fi
 }
 
