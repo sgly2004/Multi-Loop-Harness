@@ -19,13 +19,13 @@
 
 | Issue | 事项 | 档位 | 结论 |
 | --- | --- | --- | --- |
-| #63 | MaaS 账户中心 | 真实宿主通过 | 目录/余额/流水真实返回；登录/密钥/充值 **BLOCKED** |
-| #64 | 统一模型配置 + Seedream/Seedance | **真实生产接口通过** | 图像、视频均拿到真实产物并可下载 |
-| #65 | OpenDesign | 真实宿主通过（项目 CLI） | 项目创建、文件读写、HTML 导出已通过；设计会话续跑、媒体和专业 UI 待验 |
-| #66 | Infinite Canvas | 真实宿主通过 | 固定版服务无界面列出、创建和读取项目；无界面节点修改与生成 **BLOCKED** |
+| #63 | MaaS 账户中心 | 真实宿主通过 | 目录/余额/流水真实返回；登录/密钥/充值 **BLOCKED**；设置页真实路由与模型广场已在真实浏览器逐项操作（§7.2 #1） |
+| #64 | 统一模型配置 + Seedream/Seedance | **真实生产接口通过** | 图像、视频均拿到真实产物并可下载；文本路由 18/18 可路由、真实 Seedream 出图已复现（§7.2 #3） |
+| #65 | OpenDesign | 真实宿主通过（项目 CLI） | 项目创建、文件读写、HTML 导出已通过；宿主侧媒体链路真实出图；上游原生 UI 媒体面板与打包态 PPTX 导出仍 **BLOCKED**（§7.2 #4） |
+| #66 | Infinite Canvas | 真实宿主通过 | 节点修改、工作流与条件写已在真实上游服务通过，运行时地址与关闭恢复可验证；内置 Agent 的统一模型适配仍 **BLOCKED**（§7.2 #5） |
 | #67 | 跨平台运行时 | 真实宿主通过 | 去掉 bash/lsof/nohup 与 `/usr/bin/curl` |
-| #68 | Windows x64 打包与安装冒烟 | 已实现未测试 | 工作流已接入固定版原生打包、静默安装和校验；等待真实 Windows 运行证据 |
-| #70-A | 终止语义 + 恢复预算与退避 | Mock 通过 | longterm 93/93 |
+| #68 | Windows x64 打包与安装冒烟 | 已实现未测试 | 三个根因已修并推送（类型门 / MAX_PATH 短构建根 / 装配摘要行尾），CI run 进行中，**尚无绿色结果**，安装目录完整路径未验（§7.2 #9） |
+| #70-A | 终止语义 + 恢复预算与退避 | Mock 通过 | longterm 121/121，含共享限流、Retry-After 与持续故障边界（§7.2 #7） |
 | #70-B | Task 合同与提交协议 | Mock 通过 | 原生工具接口 fixture 首次 PASS，见 §5 |
 | #70-C | Reviewer 真实观测能力 | 真实宿主通过（文本） | 原生 read 读取实际 CSV，SHA-256 绑定后 PASS；图像绑定 fixture 通过，其余见 §5 |
 | #70-D | Owner 事件队列 drain | 真实宿主通过（批量） | 21/45 条全部确认；故障、并发和重启 fixture 通过，见 §5 |
@@ -222,7 +222,9 @@ node --test 'plugins/super-agent/test/*.test.ts'      #  2 pass
 - 模型广场逐项操作：全部 32 个模型；能力筛选选「图像」后剩 9 个；搜索 `seedream` 后剩 5 个（`seedream-4-5`、`seedream-5-0-flash`、`seedream-5-0-lite`、`seedream-5-0-pro`、`seedream-5-5`）。
 - 价格：真实账号目录**不发布价格**（`/v1/account/catalog/models` 无价格字段，`/v1/account/catalog/pricing`、`/v1/account/pricing`、`/v1/pricing` 等路径实测 404）。界面因此显示「价格 账户目录未提供」，不隐藏也不编造。
 - 参数：来自真实 `/v1/models/{id}/params`，插件在目录读取时按模型补齐（并发 4、10 分钟缓存、失败不影响该模型条目）。实测 `claude-fable-5-2` 13 个参数、`deepseek-v4-flash` 6 个、`gpt-image-2` 9 个。
-- 消费流水：真实账单接口返回 recharge / consume 明细（金额、关联单号、来源、时间），页面提供按类型、关联单号、来源、金额、时间过滤。
+- 消费流水：真实账单接口返回 recharge / consume 明细（金额、关联单号、来源、时间），页面提供按类型、关联单号、来源、金额、时间过滤。实测筛选框输入 `recharge` 后 consume 明细从 19 条降到 0 条、recharge 保留 1 条，清空后恢复。
+- 逐项操作中发现并修复一个真实缺陷：模型页把默认模型显示成目录 UUID（`535bc743-…`），且每行的「默认」徽标拿 id 去比 slug，因而从不出现。修复后默认项显示模型名（DeepSeek V4 Flash），对应行出现「默认」徽标。
+- 宿主账号路由 `/settings/host-account` 单独打开，渲染 DSH 原生账号与登出（账号状态 signed-out），与 CollWe 账户中心互不覆盖。
 
 #### #2 账户与推理 Key 隔离
 

@@ -20,6 +20,21 @@ const CATEGORY_META: { key: ModelCategory; label: string; icon: typeof Cpu; capa
   { key: "video", label: "视频生成模型", icon: Video, capability: "video", hint: "短片和分镜视频生成使用的模型。" },
 ];
 
+/**
+ * The model a category defaults to, read from the unified configuration.
+ *
+ * The default is stored as the catalogue id, so the page shows the model's name
+ * instead of an identifier the user cannot recognise.
+ */
+function defaultModelOf(
+  catalog: { categories?: Record<string, MaasModelEntry[]>, defaults?: Record<string, { model?: string } | undefined> },
+  key: string,
+): MaasModelEntry | undefined {
+  const stored = catalog.defaults?.[key]?.model;
+  if (!stored) return undefined;
+  return (catalog.categories?.[key] ?? []).find(model => model.id === stored || model.slug === stored);
+}
+
 export function ModelSettingsSection() {
   const [catalog, setCatalog] = useState<{
     categories: Record<ModelCategory, MaasModelEntry[]>;
@@ -99,12 +114,15 @@ export function ModelSettingsSection() {
                     description={"默认模型由 CollWe 统一管理，插件直接使用这里的模型，不再各自配置密钥。"}
                     action={
                       <Badge variant="secondary">
-                        {catalog.defaults[meta.key]?.model ?? "未设置"}
+                        {defaultModelOf(catalog, meta.key)?.name ?? catalog.defaults[meta.key]?.model ?? "未设置"}
                       </Badge>
                     }
                   />
                   {(catalog.categories[meta.key] ?? []).map((model: MaasModelEntry) => {
-                    const isDefault = catalog.defaults[meta.key]?.model === model.slug;
+                    // The unified configuration stores the model the catalogue really
+                    // serves, which is its id. A stored slug from an older setup is
+                    // still recognised, so the default badge lands on the right row.
+                    const isDefault = catalog.defaults[meta.key]?.model === model.id || catalog.defaults[meta.key]?.model === model.slug;
                     return (
                       <SettingsItem
                         key={model.id}
