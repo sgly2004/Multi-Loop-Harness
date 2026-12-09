@@ -27,15 +27,17 @@ function json(body: unknown, status = 200): Response {
  * of carrying a route of its own, so a change in the model settings reaches
  * the next design run.
  */
-export function defaultTextRoute(fallback = 'bupt/deepseek-v4-flash'): string {
+export function defaultTextRoute(): string | null {
   const home = process.env.DSH_HOME || ''
-  if (!home) return fallback
+  if (!home) return null
   try {
     const raw = JSON.parse(readFileSync(join(home, 'collwe', 'models.json'), 'utf8')) as { text?: { provider?: string, model?: string } }
     const ref = raw?.text
     if (ref?.provider && ref?.model) return ref.provider + '/' + ref.model
   } catch { /* no host configuration yet */ }
-  return fallback
+  // No hardcoded route: without a configured text model the design run is
+  // refused instead of falling back to a development channel.
+  return null
 }
 
 /**
@@ -141,6 +143,10 @@ export async function apply(ctx: Host, config?: { runtimeMode?: 'development' | 
         if (!PROJECT_OPERATIONS.includes(operation as never)) {
           return { error: '未知操作 ' + operation + '，可用：' + PROJECT_OPERATIONS.join('、') }
         }
+        const route = args.model ? String(args.model) : defaultTextRoute()
+        if (!route) {
+          return { error: 'CollWe 还没有设置默认文本模型，请先在模型设置里选择一个文本模型。' }
+        }
         const plan = projectCommand({
           operation: operation as never,
           projectId: args.projectId ? String(args.projectId) : undefined,
@@ -150,7 +156,7 @@ export async function apply(ctx: Host, config?: { runtimeMode?: 'development' | 
           skill: args.skill ? String(args.skill) : undefined,
           designSystem: args.designSystem ? String(args.designSystem) : undefined,
           message: args.message ? String(args.message) : undefined,
-          model: args.model ? String(args.model) : defaultTextRoute(),
+          model: route,
           runId: args.runId ? String(args.runId) : undefined,
           format: args.format ? String(args.format) : undefined,
         })

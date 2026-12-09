@@ -1129,7 +1129,7 @@ function trackChild(goalId: string, sessionId: string): void {
   liveChildren.set(goalId, set)
 }
 
-const reviewerExclusiveTools = ['longterm_observe', 'longterm_review']
+const reviewerExclusiveTools = ['longterm_observe', 'longterm_review', 'longterm_verify']
 const reviewerToolNames = new Set([...reviewerExclusiveTools, 'read', 'read_image'])
 const restrictedReviewers = new WeakSet<DshAgent>()
 

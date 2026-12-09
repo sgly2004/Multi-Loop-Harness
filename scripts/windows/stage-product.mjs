@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -70,6 +71,25 @@ function copyOpenDesign(path, destination) {
 copyOpenDesign(openDesign, join(output, 'vendor', 'open-design'))
 writeFileSync(join(output, 'open-design-links.json'), JSON.stringify(links))
 cpSync(canvas, join(output, 'vendor', 'infinite-canvas'), { recursive: true, dereference: true })
+// The installed canvas upstream needs the conditional project write and the
+// instance identity. The patch is applied to the staged copy, and the result
+// is checked against the digest the patch produces.
+{
+  const patchFile = join(repository, 'patches', 'infinite-canvas', 'infinite-canvas-1.0.0-collwe-runtime.patch')
+  const staged = join(output, 'vendor', 'infinite-canvas')
+  const target = join(staged, 'node_modules', '@basketikun', 'infinite-canvas', 'dist', 'index.js')
+  const pristine = '4ce1d78dcb857bfedc0ed92e4d3ca924128f4ee8a6b0285c757a5626157dd123'
+  const patched = '0fd2f9a17c78ebc50147d951068416b183315015fd37fa1330ed0966e3de3219'
+  const digest = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
+  const before = digest(target)
+  if (before !== pristine) {
+    if (before !== patched) throw new Error(`Infinite Canvas upstream drifted: ${before}`)
+  } else {
+    execFileSync('patch', ['-p1', '-d', staged, '--no-backup-if-mismatch', '-r', '-'], { input: readFileSync(patchFile), stdio: ['pipe', 'inherit', 'inherit'] })
+  }
+  const after = digest(target)
+  if (after !== patched) throw new Error(`Infinite Canvas runtime patch did not apply: ${after}`)
+}
 mkdirSync(join(output, 'node24'), { recursive: true })
 cpSync(node, join(output, 'node24', 'node.exe'))
 const canvasVersion = JSON.parse(readFileSync(join(canvas, 'node_modules', '@basketikun', 'infinite-canvas', 'package.json'), 'utf8')).version

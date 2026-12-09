@@ -1029,6 +1029,7 @@ function reviewerPrompt(store: LongTermStore, taskId: string, spec: RoleSpec, bo
     boundVersion === currentVersion ? `这份提交绑定合同 v${boundVersion}，按这一版验收。` : `这份提交绑定合同 v${boundVersion}，当前合同已是 v${currentVersion}。不要按新指标给 PASS。`,
     `验收指标：${contract.conflict ? '指标未经 Owner 确认' : metrics.join('；') || '没有单独指标'}`,
     'REVISE 或 REJECT 的每项缺陷都要指出相关的本任务验收指标及实际观察到的事实；不要添加合同或用户要求之外的字段和指标。defects 和 evidence 的条目使用字符串，结构化观察写进 verification。',
+    '可以用 longterm_verify 在提交产物的工作区副本上运行验证命令（例如测试套件、数据复算），命令不经过 shell，被验收的产物不会被改动，结果会记录为与本次提交绑定的观测。命令确实跑不了才用 BLOCKED 并说明缺少的资源。',
     `逐项独立检查任务指标：${JSON.stringify(metrics.map((text, metricIndex) => ({ metricIndex, text, requiresObservation: requiredObservations[metricIndex] })))}。当前提交可观察目标及 longterm_observe 调用参数：${JSON.stringify(calls)}。field 的 artifact 是 fields 中的字段名；text 的 artifact 是绑定产物名。按指标选择适当的观察；使用 longterm_observe 时，在 verification 中关联 metricIndex、observationIds 和具体位置。使用 read/read_image 时，宿主会自动记录与正式产物字节匹配的实际观察，无需重复填写 verification。所有本任务指标都须检查，不得将已列出的任务指标判为不适用。requiresObservation 指定的观测类型不可用时记录 BLOCKED；其他观测不得替代。缺少真实观察不得 PASS。media 仅为技术元数据，不能证明画面、声音或业务质量；无法实际检查时报告能力不足，不要伪装成执行者质量缺陷。`,
     contract.conflict ? '不要用任何一套旧指标判 PASS。要求 Owner 用 longterm_confirm_contract 确认同一份指标。' : '',
     plan ? `验收方案（只用于核验，不能变成新的指标，也不要在 REVISE 里复述完整方案）：${plan}` : '没有单独的验收方案。',

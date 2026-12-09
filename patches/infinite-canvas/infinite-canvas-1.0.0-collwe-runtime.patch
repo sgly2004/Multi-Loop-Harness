@@ -1,0 +1,68 @@
+diff --git a/node_modules/@basketikun/infinite-canvas/dist/index.js b/node_modules/@basketikun/infinite-canvas/dist/index.js
+--- a/node_modules/@basketikun/infinite-canvas/dist/index.js
++++ b/node_modules/@basketikun/infinite-canvas/dist/index.js
+@@ -3853,6 +3853,7 @@
+       STORAGE_WORK_TIME_MISSING: "\u6709\u72EC\u7ACB\u4F5C\u54C1\u7F3A\u5C11\u4FDD\u5B58\u65F6\u95F4\uFF0C\u8BF7\u6253\u5F00\u8BE5\u4F5C\u54C1\uFF0C\u7F16\u8F91\u5E76\u4FDD\u5B58\u540E\u518D\u540C\u6B65\u3002",
+       STORAGE_CHAT_PROJECT_MISSING: "\u6709\u65E7\u4F1A\u8BDD\u5220\u9664\u8BB0\u5F55\u65E0\u6CD5\u786E\u8BA4\u6240\u5C5E\u753B\u5E03\u3002\u8BF7\u4FDD\u7559\u539F\u5DE5\u4F5C\u533A\uFF0C\u5C06\u9700\u8981\u7684\u753B\u5E03\u5BFC\u51FA\u5E76\u5BFC\u5165\u65B0\u5DE5\u4F5C\u533A\u540E\u518D\u540C\u6B65\u3002",
+       STORAGE_CHAT_DELETED: "\u8FD9\u6BB5\u5BF9\u8BDD\u5DF2\u5220\u9664\uFF0C\u8BF7\u65B0\u5EFA\u5BF9\u8BDD\u540E\u7EE7\u7EED\u3002",
++      STORAGE_CONFLICT: "\u753B\u5E03\u9879\u76EE\u5DF2\u88AB\u5176\u4ED6\u4F1A\u8BDD\u66F4\u65B0\uFF0C\u8BF7\u91CD\u65B0\u8BFB\u53D6\u540E\u518D\u8BD5\u3002",
+       WORKSPACE_LOCKED: "\u8FD9\u4E2A\u76EE\u5F55\u5DF2\u88AB\u5360\u7528\uFF0C\u8BF7\u5148\u9000\u51FA\u4F7F\u7528\u5B83\u7684\u672C\u5730\u7A0B\u5E8F\u3002"
+     }[code]);
+     this.code = code;
+@@ -5410,7 +5411,7 @@
+       return this.replace("projects", { key: key2, value: null, deletedAt: deletion.deletedAt ?? (/* @__PURE__ */ new Date()).toISOString() }, clientId);
+     });
+   }
+-  save(collection, key2, value, clientId) {
++  save(collection, key2, value, clientId, expectedUpdatedAt) {
+     if (isBinary(collection)) return Promise.reject(new StorageError("STORAGE_INVALID"));
+     if (collection === "projects" && value === null) return this.deleteProject(key2, {}, clientId);
+     if (collection === "chats") return this.writeChat(key2, value === null ? null : storedChatSyncRecord({ key: key2, value: structuredClone(value) }), clientId).then((record2) => {
+@@ -5422,6 +5423,11 @@
+       if (collection === "projects" && value !== null) {
+         const result2 = canvasDocumentSchema.safeParse(value);
+         if (!result2.success || result2.data.id !== key2) throw new StorageError("STORAGE_INVALID");
++        if (expectedUpdatedAt !== void 0) {
++          const previous = await this.read("projects", key2);
++          const current = previous?.value == null ? void 0 : previous.value.updatedAt;
++          if (current !== expectedUpdatedAt) throw new StorageError("STORAGE_CONFLICT");
++        }
+         value = serializeCanvasDocument(value);
+       } else if (collection === "works" && value !== null) {
+         const work2 = serializeStandaloneWork(key2, value);
+@@ -9677,11 +9683,11 @@
+     res.json(await storage.comparePluginSyncData(req.params.collection.slice("plugin:".length), req.params.domainId, expected, next, clientId));
+   });
+   app.put("/api/storage/:collection/:key", express2.json({ limit: "30mb" }), async (req, res) => {
+-    const parsed = storageWriteSchema.extend({ deletion: projectDeletionSchema.optional() }).safeParse(req.body);
+-    if (!parsed.success) throw new StorageError("STORAGE_INVALID");
+-    const { value, clientId, deletion } = parsed.data;
++    const parsed = storageWriteSchema.extend({ deletion: projectDeletionSchema.optional(), expectedUpdatedAt: z4.string().optional() }).safeParse(req.body);
++    if (!parsed.success) throw new StorageError("STORAGE_INVALID");
++    const { value, clientId, deletion, expectedUpdatedAt } = parsed.data;
+     if (deletion && (req.params.collection !== "projects" || value !== null)) throw new StorageError("STORAGE_INVALID");
+-    const record2 = deletion ? await storage.deleteProject(req.params.key, deletion, clientId) : await storage.save(req.params.collection, req.params.key, value, clientId);
++    const record2 = deletion ? await storage.deleteProject(req.params.key, deletion, clientId) : await storage.save(req.params.collection, req.params.key, value, clientId, expectedUpdatedAt);
+     if (req.params.collection === "chats" && value !== null && req.get("prefer") === "return=minimal") {
+       res.set("x-canvas-updated-at", record2.value.updatedAt).status(204).end();
+     } else res.json(record2);
+@@ -10128,8 +10134,8 @@
+   if (options?.plugins) mountPlugins(app, options.plugins);
+   if (options) mountModels(app, options.storage, options.tasks ?? new ModelTasks(options.storage));
+   if (options) mountWorkspaceConfig(app, options.storage);
+-  app.get("/health", (_req, res) => res.json(session.health()));
+-  app.get("/config", (_req, res) => res.json({ ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, url: config2.url, mcp: config2.mcp }));
++  app.get("/health", (_req, res) => res.json({ ...session.health(), instanceId: process.env.COLLWE_CANVAS_INSTANCE_ID || null, features: { conditionalProjectWrite: true } }));
++  app.get("/config", (_req, res) => res.json({ ok: true, protocolVersion: AGENT_PROTOCOL_VERSION, url: config2.url, mcp: config2.mcp, instanceId: process.env.COLLWE_CANVAS_INSTANCE_ID || null, features: { conditionalProjectWrite: true } }));
+   app.post("/canvas/state", (req, res) => {
+     session.updateState(req.query.clientId, req.body.snapshot, req.body.pluginTools === true);
+     res.json({ ok: true });
+@@ -10173,7 +10179,7 @@
+   app.use((_req, res) => res.status(404).json({ ok: false, error: "\u8BE5\u64CD\u4F5C\u4E0D\u5B58\u5728\u3002" }));
+   app.use((error, req, res, _next) => {
+     logger.error("Canvas MCP request failed", { path: req.path, name: req.body?.name, clientId: req.body?.clientId, error });
+-    if (error instanceof StorageError) return void res.status(400).json({ ok: false, error: { code: error.code, message: error.message } });
++    if (error instanceof StorageError) return void res.status(error.code === "STORAGE_CONFLICT" ? 409 : 400).json({ ok: false, error: { code: error.code, message: error.message } });
+     res.status(500).json({ ok: false, error: /^\/api\/(?:archive|storage|storage-inspection|assets)(?:\/|$)/i.test(req.path) ? { code: "STORAGE_UNAVAILABLE", message: new StorageError("STORAGE_UNAVAILABLE").message } : canvasToolError(error) });
+   });
+   return app;

@@ -107,8 +107,16 @@ if (args.includes('--stdio')) {
       return
     }
     const configured = configuredTextRoute()
-    const requestedProvider = command.model?.provider || configured.provider
-    const model = command.model?.id || configured.model
+    const requestedProvider = command.model?.provider || configured?.provider
+    const model = command.model?.id || configured?.model
+    if (!requestedProvider || !model) {
+      resultFrame(requestId, resumeSessionId || `failed-${requestId}`, false, 'failed', '', {
+        code: 'DSH_MODEL_NOT_CONFIGURED',
+        message: 'CollWe has no default text model configured. Choose a text model in the model settings before running a design generation.',
+      })
+      activeRequestId = ''
+      return
+    }
     const provider = requestedProvider
     const patchDir = join(home, 'open-design', 'data')
     mkdirSync(patchDir, { recursive: true })
@@ -245,7 +253,10 @@ function configuredTextRoute() {
     const ref = raw?.text
     if (ref?.provider && ref?.model) return { provider: ref.provider, model: ref.model }
   } catch { /* the host has no default yet */ }
-  return { provider: 'bupt', model: 'deepseek-v4-flash' }
+  // No hardcoded provider: the design agent runs on the route the host
+  // configured. Without one the run is refused instead of silently using a
+  // development channel the account does not own.
+  return null
 }
 
 function modelPatch(provider, model) {
@@ -303,5 +314,6 @@ function readModels() {
     if (names.get(model.name) > 1) model.name = `${model.name} (${model.id})`
   }
   if (models.length) return models
-  return [{ provider: 'bupt', provider_name: 'BUPT', id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', reasoning_options: [{ id: 'high', name: 'high', default: true }] }]
+  // No invented model: the list is what the host profile really provides.
+  return []
 }

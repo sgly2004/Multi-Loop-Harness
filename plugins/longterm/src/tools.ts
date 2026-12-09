@@ -280,6 +280,28 @@ export function registerLongTermTools(ctx: ToolHost, config: LongTermConfig | un
       }
     },
   }))
+  ctx.tools.register(defineTool({
+    name: 'longterm_verify',
+    description: '独立验收时运行一条验证命令，例如测试套件或数据复算。命令在提交产物的工作区副本上执行，不经过 shell，也不会改动被验收的产物；结果作为与本次提交绑定的观测记录下来。缺少这条能力时不要凭猜测给 PASS。',
+    parameters: {
+      command: { type: 'array', items: { type: 'string' }, required: true, description: '参数数组，第一个是程序名。不使用 shell 语法。' },
+      timeoutMs: { type: 'number' },
+    },
+    output,
+    execute(args, exec) {
+      const session = caller(exec)
+      if (!session) return Promise.resolve({ code: 'AUTH', error: '没有会话' })
+      const command = Array.isArray(args.command) ? args.command.map(String) : []
+      if (!command.length || command.length > 32 || command.some(part => !part || part.includes('\0'))) {
+        return Promise.resolve({ code: 'CONTRACT', error: '验证命令必须是非空的参数数组' })
+      }
+      try {
+        return app.store.verifyFromCaller(session, command, typeof args.timeoutMs === 'number' ? args.timeoutMs : 60_000)
+      } catch (error) {
+        return Promise.resolve({ code: error instanceof LoopError ? error.code : 'ERROR', error: error instanceof Error ? error.message : String(error) })
+      }
+    },
+  }))
   registerContextTools(ctx, defineTool)
   registerMemoryTools(ctx, defineTool)
   registerSecretaryTools(ctx, defineTool)

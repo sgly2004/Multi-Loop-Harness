@@ -7,10 +7,18 @@
  * plugin could not run on an installed copy of the product. The launcher here
  * uses the same runtime the host itself runs on and asks the server whether
  * it is alive over HTTP.
+ *
+ * Every request the host makes goes to the address this launcher actually
+ * started. The instance id written next to the data directory proves that a
+ * request reached the instance this host owns, and a port that another
+ * service already holds is not taken over: the launcher moves to a free port
+ * and reports the address it really uses.
  */
 
 import { spawn, type ChildProcess } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs"
+import { createServer } from "node:net"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -26,15 +34,26 @@ export interface CanvasLauncherConfig {
   port?: number
 }
 
+export interface CanvasHealth {
+  ok?: unknown
+  protocolVersion?: unknown
+  instanceId?: unknown
+  features?: Record<string, unknown>
+}
+
 export interface CanvasStatus {
   state: "stopped" | "starting" | "ready" | "error"
   url: string
   pid: number | null
   error: string
+  /** Identity of the instance this host started. */
+  instanceId: string
+  /** Whether the running upstream supports conditional project writes. */
+  conditionalWrite: boolean
 }
 
 let child: ChildProcess | undefined
-let status: CanvasStatus = { state: "stopped", url: "", pid: null, error: "" }
+let status: CanvasStatus = { state: "stopped", url: "", pid: null, error: "", instanceId: "", conditionalWrite: false }
 
 export function canvasStatus(): CanvasStatus {
   return { ...status }
@@ -58,15 +77,28 @@ export async function serverResponds(url: string, timeoutMs = 2000): Promise<boo
   }
 }
 
-async function canvasHealth(url: string): Promise<boolean> {
+/** Read the health document of a canvas server, or null when it is not one. */
+export async function canvasHealth(url: string, timeoutMs = 2000): Promise<CanvasHealth | null> {
   try {
-    const response = await fetch(url + "/health", { signal: AbortSignal.timeout(2000) })
-    if (!response.ok) return false
-    const health = await response.json() as { ok?: unknown, protocolVersion?: unknown }
-    return health.ok === true && health.protocolVersion === 12
+    const response = await fetch(url + "/health", { signal: AbortSignal.timeout(timeoutMs) })
+    if (!response.ok) return null
+    return await response.json() as CanvasHealth
   } catch {
-    return false
+    return null
   }
+}
+
+/** A port nothing listens on right now. */
+export async function freePort(): Promise<number> {
+  const probe = createServer()
+  await new Promise<void>((resolve, reject) => {
+    probe.once("error", reject)
+    probe.listen(0, "127.0.0.1", resolve)
+  })
+  const address = probe.address()
+  const port = typeof address === "object" && address ? address.port : 0
+  await new Promise<void>(resolve => probe.close(() => resolve()))
+  return port
 }
 
 function readPid(dataDir: string): number {
@@ -77,30 +109,47 @@ function readPid(dataDir: string): number {
   }
 }
 
+function readInstance(dataDir: string): string {
+  try {
+    return readFileSync(join(dataDir, "service.instance"), "utf8").trim()
+  } catch {
+    return ""
+  }
+}
+
 export async function startCanvas(config: CanvasLauncherConfig): Promise<() => void> {
-  const port = config.port ?? CANVAS_PORT
-  const url = "http://127.0.0.1:" + String(port)
   const app = appPath(config)
   const nodeBin = config.nodeBin || process.execPath
   mkdirSync(config.dataDir, { recursive: true })
-  if (await serverResponds(url)) {
-    const health = await canvasHealth(url)
-    publish(health
-      ? { state: "ready", url, pid: readPid(config.dataDir) || null, error: "" }
-      : { state: "error", url, pid: null, error: "端口被其他服务占用" })
-    return stopCanvas
-  }
   if (!existsSync(app)) {
-    publish({ state: "error", url, pid: null, error: "Infinite Canvas 还没有安装到 " + app })
+    publish({ state: "error", url: "", pid: null, error: "Infinite Canvas 还没有安装到 " + app })
     return stopCanvas
   }
+  const instanceId = randomUUID()
+  let port = config.port ?? CANVAS_PORT
+  let url = "http://127.0.0.1:" + String(port)
+
+  // A server this host started before is ours only when it reports the
+  // instance id we wrote next to the data directory. Anything else on the
+  // port is a foreign service: the launcher takes a free port instead.
+  const running = await canvasHealth(url)
+  if (running) {
+    const ours = readInstance(config.dataDir)
+    if (ours && running.instanceId === ours) {
+      publish({ state: "ready", url, pid: readPid(config.dataDir) || null, error: "", instanceId: ours, conditionalWrite: running.features?.conditionalProjectWrite === true })
+      return stopCanvas
+    }
+    port = await freePort()
+    url = "http://127.0.0.1:" + String(port)
+  }
+
   const canvasHome = join(config.dataDir, "home")
   mkdirSync(canvasHome, { recursive: true })
   const preload = fileURLToPath(new URL("./canvas-home.mjs", import.meta.url))
   const out = openSync(join(config.dataDir, "service.log"), "a")
   const proc = spawn(nodeBin, ["--import", preload, app, "serve", "--data-dir", config.dataDir, "--port", String(port)], {
     cwd: config.vendorDir,
-    env: { ...process.env, COLLWE_CANVAS_HOME: canvasHome },
+    env: { ...process.env, COLLWE_CANVAS_HOME: canvasHome, COLLWE_CANVAS_INSTANCE_ID: instanceId },
     detached: false,
     stdio: ["ignore", out, out],
   })
@@ -120,13 +169,14 @@ export async function startCanvas(config: CanvasLauncherConfig): Promise<() => v
     publish({ state: "stopped", pid: null, error: code ? "Infinite Canvas 退出 " + String(code) : "" })
   })
   writeFileSync(join(config.dataDir, "service.pid"), String(proc.pid || ""))
-  publish({ state: "starting", url, pid: proc.pid ?? null, error: "" })
+  writeFileSync(join(config.dataDir, "service.instance"), instanceId)
+  publish({ state: "starting", url, pid: proc.pid ?? null, error: "", instanceId, conditionalWrite: false })
   const until = Date.now() + 20_000
   while (!stopped && child === proc && Date.now() < until) {
-    const ready = await canvasHealth(url)
+    const health = await canvasHealth(url)
     if (stopped || child !== proc) break
-    if (ready) {
-      publish({ state: "ready", url, pid: proc.pid ?? null, error: "" })
+    if (health && health.ok === true && health.protocolVersion === 12) {
+      publish({ state: "ready", url, pid: proc.pid ?? null, error: "", instanceId, conditionalWrite: health.features?.conditionalProjectWrite === true })
       return stopCanvas
     }
     await new Promise(resolve => setTimeout(resolve, 250))

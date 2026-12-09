@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isDeepStrictEqual } from 'node:util'
@@ -74,7 +75,8 @@ export const INFRASTRUCTURE_RETRY_LIMIT = 3
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS lt_reviewer_observations (
   id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, submission_id TEXT NOT NULL,
-  artifact TEXT NOT NULL, sha256 TEXT NOT NULL, kind TEXT NOT NULL
+  artifact TEXT NOT NULL, sha256 TEXT NOT NULL, kind TEXT NOT NULL,
+  detail_json TEXT
 );
 CREATE TABLE IF NOT EXISTS lt_goals (
   id TEXT PRIMARY KEY,
@@ -336,6 +338,7 @@ export class LongTermStore {
       'ALTER TABLE lt_attempts ADD COLUMN cursor_chat_id TEXT',
       'ALTER TABLE lt_task_meta ADD COLUMN resolution_version INTEGER NOT NULL DEFAULT 1',
       'ALTER TABLE lt_submissions ADD COLUMN contract_ok INTEGER NOT NULL DEFAULT 1',
+      'ALTER TABLE lt_reviewer_observations ADD COLUMN detail_json TEXT',
       'ALTER TABLE lt_goals ADD COLUMN dsh_session_id TEXT',
       'ALTER TABLE lt_goals ADD COLUMN dsh_job_id TEXT',
       'ALTER TABLE lt_goals ADD COLUMN dsh_schedule_id TEXT',
@@ -1002,6 +1005,42 @@ export class LongTermStore {
     const id = randomUUID()
     this.db.prepare('INSERT INTO lt_reviewer_observations(id, attempt_id, submission_id, artifact, sha256, kind) VALUES (?, ?, ?, ?, ?, ?)').run(id, String(attempt['id']), String(submission['id']), artifact, result.sha256, kind)
     return { ...result, id, artifact, kind }
+  }
+
+  /**
+   * Run a verification command on a copy of the workspace.
+   *
+   * The reviewer must not be able to change the artifact it reviews, so the
+   * command runs on a copy: the copy carries the submitted bytes and the real
+   * workspace is left alone. The command is an argument list and is not run
+   * through a shell, so it cannot smuggle in a second command. The outcome is
+   * recorded as an observation bound to the submitted artifact, so it cannot
+   * be used to judge a later submission.
+   */
+  async verifyFromCaller(sessionId: string, command: string[], timeoutMs = 60_000): Promise<unknown> {
+    const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id = ? AND role = 'reviewer' AND status = 'running'`).get(sessionId) as Row | undefined
+    if (!attempt) throw new LoopError('AUTH', '只有验收回合可以运行验证命令')
+    const submission = this.submission(String(attempt['submission_id']))
+    if (!submission) throw new LoopError('CONTRACT', '没有可以验证的提交')
+    const meta = this.meta(String(attempt['task_id']))
+    const goal = this.goal(String(meta['long_term_id']))
+    const workspace = String(goal['workspace'])
+    const stamps = submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) as Record<string, string> : {}
+    const bound = Object.entries(stamps).find(([, stamp]) => /^file:([a-f0-9]{64}):/.test(stamp))
+    if (!bound) throw new LoopError('CONTRACT', '这次提交没有绑定文件产物，验证结果无法与提交绑定')
+    const [artifact, stamp] = bound
+    const digest = /^file:([a-f0-9]{64}):/.exec(stamp)?.[1] ?? ''
+    const scratch = join(this.attemptDir(workspace, String(attempt['id'])), 'verify')
+    rmSync(scratch, { recursive: true, force: true })
+    mkdirSync(scratch, { recursive: true })
+    copyWorkspace(workspace, scratch)
+    const run = await runVerification(command, scratch, timeoutMs)
+    const id = randomUUID()
+    this.db.prepare('INSERT INTO lt_reviewer_observations(id, attempt_id, submission_id, artifact, sha256, kind, detail_json) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      id, String(attempt['id']), String(submission['id']), artifact, digest, 'command',
+      JSON.stringify({ command, exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr, timedOut: run.timedOut }),
+    )
+    return { observationId: id, artifact, sha256: digest, kind: 'command', command, exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr, timedOut: run.timedOut }
   }
 
   /** Bind a successful native read result to the submitted bytes, without trusting the caller's description. */
@@ -2658,6 +2697,49 @@ function directoryStamp(path: string): string {
     else hash.update(`${name}:${fileHash(child)}:${info.size}`)
   }
   return `dir:${hash.digest('hex')}:files=${names.length}`
+}
+
+
+const verifySkip = new Set(['.git', '.longterm'])
+
+/** Copy a workspace so a verification command cannot change the real files. */
+function copyWorkspace(source: string, target: string): void {
+  for (const name of readdirSync(source)) {
+    if (verifySkip.has(name)) continue
+    const from = join(source, name)
+    const to = join(target, name)
+    const info = statSync(from)
+    if (info.isDirectory()) {
+      mkdirSync(to, { recursive: true })
+      copyWorkspace(from, to)
+    } else if (info.isFile()) {
+      cpSync(from, to, { dereference: true })
+    }
+  }
+}
+
+/** Run one command in the copy, without a shell, and collect its output. */
+function runVerification(command: string[], cwd: string, timeoutMs: number): Promise<{ exitCode: number | null, stdout: string, stderr: string, timedOut: boolean }> {
+  return new Promise(resolve => {
+    const child = spawn(command[0]!, command.slice(1), { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    const cap = 20_000
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', chunk => { if (stdout.length < cap) stdout += String(chunk) })
+    child.stderr.on('data', chunk => { if (stderr.length < cap) stderr += String(chunk) })
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGTERM') }, Math.max(1000, timeoutMs))
+    child.on('error', error => {
+      clearTimeout(timer)
+      resolve({ exitCode: null, stdout, stderr: stderr + String(error.message), timedOut })
+    })
+    child.on('close', code => {
+      clearTimeout(timer)
+      resolve({ exitCode: code, stdout, stderr, timedOut })
+    })
+  })
 }
 
 function submissionArtifactNames(contract: RoleSpec['outputContract'], body: Record<string, unknown>): string[] {
