@@ -910,6 +910,24 @@ function traceAfter(agent: DshAgent, sessionId: string, before: number): NonNull
 }
 
 /**
+ * The provider limit recorded by the session.
+ *
+ * The runtime reports its own retries with the delay it waited and the status
+ * that caused them. That is the provider's own answer, so it is used instead
+ * of guessing a wait of our own.
+ */
+export function providerLimit(trace: RoleReply['trace']): { retryAfterMs: number, status: number, provider: string } {
+  const events = trace?.telemetry?.events as { type?: string, delayMs?: number, status?: number, provider?: string }[] | undefined
+  const retry = events?.filter(event => event.type === 'llm/retry').at(-1)
+  const end = events?.filter(event => event.type === 'turn/end').at(-1)
+  return {
+    retryAfterMs: Math.max(0, Number(retry?.delayMs ?? 0)),
+    status: Number(end?.status ?? retry?.status ?? 0),
+    provider: String(retry?.provider ?? ''),
+  }
+}
+
+/**
  * Report a role turn that failed for a reason the task loop must act on.
  *
  * A turn that ended normally is a success. Everything else that ends a turn
@@ -934,7 +952,14 @@ function assertSuccessfulTurn(trace: RoleReply['trace'], stopReason?: string): v
   const detail = classifyTermination(trace, stopReason)
   if (isSuccessfulTermination(detail.termination)) return
   if (detail.termination === 'api_error') {
-    throw Object.assign(new Error(terminationMessage(detail)), { failureKind: 'api_error', trace })
+    // A rate limited provider is told to wait, and the wait is shared by every
+    // task on that route, so the limit travels with the failure.
+    const limit = providerLimit(trace)
+    const limited = limit.status === 429 || limit.retryAfterMs > 0
+    throw Object.assign(new Error(terminationMessage(detail)), {
+      failureKind: 'api_error', trace,
+      ...(limited ? { status: limit.status, retryAfterMs: limit.retryAfterMs, rateLimited: true } : {}),
+    })
   }
   if (detail.termination === 'blocked') {
     throw Object.assign(new Error(terminationMessage(detail)), { failureKind: 'blocked', trace })

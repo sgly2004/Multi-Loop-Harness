@@ -64,6 +64,45 @@ const TERMINAL = new Set(['completed', 'exhausted', 'failed', 'cancelled'])
  */
 const INFRASTRUCTURE_FAILURE_KINDS = new Set(['api_error', 'startup_error', 'resume_error'])
 
+/**
+ * The provider limit carried by a failed turn.
+ *
+ * A rate limit belongs to the provider account, not to one task, so the wait
+ * it asks for is shared by every task on that route. The delay comes from the
+ * provider's own answer; a status of 429 marks the fault as a limit even when
+ * the provider did not say how long to wait.
+ */
+export function rateLimitSignal(error: unknown): { retryAfterMs: number, rateLimited: boolean } {
+  const source = error as {
+    retryAfterMs?: number
+    retryAfter?: number | string
+    status?: number
+    statusCode?: number
+    rateLimited?: boolean
+    headers?: Record<string, string | undefined>
+    response?: { headers?: { get?: (name: string) => string | null } }
+  } | undefined
+  if (!source) return { retryAfterMs: 0, rateLimited: false }
+  let retryAfterMs = Number(source.retryAfterMs ?? 0)
+  if (!retryAfterMs && typeof source.retryAfter === 'number') retryAfterMs = source.retryAfter
+  if (!retryAfterMs && typeof source.retryAfter === 'string') retryAfterMs = parseRetryAfter(source.retryAfter)
+  if (!retryAfterMs) {
+    const header = source.headers?.['retry-after'] ?? source.headers?.['Retry-After'] ?? source.response?.headers?.get?.('retry-after')
+    if (typeof header === 'string') retryAfterMs = parseRetryAfter(header)
+  }
+  const status = Number(source.status ?? source.statusCode ?? 0)
+  const rateLimited = Boolean(source.rateLimited) || status === 429 || retryAfterMs > 0
+  return { retryAfterMs: Math.max(0, Math.round(retryAfterMs)), rateLimited }
+}
+
+function parseRetryAfter(value: string): number {
+  const seconds = Number(value)
+  if (Number.isFinite(seconds) && seconds > 0) return Math.round(seconds * 1000)
+  const at = Date.parse(value)
+  if (Number.isNaN(at)) return 0
+  return Math.max(0, at - Date.now())
+}
+
 export class LongTermEngine {
   readonly store: LongTermStore
   readonly logFile: string | undefined
@@ -486,7 +525,7 @@ export class LongTermEngine {
       if (runId) this.store.finishRun(runId, control ?? 'failed', message, runTrace({ text: '', sessionId: '', ...(trace ? { trace } : {}) }, prompt))
       if (control) return
       const kind = (error as { failureKind?: 'startup_error' | 'resume_error' | 'api_error' | 'blocked' } | undefined)?.failureKind ?? 'execution_error'
-      this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, message, kind)
+      this.store.markExitWithoutSubmission(taskId, claimed.attemptId, claimed.sessionId, message, kind, rateLimitSignal(error))
       // A provider fault that delivered nothing must not spend the work
       // budget. A recorded submission is work that was really done, so it
       // keeps its charge.
@@ -819,7 +858,7 @@ export class LongTermEngine {
         if (resumeSessionId && sessionUnavailable(error)) {
           this.store.blockReviewerSessionLost(taskId, bound.attemptId, bound.sessionId, message)
         } else if (kind && INFRASTRUCTURE_FAILURE_KINDS.has(kind)) {
-          const outcome = this.store.markReviewerInfrastructureFailure(taskId, bound.attemptId, bound.sessionId, message, kind as 'api_error' | 'startup_error' | 'resume_error')
+          const outcome = this.store.markReviewerInfrastructureFailure(taskId, bound.attemptId, bound.sessionId, message, kind as 'api_error' | 'startup_error' | 'resume_error', rateLimitSignal(error))
           if (outcome === 'recover') this.armRecovery(goalId, taskId, model)
         } else this.endReviewAttempt(goalId, taskId, bound.attemptId, submissionId)
       }

@@ -253,6 +253,12 @@ CREATE TABLE IF NOT EXISTS lt_wakes (
   long_term_id TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS lt_rate_limits (
+  scope TEXT PRIMARY KEY,
+  until_at INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS lt_decision_history (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   long_term_id TEXT NOT NULL,
@@ -386,6 +392,50 @@ export class LongTermStore {
   close(): void {
     this.db.close()
     this.provider.close()
+  }
+
+  /**
+   * The provider scope a model route belongs to.
+   *
+   * A rate limit belongs to the provider account, not to one task, so the
+   * scope is the provider part of the route. Two tasks on the same provider
+   * wait for the same window instead of each hitting the limit again.
+   */
+  limitScope(route: string): string {
+    const trimmed = route.trim()
+    if (!trimmed) return ''
+    const separator = trimmed.indexOf('/')
+    return separator > 0 ? trimmed.slice(0, separator) : trimmed
+  }
+
+  /** The route the newest attempt of a role ran on. */
+  attemptRoute(taskId: string, role: 'executor' | 'reviewer'): string {
+    const row = this.db.prepare('SELECT model_route FROM lt_attempts WHERE task_id = ? AND role = ? ORDER BY n DESC LIMIT 1').get(taskId, role) as Row | undefined
+    return String(row?.['model_route'] ?? '')
+  }
+
+  /**
+   * Record the provider limit for a route.
+   *
+   * The window belongs to the provider, so every task on that route waits
+   * for it. A longer window replaces a shorter one; the window is never
+   * shortened by a later report.
+   */
+  noteRateLimit(scope: string, untilAt: number, source: string): number {
+    if (!scope || untilAt <= 0) return 0
+    const row = this.db.prepare('SELECT until_at FROM lt_rate_limits WHERE scope = ?').get(scope) as Row | undefined
+    const until = Math.max(Number(row?.['until_at'] ?? 0), untilAt)
+    this.db.prepare(`INSERT INTO lt_rate_limits (scope, until_at, source, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET until_at = excluded.until_at, source = excluded.source, updated_at = excluded.updated_at`).run(scope, until, source, Date.now())
+    this.note('infra.rate_limit', { scope, untilAt: until, source })
+    return until
+  }
+
+  /** When the shared limit of a route expires, or 0 when the route is free. */
+  rateLimitUntil(scope: string): number {
+    if (!scope) return 0
+    const row = this.db.prepare('SELECT until_at FROM lt_rate_limits WHERE scope = ?').get(scope) as Row | undefined
+    return Number(row?.['until_at'] ?? 0)
   }
 
   note(type: string, detail: unknown): void {
@@ -1756,7 +1806,7 @@ export class LongTermStore {
     return undefined
   }
 
-  markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交', failureKind: 'exit_without_submission' | 'execution_error' | 'submission_rejected' | 'startup_error' | 'resume_error' | 'api_error' | 'blocked' = 'exit_without_submission'): 'recover' | 'blocked' {
+  markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交', failureKind: 'exit_without_submission' | 'execution_error' | 'submission_rejected' | 'startup_error' | 'resume_error' | 'api_error' | 'blocked' = 'exit_without_submission', options: { retryAfterMs?: number, rateLimited?: boolean } = {}): 'recover' | 'blocked' {
     const attempt = this.attempt(attemptId)
     if (String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '会话不匹配')
     const control = this.controlDisposition(taskId, attemptId)
@@ -1780,7 +1830,15 @@ export class LongTermStore {
       // role. Only a repeated fault waits, and that wait runs on the wall clock
       // rather than on the business clock the store injects: a frozen test
       // clock must not park a task in recovery forever.
-      const retryAt = infrastructure && used > 0 ? Date.now() + infraRetryDelayMs(used) : 0
+      let retryAt = infrastructure && used > 0 ? Date.now() + infraRetryDelayMs(used) : 0
+      if (infrastructure && options.rateLimited) {
+        // The provider is limiting this route. The wait it asks for is shared
+        // by every task on that provider, and it is never shorter than the
+        // local backoff, so a rate-limited provider is not asked again early.
+        const asked = Math.max(0, options.retryAfterMs ?? 0)
+        const until = this.noteRateLimit(this.limitScope(this.attemptRoute(taskId, 'executor')), Date.now() + asked, reason)
+        retryAt = Math.max(retryAt, until)
+      }
       this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', ${counter} = ?, retry_at = ?, ended_at = NULL WHERE id = ?`).run(used + 1, retryAt, attemptId)
       this.note(infrastructure ? 'task.infra_retry' : 'task.recover', { taskId, attemptId, reason, failureKind, [infrastructure ? 'infraRetry' : 'recovery']: used + 1, afterSubmission: committed })
       return 'recover'
@@ -1867,7 +1925,11 @@ export class LongTermStore {
     if (!pending) return false
     const recovery = this.db.prepare(`SELECT status, retry_at FROM lt_attempts
       WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? ORDER BY n DESC LIMIT 1`).get(taskId, String(pending['id'])) as Row | undefined
-    if (recovery?.['status'] === 'needs_recovery') return Number(recovery['retry_at'] ?? 0) <= Date.now()
+    if (recovery?.['status'] === 'needs_recovery') {
+      if (Number(recovery['retry_at'] ?? 0) > Date.now()) return false
+      // The provider limit is shared, so the review waits for it as well.
+      return this.rateLimitUntil(this.limitScope(this.attemptRoute(taskId, 'reviewer'))) <= Date.now()
+    }
     if (recovery?.['status'] === 'infra_blocked' || recovery?.['status'] === 'session_lost') return false
     if (recovery?.['status'] === 'authorized_retry') return true
     return this.reviewerFailures(taskId, String(pending['id'])) < 2
@@ -1882,16 +1944,23 @@ export class LongTermStore {
   needsRecovery(taskId: string): boolean {
     const row = this.db.prepare(`SELECT status, retry_at FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
     if (row?.['status'] !== 'needs_recovery') return false
-    return Number(row['retry_at'] ?? 0) <= Date.now()
+    if (Number(row['retry_at'] ?? 0) > Date.now()) return false
+    // The provider is still limiting this route, so the task waits even though
+    // its own backoff is over. The wait costs no budget.
+    return this.rateLimitUntil(this.limitScope(this.attemptRoute(taskId, 'executor'))) <= Date.now()
   }
 
   /** When the pending recovery may run, or 0 when nothing is waiting. */
   recoveryRetryAt(taskId: string): number {
     const pendingReviewer = this.pendingReviewerRecovery(taskId)
-    if (pendingReviewer) return Number(pendingReviewer['retry_at'] ?? 0)
+    if (pendingReviewer) {
+      const reviewerScope = this.limitScope(this.attemptRoute(taskId, 'reviewer'))
+      return Math.max(Number(pendingReviewer['retry_at'] ?? 0), this.rateLimitUntil(reviewerScope))
+    }
     const row = this.db.prepare(`SELECT status, retry_at FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
     if (row?.['status'] !== 'needs_recovery') return 0
-    return Number(row['retry_at'] ?? 0)
+    const scope = this.limitScope(this.attemptRoute(taskId, 'executor'))
+    return Math.max(Number(row['retry_at'] ?? 0), this.rateLimitUntil(scope))
   }
 
   /** Whether an attempt is still waiting to be recovered, whatever the backoff says. */
@@ -1929,7 +1998,7 @@ export class LongTermStore {
     this.enqueue(goalId, 'reviewer.blocked', { taskId, submissionId: attempt['submission_id'], reason }, `review-session-blocked:${attemptId}`)
   }
 
-  markReviewerInfrastructureFailure(taskId: string, attemptId: string, sessionId: string, reason: string, failureKind: 'api_error' | 'startup_error' | 'resume_error'): 'recover' | 'blocked' {
+  markReviewerInfrastructureFailure(taskId: string, attemptId: string, sessionId: string, reason: string, failureKind: 'api_error' | 'startup_error' | 'resume_error', options: { retryAfterMs?: number, rateLimited?: boolean } = {}): 'recover' | 'blocked' {
     const attempt = this.attempt(attemptId)
     if (String(attempt['role']) !== 'reviewer' || String(attempt['task_id']) !== taskId || String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '验收会话不匹配')
     const control = this.controlDisposition(taskId, attemptId)
@@ -1937,7 +2006,14 @@ export class LongTermStore {
     this.db.prepare('UPDATE lt_attempts SET turn_succeeded = 0, failure_kind = ? WHERE id = ?').run(failureKind, attemptId)
     const used = Number(attempt['infra_retry_count'] ?? 0)
     if (used < INFRASTRUCTURE_RETRY_LIMIT && this.provider.getTask(taskId).status === 'in_review') {
-      const retryAt = used > 0 ? Date.now() + infraRetryDelayMs(used) : 0
+      let retryAt = used > 0 ? Date.now() + infraRetryDelayMs(used) : 0
+      if (options.rateLimited) {
+        // The limit belongs to the provider, so the wait applies to the whole
+        // route and not only to the reviewer turn that hit it.
+        const asked = Math.max(0, options.retryAfterMs ?? 0)
+        const until = this.noteRateLimit(this.limitScope(this.attemptRoute(taskId, 'reviewer')), Date.now() + asked, reason)
+        retryAt = Math.max(retryAt, until)
+      }
       this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', infra_retry_count = ?, retry_at = ?, ended_at = NULL WHERE id = ?`).run(used + 1, retryAt, attemptId)
       this.note('reviewer.infra_retry', { taskId, submissionId: attempt['submission_id'], attemptId, reason, failureKind, infraRetry: used + 1 })
       return 'recover'
