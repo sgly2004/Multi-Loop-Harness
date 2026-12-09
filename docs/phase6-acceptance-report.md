@@ -228,7 +228,7 @@ node --test 'plugins/super-agent/test/*.test.ts'      #  2 pass
 
 #### #2 账户与推理 Key 隔离
 
-- 代码：store 增加 `MAAS_KEY_OWNER_KEY` / `STANDALONE_KEY_OWNER`，登录丢弃他账户 Key、认领 standalone Key，退出清 Key + 默认模型 + 目录缓存；测试 `collwe-account-isolation.test.ts`（18 项通过）。
+- 代码：store 增加 `MAAS_KEY_OWNER_KEY` / `STANDALONE_KEY_OWNER`，登录丢弃他账户 Key、认领 standalone Key，退出清 Key + 默认模型 + 目录缓存；测试 `collwe-account-isolation.test.ts` 三条（登出清 Key 与默认模型、登录新账户不沿用旧账户 Key、没有默认媒体模型时明确报错），`plugins/collwe-models` 套件 20/20 通过。
 - 真实宿主：`GET /api/collwe/maas/session` 返回 `{"apiKeyBound":true,"signedIn":false,"provider":"collwe"}`；浏览器账户中心显示 Key 已绑定且无明文。
 - 仍需外部条件：用两个真实测试账号验证「不串账」与「退出后 Key 被清」，需要用户本人的短信验证码登录，未伪造。
 
