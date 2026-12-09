@@ -81,6 +81,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Shell patch does not apply' }
           git apply ../patches/deepseek-harness/collwe-shell.patch
           if ($LASTEXITCODE -ne 0) { throw 'Shell patch failed' }
+          git apply --check ../patches/deepseek-harness/dsh-ui-sidebar-layout-mock.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Sidebar layout mock patch does not apply' }
+          git apply ../patches/deepseek-harness/dsh-ui-sidebar-layout-mock.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Sidebar layout mock patch failed' }
           node ../scripts/windows/prepare-desktop.mjs .
           if ($LASTEXITCODE -ne 0) { throw 'Desktop preparation failed' }
       - name: Install creative runtimes
