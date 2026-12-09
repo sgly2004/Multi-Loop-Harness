@@ -148,7 +148,7 @@ try {
     status = board?.goal?.status ?? 'unknown'
     if (['completed', 'failed', 'cancelled', 'exhausted'].includes(status)) break
   }
-  result = { goalId, status, elapsedSeconds: Date.now() - startedAt, board }
+  result = { goalId, status, elapsedSeconds: Math.round((Date.now() - startedAt) / 1000), board }
   writeFileSync(join(trial, 'collwe-result.json'), JSON.stringify(result, null, 2))
   console.log(JSON.stringify({ goalId, status, elapsedSeconds: result.elapsedSeconds }))
 } finally {
