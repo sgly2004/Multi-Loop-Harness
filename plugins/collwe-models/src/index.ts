@@ -56,13 +56,14 @@ import {
   readDefaults,
   setDefault,
   writeCachedCatalog,
+  writeDefaults,
   type MaasAccountState,
   type ModelCategory,
   type ModelRef,
 } from './store.ts'
 
 export const name = '@local/dsh-collwe-models'
-export const inject = ['connection', 'tools', 'credentials']
+export const inject = ['connection', 'tools', 'credentials', 'piAiProviders']
 
 /** The provider route the native DSH text models of MaaS are served under. */
 export const MAAS_PROVIDER = 'collwe'
@@ -337,6 +338,20 @@ async function unifiedCatalog(ctx: PluginContext): Promise<{ categories: Record<
   // A model is only offered as available when a call can reach it.
   const routed = new Set(state?.routed ?? [])
   for (const model of categories.text) model.routable = routed.has(model.id)
+  // A default that names a model the real catalog does not serve would send
+  // every call to a route that does not exist. The catalog ids are what the
+  // route serves; the earlier static registration used slugs, so a slug is
+  // pointed at the model the catalog really has.
+  for (const category of MODEL_CATEGORIES) {
+    const ref = defaults[category]
+    if (!ref) continue
+    const models = categories[category]
+    if (models.some(model => model.id === ref.model)) continue
+    const bySlug = models.find(model => model.slug === ref.model)
+    if (!bySlug) continue
+    defaults[category] = { provider: ref.provider, model: bySlug.id }
+  }
+  writeDefaults(defaults)
   return { categories, defaults: defaults as Record<string, ModelRef | undefined>, provider: MAAS_PROVIDER, providerLabel: MAAS_PROVIDER_LABEL }
 }
 
