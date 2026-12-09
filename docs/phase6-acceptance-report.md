@@ -1,7 +1,7 @@
 # 阶段六统一验收报告（CollWe 产品化）
 
-> 生成时间：2026-12-08 · 分支 `feature/phase6-collwe-product` · 基线 `origin/main` @ `85024cf`
-> 关联 Issue：#63 / #64 / #65 / #66 / #67 / #68 / #70（及其 A–E 分项）、#56
+> 生成时间：2026-12-08，独立审计复核追加于 2026-12-09（见 §7）· 分支 `feature/phase6-collwe-product` · 基线 `origin/main` @ `85024cf`
+> 关联 Issue：#62 / #63 / #64 / #65 / #66 / #67 / #68 / #70（及其 A–E 分项）、#56
 > 配套交接文档：[`docs/phase6-collwe-handoff.md`](./phase6-collwe-handoff.md)
 
 ## 0. 验收分级口径
@@ -182,10 +182,132 @@ node --test 'plugins/super-agent/test/*.test.ts'      #  2 pass
 
 `plugins/infinite-canvas/test/real-server.test.ts` 在随机回环端口启动固定版 1.0.0，连接数 0、没有打开画布页面，创建并随后独立读取两个真实项目。启动前后的用户全局 Canvas MCP 配置哈希一致。上游项目写入缺少条件更新，通用 MCP 节点和工作流操作仍依赖已打开的画布；内置 Agent 的统一路由需继续补齐。
 
+## 7. 独立审计 10 项复核（2026-12-09）
+
+> 复核对象：审计提出的 10 项剩余工作。本节只写本轮**新产生**的证据；上文 §1–§6 的旧结论仍然有效，除非本节明确改写。
+> 本轮提交：`21d8c64`（Windows 画布运行时摘要归一化）、`fcf1de5`（提供方限流共享）、`b27388b`（设置页真实价格/参数/筛选 + OpenDesign 不再拖垮宿主）。
+
+### 7.0 四档口径与本报告六档的对应
+
+| 审计口径 | 含义 | 本报告对应档位 |
+| --- | --- | --- |
+| 脚本模型 | 用脚本化模型/替身跑通自动化测试 | Mock 通过 |
+| 真实模型 | 真实模型回合，但调用面是本机或夹具 | 真实宿主通过（模型回合） |
+| 真实生产接口 | 打到真实 MaaS 生产接口并拿到真实产物 | 真实生产接口通过 |
+| 真实 Windows 安装环境 | 在真实 Windows 安装目录里启动并走完整路径 | Windows 安装通过 |
+
+### 7.1 结论速览
+
+| # | 审计项 | 本轮结果 | 档位 |
+| --- | --- | --- | --- |
+| 1 | 设置页真实路由、价格/参数/消费筛选 | 真实浏览器逐项操作通过；价格如实标注目录未提供 | 真实生产接口 + 真实宿主 |
+| 2 | 账户与推理 Key 隔离 | 宿主端点与界面均确认绑定与脱敏；双账户互不串账待用户本人账号 | 真实宿主 + 单元测试 |
+| 3 | 统一模型配置与真实路由 | 18/18 文本模型可路由；真实 Seedream 出图成功 | 真实生产接口 |
+| 4 | OpenDesign 接入 Seedream/Seedance | 宿主侧媒体链路真实出图；上游原生 UI 媒体面板未接 | 部分真实生产接口 / 上游部分 BLOCKED |
+| 5 | Infinite Canvas 服务端操作与统一模型适配 | 真实上游服务的节点/工作流/条件写通过；内置 Agent 的统一模型适配未做 | 真实宿主（真实上游） |
+| 6 | Reviewer 安全隔离观测 | 新增绑定提交的 `longterm_verify`，真实模型回合里正负样本都跑过 | 真实模型 |
+| 7 | Executor 恢复预算、限流与持续故障 | 共享限流 + Retry-After + 持续故障边界，121/121 | 脚本模型 |
+| 8 | 真实地址、端口冲突、关闭恢复、写作插件移除 | 画布三态通过；写作插件从既有 Profile 移除后历史数据逐字节不变 | 真实宿主 |
+| 9 | Windows GitHub Actions 安装包与安装目录验证 | 根因连修三次，新 run 进行中，尚无绿色结果 | 未通过（BLOCKED） |
+| 10 | 真实模型 LATTE Debug Sprint 配对试跑 | CollWe 外部评分 33/33，LATTE 0 通过并 1 个收集错误 | 真实模型 |
+
+### 7.2 逐项证据
+
+#### #1 设置页真实路由与模型广场
+
+- 代码：`1b54409`（路由）+ `b27388b`（参数补齐、价格如实显示）。
+- 真实环境：隔离宿主 `3195`（Profile `verify`，插件链接到本仓库），浏览器打开 `http://127.0.0.1:3195/#/settings/account`。
+- 账户路由渲染的是 **MaaS 账户中心**：用户 ID / 手机号 / 推理 API Key（显示「已绑定，调用 MaaS 模型时由宿主使用」，前端拿不到明文）/ 登录 / 绑定推理密钥，五个页签：模型广场、余额与充值、消费流水、API 与密钥。宿主账号仍在自己的路由 `/settings/host-account`。
+- 模型路由渲染的是 **CollWe 模型设置**：文本 / 图像生成 / 视频生成三个类别页签，默认模型取统一目录，逐模型列出「N 个参数」与「设为默认」。
+- 模型广场逐项操作：全部 32 个模型；能力筛选选「图像」后剩 9 个；搜索 `seedream` 后剩 5 个（`seedream-4-5`、`seedream-5-0-flash`、`seedream-5-0-lite`、`seedream-5-0-pro`、`seedream-5-5`）。
+- 价格：真实账号目录**不发布价格**（`/v1/account/catalog/models` 无价格字段，`/v1/account/catalog/pricing`、`/v1/account/pricing`、`/v1/pricing` 等路径实测 404）。界面因此显示「价格 账户目录未提供」，不隐藏也不编造。
+- 参数：来自真实 `/v1/models/{id}/params`，插件在目录读取时按模型补齐（并发 4、10 分钟缓存、失败不影响该模型条目）。实测 `claude-fable-5-2` 13 个参数、`deepseek-v4-flash` 6 个、`gpt-image-2` 9 个。
+- 消费流水：真实账单接口返回 recharge / consume 明细（金额、关联单号、来源、时间），页面提供按类型、关联单号、来源、金额、时间过滤。
+
+#### #2 账户与推理 Key 隔离
+
+- 代码：store 增加 `MAAS_KEY_OWNER_KEY` / `STANDALONE_KEY_OWNER`，登录丢弃他账户 Key、认领 standalone Key，退出清 Key + 默认模型 + 目录缓存；测试 `collwe-account-isolation.test.ts`（18 项通过）。
+- 真实宿主：`GET /api/collwe/maas/session` 返回 `{"apiKeyBound":true,"signedIn":false,"provider":"collwe"}`；浏览器账户中心显示 Key 已绑定且无明文。
+- 仍需外部条件：用两个真实测试账号验证「不串账」与「退出后 Key 被清」，需要用户本人的短信验证码登录，未伪造。
+
+#### #3 统一模型配置与真实路由
+
+- 修复两个真实缺陷：① 插件 `inject` 漏了 `piAiProviders`，原生路由从未注册，18 个文本模型全部 `routable:false`；② 默认模型仍是旧静态 slug，指向目录里不存在的路由。修复后真实宿主 **18/18 文本模型可路由**，默认文本模型为 `535bc743-b3f2-4a05-9995-2304cfcca98d`（DeepSeek V4 Flash）。
+- 真实目录：32 个模型（18 文本 / 9 图像 / 5 视频），默认图像 `seedream-5-0-flash`、默认视频 `seedance-2-0-mini`。
+- 真实生产接口：经宿主提交一次 Seedream 图像生成 → `taskId=e3dbe0d5-7acb-4b30-a6a0-7b4e77c9db1f`，状态 `queued → processing → done`，返回真实火山引擎图片地址；同一账号凭据可查询该任务状态。
+- 媒体不再隐式付费：没有配置默认媒体模型时报「还没有设置默认图像/视频模型」，不替用户选付费模型。
+- 未做：真实文本调用（会真实计费）本轮未执行；#63 的短信登录、API Key 创建/删除、充值下单仍需用户本人。
+
+#### #4 OpenDesign 接入 Seedream/Seedance
+
+- 已做：插件 `ensureHeadlessProfile()` 把 `@local/dsh-collwe-models` 装进 OpenDesign 的 headless Profile，设计 Agent 因此拿到宿主托管的 Seedream/Seedance 工具与统一文本模型；上游 BUPT 硬编码回退删除 3 处（`src/index.ts` 的 `defaultTextRoute()`、`bin/dsh-open-design.mjs` 的 `configuredTextRoute()` 与 `readModels()`），没有默认文本模型时明确报错。
+- 已做（宿主健壮性）：OpenDesign 源码目录缺失时，插件不再把整个宿主拖垮，改为发布错误状态。真实宿主 `3195`（使用本仓库插件）启动日志中不再出现 `ENOENT ... layout.tsx` 崩溃；旧副本仍会崩溃，说明修复确实生效。
+- 真实生产接口：同 #3 的 Seedream 出图即 OpenDesign 设计会话可调用的同一条宿主媒体链路。
+- 未做（BLOCKED）：上游 `nexu-io/open-design@2fadcd53` 的原生 UI 媒体面板与 Agent 内部媒体工具仍走它自己的 provider；接 Seedream/Seedance 需要维护上游补丁并重建 Web/daemon，本轮没有产出该补丁，也没有在本地构建出打包态 OpenDesign 运行时，因此「真实设计生成 + 项目修订 + PPTX 导出」未重新验证。
+
+#### #5 Infinite Canvas 服务端操作与统一模型适配
+
+- 已做：维护可复现上游补丁 `patches/infinite-canvas/infinite-canvas-1.0.0-collwe-runtime.patch`（条件写 + 实例标识）；插件侧 `project-ops.ts` 支持 `update/addNode/updateNode/deleteNode/delete/applyOps/generationFlow`，条件写按读到的 `updatedAt` 提交、冲突 409 明确报错；MCP 经 `POST /mcp` 调 `canvas_apply_ops` / `canvas_create_generation_flow`。
+- 真实上游验证（`plugins/infinite-canvas/test/real-upstream-ops.test.ts`）：`/health` 报告 `instanceId` 与 `features.conditionalProjectWrite:true`；节点写入成功；过期版本写入被拒 409；MCP 批量操作返回结果；关闭后端口不响应；重启后是新实例且项目数据仍在。
+- 未做（BLOCKED）：原生 ToolLoopAgent 与文本/图像/视频节点的统一模型适配未实现，上游 MCP 工具仍使用画布自己的 provider。
+
+#### #6 Reviewer 安全隔离下的观测能力
+
+- 新增 `longterm_verify` 工具：验收者在**提交产物的工作区副本**上运行一条命令（参数数组、`execFile`、不经 shell），结果作为与提交绑定的观测入库（`lt_reviewer_observations.detail_json`）；`host.ts` 把它列入 `reviewerExclusiveTools`，执行者会话被拒；验收提示词同步说明用法。
+- 测试 `plugins/longterm/test/issue70-reviewer-verify.test.ts` 三条：正样本在副本执行且产物不变；负样本失败命令如实记录 `exitCode=1`；角色隔离用例中执行者会话被 AUTH 拒绝。
+- 真实模型证据（#10 试跑）：Reviewer 曾两次返回 BLOCKED，理由是「缺少可执行命令的 Shell 环境，无法运行 python3 -m pytest」；执行者补交 `pytest_output_raw` / `pytest_summary` 后 Reviewer PASS。该缺口随后由 `longterm_verify` 覆盖，而不是给 Reviewer 开放任意 shell。
+- 未做（BLOCKED）：PPT 渲染、视频画面检查、浏览器验证仍只能通过 `longterm_verify` 执行命令间接完成，没有做成独立观测类型；上游原生 PPT/视频/浏览器通道未接入。
+
+#### #7 Executor 恢复预算边界、限流与持续故障
+
+- 已有：`4a6251b` 让基础设施恢复走独立额度，`issue70-recovery-budget.test.ts` 覆盖「剩余工作预算只有一次」的边界。
+- 本轮新增（`fcf1de5`）：提供方限流按**提供方**而非单个任务记账——新增 `lt_rate_limits` 表，`Retry-After` 由宿主从 DSH 自己上报的 `llm/retry` 事件（`delayMs`）与 `turn/end` 状态读取，限流窗口对同一提供方上的所有任务生效（`needsRecovery` / `canRetryReview` / `recoveryRetryAt` 都读同一窗口）。
+- 边界用例（`plugins/longterm/test/issue70-rate-limit.test.ts`，6 条）：首次 API 失败不消耗有效工作预算；提供方要求的等待被遵守且记在提供方上；同一提供方的另一个任务必须等窗口结束；验收侧同样共享窗口；持续故障停在 `infra_blocked` 而不是空转；提供方恢复后任务自己走完且等待不计有效工作预算。
+- longterm 测试从 115 升到 **121 全通过**。
+- 档位说明：本轮限流是脚本模型注入的故障信号，**没有**对真实提供方打 429。
+
+#### #8 真实运行时地址、端口冲突、关闭恢复与写作插件移除
+
+- 画布：`canvasStatus().url` 返回真实地址；端口冲突自动换端口且不抢占；关闭后端口不再响应，重启是新实例且项目数据仍在；实例归属靠 `/health` 的 `instanceId` 与 `features.conditionalProjectWrite` 判定。
+- 写作插件移除（真实 Profile）：隔离 Home `.dsh-home-story`，Profile `story` 先带 `@oh-story/dsh` 与 `@local/dsh-story-library` 启动，浏览器侧栏出现「写作」；随后从**既有 Profile** 中移除这两个包（bundles、dependencies、node_modules 链接），重新启动：
+  - 启动诊断 **0 个失败插件**，界面正常；
+  - 侧栏不再出现「写作」，「设计」「无限画布」等其余入口不受影响；
+  - 历史数据逐字节不变：工作区产物 `ws1/submission.json` 的 sha256 前后同为 `c3ddaaa8bb9d040e27541c2ac2feb9f69c3425c369cf6143d295bc2a1f092be2`，`storages/workspace.json` 同为 `52d94691f9121ebeaf46a690f0298ea3cf54c9cdebc1240b76c9afb6a143d67d`，75 个会话投影缓存文件全部保留。
+
+#### #9 Windows GitHub Actions 完整安装包
+
+- 连续失败与根因推进：类型门 → 打包态运行时冒烟（Windows MAX_PATH 致 lxml `_elementpath` DLL 加载失败）→ 装配阶段画布运行时摘要不符。
+- 第三个根因已定位并修复（`21d8c64`）：Windows 上的 GNU `patch` 以文本模式重写文件，把 LF 变成 CRLF，摘要由 `0fd2f9a1…` 变成 `28b4a41d…`。本地按 CRLF 复算与 CI 的失败摘要**完全一致**，据此把装配与校验改成先归一化行尾再比对严格摘要，使出货产物与在 macOS 上验证过的字节一致。
+- 状态：run `48239040067`（`21d8c64`）进行中，**尚无绿色 run**，因此「安装包实际启动并走账户/统一模型/真实 Session/Task/Reviewer/两个创作插件」仍未取得证据，档位记为未通过，不用「已产出 exe」冒充安装通过。
+
+#### #10 真实模型 LATTE Debug Sprint 配对试跑
+
+- 固定条件：LATTE 官方 `tasks/debug_sprint`（33 个测试）、同一模型（DeepSeek V4 Flash 经 BUPT 网关）、同一外部评分器；基线 10/33。
+- CollWe 侧（真实宿主）：Owner 建任务 → 执行者真实跑 pytest 修掉 8 个 bug → Reviewer 两次 **BLOCKED**（缺可执行命令的 Shell 环境）→ 执行者补交 `pytest_output_raw` / `pytest_summary` → Reviewer **PASS** → Owner 收束（里程碑 1、地图修订 3）。**外部评分 33/33 通过**；墙钟约 822.7 s；模型响应 Owner 31 / Executor 28 / Reviewer 17；token（输入/缓存读/输出）Owner 46,164 / 1,434,112 / 34,101，Executor 84,541 / 701,184 / 14,651，Reviewer 45,291 / 232,960 / 19,674；事件式 Owner 唤醒 0 次；路线变更 0 次（BLOCKED 在任务层解决）。
+- LATTE 侧：Lead 正确分解为 8 个任务，但 1 teammate / 3 轮只做了第 1 个任务，并把 `signal_toolkit.py` 改成只剩 `zero_crossings`；内部 `run_tests` 返回码 2（收集错误）。**外部评分 0 通过 / 1 个收集错误**；墙钟 117.7 s；输入 34,381、输出 15,712；tasks_done 0/8。
+- 口径：单任务、小预算、框架机制不同，**不据此比较效率**，只报告「同一任务上 CollWe 达全部测试通过、LATTE 未交付可用产物」。
+
+### 7.3 本轮仍未完成（逐项对账）
+
+| # | 仍未完成的部分 | 原因 |
+| --- | --- | --- |
+| 2 | 两个真实测试账号的互不串账、退出清 Key | 需要用户本人短信验证码登录 |
+| 3 | 真实文本调用（计费）、Key 创建/删除、充值下单 | 需要用户本人账号与授权 |
+| 4 | OpenDesign 原生 UI 媒体面板、Agent 内部媒体工具接 Seedream/Seedance；打包态设计生成与 PPTX 导出 | 上游固定版需补丁 + 重建，本地无打包态运行时 |
+| 5 | 原生 ToolLoopAgent 与文本/图像/视频节点的统一模型适配 | 上游 MCP 工具自带 provider，需上游改动 |
+| 6 | PPT 渲染 / 视频画面 / 浏览器验证的独立观测类型 | 目前只能经 `longterm_verify` 执行命令间接完成 |
+| 7 | 真实提供方 429 的限流证据 | 本轮为脚本模型注入 |
+| 9 | Windows 安装包在安装目录的完整路径验证 | CI 尚无绿色 run |
+| — | 真实 Windows 机器的 GUI 截图与操作记录 | 依赖用户设备 |
+
 ## 6. 本轮明确没有做的事
 
 - 没有把任何 BLOCKED 项用 Mock 冒充成通过。
 - 没有创建新 Agent、胶水 Agent、平行项目数据库、重复模型配置或重复调度系统。
 - 没有把 MaaS Key、账户 JWT 或用户私人会话写进仓库、日志、Issue 或本文档。
 - 没有改动开发者本地工作区之外的任何生产状态；写操作一律未执行。
+- 没有把本轮 CI 产出的安装包当成「Windows 安装通过」；安装目录里的完整路径尚未验证。
+- 没有为真实提供方的 429 伪造证据；限流窗口只用脚本模型注入验证。
+- 没有把 OpenDesign 上游的媒体面板改成 Seedream/Seedance；上游固定版仍是它自己的 provider。
+- 没有在报告或 Issue 里写入 MaaS Key、账户 JWT、短信验证码或用户的私人会话内容。
 - 没有关闭 #56–#61 中的任何 Issue（按 #70 联合交付要求，满足前保持 open）。
