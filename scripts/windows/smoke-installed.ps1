@@ -68,7 +68,9 @@ if (-not (Test-Path -LiteralPath $exe)) { throw 'Installer did not produce CollW
 $env:DSH_HOME = $dataDir
 $previousAppData = $env:APPDATA
 $env:APPDATA = $appDataDir
-$process = Start-Process -FilePath $exe -ArgumentList @('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0') -PassThru
+$stdoutLog = Join-Path $logDir 'installed-stdout.txt'
+$stderrLog = Join-Path $logDir 'installed-stderr.txt'
+$process = Start-Process -FilePath $exe -ArgumentList @('--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0') -PassThru -RedirectStandardOutput $stdoutLog -RedirectStandardError $stderrLog
 try {
   $profile = Join-Path $dataDir 'profiles/desktop/package.json'
   $deadline = (Get-Date).AddMinutes(3)
@@ -78,9 +80,30 @@ try {
     $process.Refresh()
   }
   if (-not (Test-Path -LiteralPath $profile)) { throw 'Installed application did not initialize the desktop profile' }
-  $profileManifest = Get-Content -LiteralPath $profile -Raw | ConvertFrom-Json
-  foreach ($bundle in @('@local/dsh-wayfinder', '@local/dsh-collwe-models', '@local/dsh-open-design', '@local/dsh-infinite-canvas')) {
-    if ($bundle -notin $profileManifest.dsh.profile.bundles) { throw "Installed profile lacks $bundle" }
+  # The product runtime is installed into the profile before the Host starts, and
+  # that install copies the whole product payload. The profile file exists
+  # before the copy finishes, so the readiness signal is the manifest carrying
+  # the four CollWe bundles, not the presence of the file.
+  $required = @('@local/dsh-wayfinder', '@local/dsh-collwe-models', '@local/dsh-open-design', '@local/dsh-infinite-canvas')
+  $profileManifest = $null
+  $deadline = (Get-Date).AddMinutes(20)
+  while ((Get-Date) -lt $deadline -and $null -eq $profileManifest) {
+    if ($process.HasExited) { throw "Installed application exited with code $($process.ExitCode)" }
+    try {
+      $candidate = Get-Content -LiteralPath $profile -Raw | ConvertFrom-Json
+      $selected = @($candidate.dsh.profile.bundles)
+      if (@($required | Where-Object { $_ -notin $selected }).Count -eq 0) { $profileManifest = $candidate }
+    } catch {}
+    if ($null -eq $profileManifest) { Start-Sleep -Seconds 5 }
+  }
+  if ($null -eq $profileManifest) {
+    $seen = ''
+    try { $seen = (Get-Content -LiteralPath $profile -Raw) } catch {}
+    $out = ''
+    try { $out = (Get-Content -LiteralPath $stdoutLog -Raw) } catch {}
+    $err = ''
+    try { $err = (Get-Content -LiteralPath $stderrLog -Raw) } catch {}
+    throw "Installed profile did not receive the CollWe bundles. Manifest: $seen`nstdout: $out`nstderr: $err"
   }
   Start-Sleep -Seconds 15
   $process.Refresh()

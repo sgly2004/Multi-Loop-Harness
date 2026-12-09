@@ -281,7 +281,8 @@ node --test 'plugins/super-agent/test/*.test.ts'      #  2 pass
 - 连续失败与根因推进：类型门 → 打包态运行时冒烟（Windows MAX_PATH 致 lxml `_elementpath` DLL 加载失败）→ 装配阶段画布运行时摘要不符。
 - 第三个根因已定位并修复（`21d8c64`）：Windows 上的 GNU `patch` 以文本模式重写文件，把 LF 变成 CRLF，摘要由 `0fd2f9a1…` 变成 `28b4a41d…`。本地按 CRLF 复算与 CI 的失败摘要**完全一致**，据此把装配与校验改成先归一化行尾再比对严格摘要，使出货产物与在 macOS 上验证过的字节一致。
 - 第四个根因（run `48239040067`）：安装器构建阶段 NSIS 报 `!include: could not find ... \.desktop-build\targets\win-x64\installer-ui\strings.nsh`，脚本第 137 行中止。上游 `installer.nsh` 按**检出目录**定位安装器文案，而短构建根把产物挪到了 `C:\b`，两边路径不一致。修复（`df5c4ed`）：产物仍走短根，安装器 UI 一律写回检出目录 `.desktop-build/targets/<target>/installer-ui`，与上游脚本的查找位置一致；本地已验证两侧路径相等、补丁在固定版检出上 `git apply --check` 干净。
-- 状态：run `48242078326`（`df5c4ed`）进行中，**尚无绿色 run**，因此「安装包实际启动并走账户/统一模型/真实 Session/Task/Reviewer/两个创作插件」仍未取得证据，档位记为未通过，不用「已产出 exe」冒充安装通过。
+- 第五个根因（run `48242078326`）：安装器**已成功构建**，失败移到安装目录冒烟：`Installed profile lacks @local/dsh-wayfinder`。原因是竞态而非功能缺失——桌面 Profile 的 `package.json` 由 `createPluginProfile` 先写出，而产品载荷（OpenDesign 检出 + 画布 npm 树 + node24）要整包拷贝完才登记四个 bundle，冒烟脚本在拷贝完成前就读了清单。修复：冒烟脚本改为等待「清单里出现四个 bundle」这一真实就绪信号（最长 20 分钟），并把应用的 stdout/stderr 重定向到文件，失败时连同清单一起报出；运行时安装过程补上开始/成功/失败日志。本地用合成载荷跑通安装器：拷贝、插件链接、`cordis.patch.yml`、`.ready` 标记与清单追加全部正确。
+- 状态：run `48242078326`（`df5c4ed`）在安装目录冒烟失败，修复后新 run 进行中，**尚无绿色 run**，因此「安装包实际启动并走账户/统一模型/真实 Session/Task/Reviewer/两个创作插件」仍未取得证据，档位记为未通过，不用「已产出 exe」冒充安装通过。
 
 #### #10 真实模型 LATTE Debug Sprint 配对试跑
 

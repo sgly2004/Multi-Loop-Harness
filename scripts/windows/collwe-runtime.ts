@@ -13,6 +13,7 @@ export function installCollweRuntime(profile: string): void {
   const home = process.env.DSH_HOME
   if (!home) throw new Error('CollWe runtime: DSH_HOME is missing')
   const runtime = join(home, 'collwe-runtime', commit)
+  console.info('CollWe runtime: installing product payload', { commit, runtime })
   const ready = join(runtime, '.ready')
   if (!existsSync(ready)) {
     const temporary = `${runtime}.install-${process.pid}`
@@ -35,7 +36,9 @@ export function installCollweRuntime(profile: string): void {
       renameSync(temporary, runtime)
     } catch (error) {
       rmSync(temporary, { recursive: true, force: true })
-      throw error
+      const reason = error instanceof Error ? error.message : String(error)
+      console.error('CollWe runtime: product payload install failed', { commit, runtime, reason })
+      throw new Error(`CollWe runtime: product payload install failed (${reason})`)
     }
   }
 
@@ -82,4 +85,5 @@ export function installCollweRuntime(profile: string): void {
   const temporary = `${path}.${process.pid}.tmp`
   writeFileSync(temporary, `${JSON.stringify(profileManifest, null, 2)}\n`)
   renameSync(temporary, path)
+  console.info('CollWe runtime: profile bundles updated', { commit, bundles })
 }
