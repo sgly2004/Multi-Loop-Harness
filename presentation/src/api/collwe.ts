@@ -47,6 +47,8 @@ export type MaasModelEntry = {
   is_active?: boolean;
   params?: MaasModelParam[];
   pricing_preview?: unknown;
+  /** Whether a call can reach this model on the provider route. */
+  routable?: boolean;
 };
 
 export type MaasProviderEntry = { key?: string; name?: string; model_count?: number };

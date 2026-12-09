@@ -126,6 +126,8 @@ export interface MaasModel {
   metadata_?: Record<string, unknown>
   params?: MaasParam[]
   pricing_preview?: unknown
+  /** Whether a call can reach this model on the provider route. */
+  routable?: boolean
 }
 
 export interface MaasParam {

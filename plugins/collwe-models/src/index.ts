@@ -47,11 +47,15 @@ import {
 import {
   MAAS_ACCOUNT_KEY,
   MAAS_API_KEY_REF,
+  MAAS_KEY_OWNER_KEY,
   MODEL_CATEGORIES,
+  STANDALONE_KEY_OWNER,
   accountUsable,
   clearDefault,
+  readCachedCatalog,
   readDefaults,
   setDefault,
+  writeCachedCatalog,
   type MaasAccountState,
   type ModelCategory,
   type ModelRef,
@@ -92,16 +96,31 @@ interface FetchRoute {
   fetch: (request: Request) => Promise<Response> | Response
 }
 
+/** The native DSH provider registry: the route of the MaaS text models lives here. */
+interface ProviderRoute {
+  (): void
+  replace(profile: unknown): void
+}
+
+interface ProviderRegistry {
+  register(provider: string, profile: unknown): ProviderRoute
+}
+
 interface PluginContext extends ToolHost {
   connection: { fetch: { register: (route: FetchRoute) => unknown } }
   credentials?: CredentialSeam
   config?: CollWeModelsConfig
+  piAiProviders?: ProviderRegistry
 }
 
 interface HostState {
   ctx: PluginContext
   baseUrl: string
   catalog: { at: number, models: MaasModel[] } | undefined
+  /** The native route the CollWe text models are served under. */
+  route: ProviderRoute | undefined
+  /** The model ids that route serves right now. */
+  routed: string[]
 }
 
 let state: HostState | undefined
@@ -128,26 +147,63 @@ export function collweModels(): { baseUrl: string, defaults: () => ReturnType<ty
   return { baseUrl: state.baseUrl, defaults: readDefaults }
 }
 
-async function apiKeyOf(ctx: PluginContext): Promise<string | undefined> {
+/** The account an inference key belongs to. */
+async function keyOwnerOf(ctx: PluginContext): Promise<string> {
   const seam = ctx.credentials
-  if (seam) {
-    const resolved = await seam.resolve(MAAS_API_KEY_REF)
-    if (resolved?.value) return resolved.value
-    return undefined
-  }
-  const fromEnv = process.env[MAAS_API_KEY_REF]
-  return fromEnv && fromEnv.trim() ? fromEnv.trim() : undefined
+  if (!seam) return STANDALONE_KEY_OWNER
+  const record = await seam.readRecord(MAAS_KEY_OWNER_KEY)
+  const payload = record?.payload as { owner?: unknown } | undefined
+  const owner = payload?.owner
+  return typeof owner === 'string' && owner ? owner : STANDALONE_KEY_OWNER
 }
 
-async function storeApiKey(ctx: PluginContext, value: string): Promise<void> {
+async function storeKeyOwner(ctx: PluginContext, owner: string): Promise<void> {
+  const seam = ctx.credentials
+  if (!seam) return
+  await seam.modifyRecord(MAAS_KEY_OWNER_KEY, async () => ({ kind: 'grant', payload: { owner } }))
+}
+
+/**
+ * The inference key of the account that is allowed to spend it.
+ *
+ * A key belongs to one account. Another account must never be able to spend
+ * it, so a key whose owner is not the signed-in account is not returned at
+ * all: the call fails with a clear error instead of charging the wrong
+ * account.
+ */
+async function apiKeyOf(ctx: PluginContext): Promise<string | undefined> {
+  const seam = ctx.credentials
+  const resolved = seam ? await seam.resolve(MAAS_API_KEY_REF) : undefined
+  const key = resolved?.value ?? process.env[MAAS_API_KEY_REF]
+  if (!key || !key.trim()) return undefined
+  const owner = await keyOwnerOf(ctx)
+  const account = await accountOf(ctx)
+  const current = account && accountUsable(account) ? String(account.userId) : STANDALONE_KEY_OWNER
+  if (owner !== current) return undefined
+  return key.trim()
+}
+
+async function storeApiKey(ctx: PluginContext, value: string, owner: string): Promise<void> {
   const key = value.trim()
   if (!key) throw new MaasError(400, 'MaaS API Key 不能为空')
   const seam = ctx.credentials
   if (seam) {
     await seam.set(MAAS_API_KEY_REF, key)
+    await storeKeyOwner(ctx, owner)
     return
   }
   process.env[MAAS_API_KEY_REF] = key
+}
+
+/** Remove the inference key and the account it belonged to. */
+async function clearApiKey(ctx: PluginContext): Promise<void> {
+  const seam = ctx.credentials
+  if (seam) {
+    await seam.unset(MAAS_API_KEY_REF)
+    await seam.deleteRecord(MAAS_KEY_OWNER_KEY)
+    return
+  }
+  delete process.env[MAAS_API_KEY_REF]
 }
 
 async function accountOf(ctx: PluginContext): Promise<MaasAccountState | undefined> {
@@ -207,6 +263,67 @@ async function catalogOf(ctx: PluginContext, options: { capability?: string | un
   return options.capability ? cache.models.filter(model => model.capability === options.capability) : cache.models
 }
 
+/**
+ * The native route profile of the CollWe provider.
+ *
+ * The model list is the live catalog, not a fixed list of names: a model the
+ * product shows as available has to be one a call can reach.
+ */
+function providerProfile(baseUrl: string, models: MaasModel[]): Record<string, unknown> {
+  const origin = baseUrl.replace(/\/+$/, '')
+  return {
+    apiKeyEnv: MAAS_API_KEY_REF,
+    displayName: MAAS_PROVIDER_LABEL,
+    api: 'openai-completions',
+    baseURL: origin + '/v1',
+    models: models.filter(model => model.capability === 'chat').map(model => ({ id: model.id, name: model.name })),
+  }
+}
+
+/**
+ * Publish the CollWe text models on the native provider route.
+ *
+ * The route carries the catalog the host read, so the native model picker and
+ * the CollWe marketplace show the same models. A host without that registry
+ * keeps the route it already has, and the marketplace says so.
+ */
+/** The native provider registry, if this host has one. */
+function providerRegistryOf(ctx: PluginContext): ProviderRegistry | undefined {
+  try {
+    return (ctx as { piAiProviders?: ProviderRegistry }).piAiProviders
+  } catch {
+    // A host without the pi-ai adapter has no CollWe text route.
+    return undefined
+  }
+}
+
+function registerProviderRoute(ctx: PluginContext): void {
+  const registry = providerRegistryOf(ctx)
+  if (!registry || !state || state.route) return
+  const cached = readCachedCatalog() ?? []
+  try {
+    state.route = registry.register(MAAS_PROVIDER, providerProfile(state.baseUrl, cached))
+    state.routed = cached.filter(model => model.capability === 'chat').map(model => model.id)
+  } catch (error) {
+    console.error('CollWe 模型路由注册失败，原生提供方保持原样：' + (error instanceof Error ? error.message : String(error)))
+  }
+}
+
+/** Bring the route up to date with the catalog the bound key may use. */
+async function refreshProviderRoute(ctx: PluginContext): Promise<void> {
+  // The registry may only appear after this plugin was applied.
+  registerProviderRoute(ctx)
+  if (!state?.route) return
+  try {
+    const models = await catalogOf(ctx, { force: true })
+    writeCachedCatalog(models)
+    state.route.replace(providerProfile(state.baseUrl, models))
+    state.routed = models.filter(model => model.capability === 'chat').map(model => model.id)
+  } catch (error) {
+    // The route keeps the models it had. The catalog is read again later.
+  }
+}
+
 /** The three categories CollWe exposes, with their available models. */
 async function unifiedCatalog(ctx: PluginContext): Promise<{ categories: Record<ModelCategory, MaasModel[]>, defaults: Record<string, ModelRef | undefined>, provider: string, providerLabel: string }> {
   const models = await catalogOf(ctx)
@@ -217,6 +334,9 @@ async function unifiedCatalog(ctx: PluginContext): Promise<{ categories: Record<
     else if (model.capability === 'video') categories.video.push(model)
   }
   const defaults = readDefaults()
+  // A model is only offered as available when a call can reach it.
+  const routed = new Set(state?.routed ?? [])
+  for (const model of categories.text) model.routable = routed.has(model.id)
   return { categories, defaults: defaults as Record<string, ModelRef | undefined>, provider: MAAS_PROVIDER, providerLabel: MAAS_PROVIDER_LABEL }
 }
 
@@ -230,7 +350,9 @@ function textParam(url: URL, name: string): string | undefined {
 }
 
 export function apply(ctx: PluginContext, config?: CollWeModelsConfig): void {
-  state = { ctx, baseUrl: baseUrlOf(config), catalog: undefined }
+  state = { ctx, baseUrl: baseUrlOf(config), catalog: undefined, route: undefined, routed: [] }
+  registerProviderRoute(ctx)
+  void refreshProviderRoute(ctx)
 
   ctx.connection.fetch.register({
     path: '/api/collwe/maas/session',
@@ -318,7 +440,14 @@ export function apply(ctx: PluginContext, config?: CollWeModelsConfig): void {
           account.user = { id: me.id, displayName: me.display_name ?? me.nick_name ?? null, phone: me.phone ?? me.contact_phone ?? null }
         } catch { /* the profile is read again on the next session read */ }
         await storeAccount(ctx, account)
+        // The inference key belongs to one account. A key of another account is
+        // dropped instead of carried into the new session; a key the user bound
+        // without an account joins the account that just signed in.
+        const owner = await keyOwnerOf(ctx)
+        if (owner !== STANDALONE_KEY_OWNER && owner !== account.userId) await clearApiKey(ctx)
+        else await storeKeyOwner(ctx, account.userId)
         if (state) state.catalog = undefined
+        await refreshProviderRoute(ctx)
         return json({ signedIn: true, user: account.user ?? { id: result.user_id, displayName: null, phone } })
       } catch (error) {
         return errorResponse(error)
@@ -333,10 +462,14 @@ export function apply(ctx: PluginContext, config?: CollWeModelsConfig): void {
     async fetch() {
       try {
         await storeAccount(ctx, undefined)
+        // The inference key is the account's money. Signing out has to take it
+        // away, or the next account would spend the previous one's key.
+        await clearApiKey(ctx)
         if (state) state.catalog = undefined
         // The defaults of the signed-out account must not survive it: the next
         // account would otherwise inherit a route it never chose.
         for (const category of MODEL_CATEGORIES) clearDefault(category)
+        await refreshProviderRoute(ctx)
         return json({ signedIn: false })
       } catch (error) {
         return errorResponse(error)
@@ -351,9 +484,15 @@ export function apply(ctx: PluginContext, config?: CollWeModelsConfig): void {
     async fetch(request) {
       try {
         const body = await parseBody<{ key?: string }>(request)
-        await storeApiKey(ctx, String(body.key ?? ''))
+        const account = await accountOf(ctx)
+        // A key is bound to the account that is signed in. Without an account
+        // it stays standalone and only serves this installation until an
+        // account signs in.
+        const owner = account && accountUsable(account) ? String(account.userId) : STANDALONE_KEY_OWNER
+        await storeApiKey(ctx, String(body.key ?? ''), owner)
         if (state) state.catalog = undefined
-        return json({ apiKeyBound: true })
+        await refreshProviderRoute(ctx)
+        return json({ apiKeyBound: true, owner })
       } catch (error) {
         return errorResponse(error)
       }
@@ -556,8 +695,10 @@ export function apply(ctx: PluginContext, config?: CollWeModelsConfig): void {
  */
 function mediaPayload(body: Record<string, unknown>, kind: 'image' | 'video'): Record<string, unknown> {
   const defaults = readDefaults()
-  const fallback = kind === 'image' ? 'seedream-5-0-lite' : 'seedance-2-0-mini'
-  const model = String(body.model ?? defaults[kind]?.model ?? fallback)
+  // No silent paid default: a model that was never configured is not chosen
+  // for the user. The caller has to say which model it means.
+  const model = String(body.model ?? defaults[kind]?.model ?? '')
+  if (!model) throw new MaasError(400, kind === 'image' ? '还没有设置默认图像模型' : '还没有设置默认视频模型')
   const payload: Record<string, unknown> = { model, prompt: String(body.prompt ?? '') }
   const ratio = body.ratio
   if (typeof ratio === 'string' && ratio) payload.ratio = ratio

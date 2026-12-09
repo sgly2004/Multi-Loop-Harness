@@ -17,6 +17,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
+import type { MaasModel } from './maas.ts'
+
 /** The three model categories CollWe exposes. Each one has its own default. */
 export type ModelCategory = 'text' | 'image' | 'video'
 
@@ -36,6 +38,10 @@ export const MAAS_API_KEY_REF = 'COLLWE_MAAS_API_KEY'
 
 /** The credential record this plugin owns for the signed-in MaaS account. */
 export const MAAS_ACCOUNT_KEY = 'collwe-models/maas-account'
+/** The record that says which account an inference key belongs to. */
+export const MAAS_KEY_OWNER_KEY = 'collwe-models/maas-key-owner'
+/** The owner of a key that was bound while no account was signed in. */
+export const STANDALONE_KEY_OWNER = 'standalone'
 
 export interface MaasAccountState {
   token: string
@@ -53,6 +59,29 @@ function collweDir(): string {
 
 function defaultsPath(): string {
   return join(collweDir(), 'models.json')
+}
+
+/** The last catalog the host read, so a restart can serve the route before the network answers. */
+export function catalogPath(): string {
+  return join(collweDir(), 'catalog.json')
+}
+
+export function readCachedCatalog(): MaasModel[] | undefined {
+  try {
+    const raw = readFileSync(catalogPath(), 'utf8')
+    const parsed = JSON.parse(raw) as { models?: unknown }
+    if (!Array.isArray(parsed.models)) return undefined
+    return parsed.models as MaasModel[]
+  } catch {
+    return undefined
+  }
+}
+
+export function writeCachedCatalog(models: MaasModel[]): void {
+  try {
+    mkdirSync(collweDir(), { recursive: true })
+    writeFileSync(catalogPath(), JSON.stringify({ at: Date.now(), models }, null, 2))
+  } catch { /* the cache is an optimisation, not a requirement */ }
 }
 
 export function readDefaults(): DefaultModels {

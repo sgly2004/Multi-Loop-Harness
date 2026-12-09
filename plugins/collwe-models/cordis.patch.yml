@@ -7,23 +7,10 @@
 #
 # The key is not written here: the host stores it under the credential
 # reference below and the route resolves that reference per request.
+# The MaaS text models are served by the CollWe plugin itself: it registers
+# the native provider route with the live catalog, so the models the product
+# shows and the models a call can reach are the same list. A fixed list of
+# names here would offer models without a route and hide models that have one.
 - insert:
     - id: collwe-models
       name: "@local/dsh-collwe-models"
-    - id: llm-pi-ai-collwe
-      name: "@deepseek-ai/dsh-llm-pi-ai/provider"
-      config:
-        provider: collwe
-        displayName: CollWe
-        apiKeyEnv: COLLWE_MAAS_API_KEY
-        api: openai-completions
-        baseURL: https://weibusui.com/v1
-        models:
-          - id: deepseek-v4-flash
-            name: DeepSeek V4 Flash
-          - id: deepseek-v4-pro
-            name: DeepSeek V4 Pro
-          - id: gpt-5-6-sol
-            name: GPT-5.6 Sol
-          - id: claude-opus-5-5
-            name: Claude Opus 5.5

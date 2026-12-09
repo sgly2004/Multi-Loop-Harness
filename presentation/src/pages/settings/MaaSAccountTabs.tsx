@@ -61,20 +61,50 @@ const CAPABILITY_LABEL: Record<string, string> = {
 };
 
 /** The model catalog of the signed-in account: what it can use and what it costs. */
+/** What the account pays for one model, when the catalog knows the price. */
+function priceLine(preview: unknown): string | null {
+  if (!preview || typeof preview !== "object") return null;
+  const p = preview as {
+    error?: string;
+    currency?: string;
+    dimensions?: { label?: string; rate_rows?: { rate?: number; unit?: string }[] }[];
+  };
+  if (p.error) return "价格暂不可用";
+  const dims = (p.dimensions ?? []).map((dim) => {
+    const row = (dim.rate_rows ?? [])[0];
+    const rate = row && typeof row.rate === "number" ? String(row.rate) + (row.unit ? " " + row.unit : "") : "";
+    return [dim.label, rate].filter(Boolean).join(" ");
+  }).filter(Boolean);
+  if (!dims.length) return p.currency ?? null;
+  return dims.join(" · ");
+}
+
+/** The parameters a model declares, in one line. */
+function paramsLine(model: MaasModelEntry): string | null {
+  const params = model.params ?? [];
+  if (!params.length) return null;
+  const names = params.slice(0, 4).map((param) => param.display_name || param.param_key);
+  const rest = params.length - names.length;
+  return names.join("、") + (rest > 0 ? ` 等 ${params.length} 个` : "");
+}
+
 export function CatalogTab() {
   const { data, error, loading } = useAsync(() => collweApi.catalog(undefined, true), []);
   const [search, setSearch] = useState("");
+  const [capability, setCapability] = useState("all");
   const models = useMemo(() => {
     const rows = data?.models ?? [];
     const needle = search.trim().toLowerCase();
-    if (!needle) return rows;
-    return rows.filter(
-      (model: MaasModelEntry) =>
+    return rows.filter((model: MaasModelEntry) => {
+      if (capability !== "all" && model.capability !== capability) return false;
+      if (!needle) return true;
+      return (
         model.name.toLowerCase().includes(needle) ||
         model.slug.toLowerCase().includes(needle) ||
-        (model.vendor ?? "").toLowerCase().includes(needle),
-    );
-  }, [data, search]);
+        (model.vendor ?? "").toLowerCase().includes(needle)
+      );
+    });
+  }, [data, search, capability]);
   return (
     <SettingsGroup>
       <SettingsItem
@@ -89,21 +119,43 @@ export function CatalogTab() {
           />
         }
       />
+      <SettingsItem
+        title="能力"
+        description="按文本、图像、视频过滤这个账号真正可用的模型。"
+        action={(
+          <select
+            className="h-8 rounded-md border border-input bg-background px-2 text-sm"
+            value={capability}
+            onChange={(event) => setCapability(event.target.value)}
+          >
+            <option value="all">全部</option>
+            <option value="chat">文本</option>
+            <option value="image">图像</option>
+            <option value="video">视频</option>
+          </select>
+        )}
+      />
       <LoadState loading={loading} error={error} />
-      {models.map((model: MaasModelEntry) => (
-        <SettingsItem
-          key={model.id}
-          title={model.name}
-          description={
-            <span className="flex flex-wrap items-center gap-2">
-              <code className="text-[12px] text-muted-foreground">{model.slug}</code>
-              <Badge variant="secondary">{CAPABILITY_LABEL[model.capability] ?? model.capability}</Badge>
-              {model.vendor ? <span>{model.vendor}</span> : null}
-              {model.params?.length ? <span>{model.params.length} 个参数</span> : null}
-            </span>
-          }
-        />
-      ))}
+      {models.map((model: MaasModelEntry) => {
+        const price = priceLine(model.pricing_preview);
+        const params = paramsLine(model);
+        return (
+          <SettingsItem
+            key={model.id}
+            title={model.name}
+            description={(
+              <span className="flex flex-wrap items-center gap-2">
+                <code className="text-[12px] text-muted-foreground">{model.slug}</code>
+                <Badge variant="secondary">{CAPABILITY_LABEL[model.capability] ?? model.capability}</Badge>
+                {model.vendor ? <span>{model.vendor}</span> : null}
+                {price ? <span>价格 {price}</span> : null}
+                {params ? <span>参数 {params}</span> : null}
+                {model.routable === false ? <Badge variant="destructive">未接入调用路由</Badge> : null}
+              </span>
+            )}
+          />
+        );
+      })}
       {!loading && !error && models.length === 0 ? (
         <SettingsItem title="没有模型" description="这个账号当前没有可用的模型。" />
       ) : null}
@@ -203,11 +255,32 @@ export function BalanceTab() {
 /** The consumption ledger of the account. */
 export function LedgerTab() {
   const [page, setPage] = useState(1);
+  const [filter, setFilter] = useState("");
   const ledger = useAsync<MaasTransactions>(() => collweApi.transactions({ page, pageSize: 20 }), [page]);
-  const rows = ledger.data?.entries ?? [];
   const total = ledger.data?.total ?? 0;
+  const rows = useMemo(() => {
+    const entries = ledger.data?.entries ?? [];
+    const needle = filter.trim().toLowerCase();
+    if (!needle) return entries;
+    return entries.filter((entry: Record<string, unknown>) =>
+      [entry["entry_type"], entry["ref_id"], entry["credit_source"], entry["amount"], entry["created_at"]]
+        .some((value) => String(value ?? "").toLowerCase().includes(needle)),
+    );
+  }, [ledger.data, filter]);
   return (
     <SettingsGroup>
+      <SettingsItem
+        title="筛选消费"
+        description="按类型、关联单号、来源、金额或时间过滤这一页的流水。"
+        action={(
+          <Input
+            className="w-48"
+            value={filter}
+            placeholder="筛选"
+            onChange={(event) => setFilter(event.target.value)}
+          />
+        )}
+      />
       <LoadState loading={ledger.loading} error={ledger.error} />
       {rows.map((entry: Record<string, unknown>, index: number) => (
         <SettingsItem
