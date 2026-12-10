@@ -20,7 +20,7 @@ import { randomUUID } from "node:crypto"
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { join } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 
 export const CANVAS_PORT = 17371
 
@@ -117,6 +117,32 @@ function readInstance(dataDir: string): string {
   }
 }
 
+/**
+ * The last lines of the server's own log.
+ *
+ * The server explains itself there. Without them a failed start is a silent
+ * stop, and nobody can tell a port clash from a broken installation.
+ */
+export function serviceLogTail(path: string, lines = 12): string {
+  try {
+    const text = readFileSync(path, "utf8")
+    return text.split("\n").map(line => line.trim()).filter(Boolean).slice(-lines).join(" | ")
+  } catch {
+    return ""
+  }
+}
+
+/**
+ * The preload the server is started with.
+ *
+ * It is a file URL on purpose: a raw Windows path is read as a URL with the
+ * scheme of the drive letter, and the server refuses to start on it, so the
+ * workbench never comes up on Windows.
+ */
+export function canvasPreloadUrl(): string {
+  return pathToFileURL(fileURLToPath(new URL("./canvas-home.mjs", import.meta.url))).href
+}
+
 export async function startCanvas(config: CanvasLauncherConfig): Promise<() => void> {
   const app = appPath(config)
   const nodeBin = config.nodeBin || process.execPath
@@ -145,8 +171,13 @@ export async function startCanvas(config: CanvasLauncherConfig): Promise<() => v
 
   const canvasHome = join(config.dataDir, "home")
   mkdirSync(canvasHome, { recursive: true })
-  const preload = fileURLToPath(new URL("./canvas-home.mjs", import.meta.url))
-  const out = openSync(join(config.dataDir, "service.log"), "a")
+  // The preload is handed over as a file URL. A raw Windows path such as
+  // "D:\...\canvas-home.mjs" is read as a URL with the scheme "d", and the
+  // server refuses to start on it, so the workbench never comes up on
+  // Windows while the same code works on macOS and Linux.
+  const preload = canvasPreloadUrl()
+  const logPath = join(config.dataDir, "service.log")
+  const out = openSync(logPath, "a")
   const proc = spawn(nodeBin, ["--import", preload, app, "serve", "--data-dir", config.dataDir, "--port", String(port)], {
     cwd: config.vendorDir,
     env: { ...process.env, COLLWE_CANVAS_HOME: canvasHome, COLLWE_CANVAS_INSTANCE_ID: instanceId },
@@ -156,6 +187,7 @@ export async function startCanvas(config: CanvasLauncherConfig): Promise<() => v
   closeSync(out)
   child = proc
   let stopped = false
+  let ready = false
   proc.once("error", (error) => {
     stopped = true
     if (child !== proc) return
@@ -166,7 +198,15 @@ export async function startCanvas(config: CanvasLauncherConfig): Promise<() => v
     stopped = true
     if (child !== proc) return
     child = undefined
-    publish({ state: "stopped", pid: null, error: code ? "Infinite Canvas 退出 " + String(code) : "" })
+    if (ready) {
+      publish({ state: "stopped", pid: null, error: code ? "Infinite Canvas 退出 " + String(code) : "" })
+      return
+    }
+    // The server left before it was ready. It says why in its own log, so
+    // the reason is reported instead of a stop that explains nothing.
+    const reason = "退出码 " + String(code ?? "未知")
+    const tail = serviceLogTail(logPath)
+    publish({ state: "error", pid: null, error: "Infinite Canvas 启动失败（" + reason + "）" + (tail ? "：" + tail : "") })
   })
   writeFileSync(join(config.dataDir, "service.pid"), String(proc.pid || ""))
   writeFileSync(join(config.dataDir, "service.instance"), instanceId)
@@ -176,6 +216,7 @@ export async function startCanvas(config: CanvasLauncherConfig): Promise<() => v
     const health = await canvasHealth(url)
     if (stopped || child !== proc) break
     if (health && health.ok === true && health.protocolVersion === 12) {
+      ready = true
       publish({ state: "ready", url, pid: proc.pid ?? null, error: "", instanceId, conditionalWrite: health.features?.conditionalProjectWrite === true })
       return stopCanvas
     }
@@ -183,7 +224,8 @@ export async function startCanvas(config: CanvasLauncherConfig): Promise<() => v
   }
   if (!stopped && child === proc) {
     stopCanvas()
-    publish({ state: "error", url, pid: null, error: "Infinite Canvas 没有在 20 秒内就绪" })
+    const tail = serviceLogTail(logPath)
+    publish({ state: "error", url, pid: null, error: "Infinite Canvas 没有在 20 秒内就绪" + (tail ? "：" + tail : "") })
   }
   return stopCanvas
 }

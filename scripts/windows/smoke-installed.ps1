@@ -199,14 +199,27 @@ try {
     # route is the only source of that address, so the smoke never names a
     # port of its own.
     $canvasUrl = $null
+    $canvasProblem = ''
     $deadline = (Get-Date).AddMinutes(3)
     while ((Get-Date) -lt $deadline -and -not $canvasUrl) {
       $canvasState = Invoke-PageExpression -Socket $socket -Expression "(async () => { try { const r = await fetch('/api/infinite-canvas/status', { credentials: 'same-origin', cache: 'no-store' }); const b = await r.json(); return { status: r.status, state: b.state || '', url: b.url || '', error: b.error || '' } } catch (e) { return { status: 0, state: 'unreadable', url: '', error: String((e && e.message) || e) } } })()"
       if ($canvasState.state -eq 'ready' -and $canvasState.url) { $canvasUrl = $canvasState.url }
-      elseif ($canvasState.state -eq 'error') { throw "Installed Infinite Canvas failed to start: $($canvasState.error)" }
+      elseif ($canvasState.state -eq 'error' -or $canvasState.state -eq 'stopped') {
+        $canvasProblem = "state=$($canvasState.state) error=$($canvasState.error)"
+        break
+      }
       else { Start-Sleep -Seconds 3 }
     }
-    if (-not $canvasUrl) { throw 'Installed Host did not publish a ready Infinite Canvas address' }
+    if (-not $canvasUrl) {
+      # The workbench explains itself in its own log. That log is kept with the
+      # diagnostics so the next failure says why instead of only that the
+      # address never appeared.
+      $canvasLog = Join-Path $dataDir 'infinite-canvas-data/service.log'
+      $canvasTail = ''
+      try { $canvasTail = (Get-Content -LiteralPath $canvasLog -Tail 40) -join " | " } catch {}
+      try { Copy-Item -LiteralPath $canvasLog -Destination (Join-Path $logDir 'canvas-service.log') -ErrorAction SilentlyContinue } catch {}
+      throw "Installed Host did not publish a ready Infinite Canvas address. $canvasProblem canvas log: $canvasTail"
+    }
 
     $api = Invoke-PageExpression -Socket $socket -Expression @'
 (async () => {
