@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join, relative } from 'node:path'
+import { spawn } from 'node:child_process'
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { isDeepStrictEqual } from 'node:util'
 import { SqliteTaskboardProvider } from '../../taskboard/vendor/lib/sqlite/index.js'
 import type { TaskboardTask } from '../../taskboard/vendor/lib/domain/index.js'
 import { LoopError } from './errors.ts'
@@ -18,6 +20,8 @@ export interface RoleSpec {
   acceptanceCriteria?: string[]
   modelRoute: string
 }
+
+export type RoleInput = Partial<RoleSpec>
 
 export interface Mandate {
   scope: string
@@ -71,7 +75,8 @@ export const INFRASTRUCTURE_RETRY_LIMIT = 3
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS lt_reviewer_observations (
   id TEXT PRIMARY KEY, attempt_id TEXT NOT NULL, submission_id TEXT NOT NULL,
-  artifact TEXT NOT NULL, sha256 TEXT NOT NULL, kind TEXT NOT NULL
+  artifact TEXT NOT NULL, sha256 TEXT NOT NULL, kind TEXT NOT NULL,
+  detail_json TEXT
 );
 CREATE TABLE IF NOT EXISTS lt_goals (
   id TEXT PRIMARY KEY,
@@ -248,6 +253,12 @@ CREATE TABLE IF NOT EXISTS lt_wakes (
   long_term_id TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS lt_rate_limits (
+  scope TEXT PRIMARY KEY,
+  until_at INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS lt_decision_history (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   long_term_id TEXT NOT NULL,
@@ -275,6 +286,31 @@ export function normalizeMetrics(value: unknown): unknown[] {
     if (typeof item === 'object') return [item]
     return [String(item)]
   })
+}
+
+/**
+ * How long an infrastructure failure waits before the same role is retried.
+ *
+ * The wait grows with every retry and is capped: a provider that stays down
+ * must not turn the task loop into a hot loop, and the role has to come back
+ * on its own once the provider answers again.
+ */
+export const INFRA_RETRY_BASE_MS = 2_000
+
+/**
+ * How far the actual call count may run past the effective work budget.
+ *
+ * A provider outage must not spend the budget the task's own work depends on,
+ * but the real calls still cost money. The actual count is therefore allowed
+ * to run up to twice the work budget and no further, so an outage can never
+ * spend without bound.
+ */
+export const INFRA_CALL_ALLOWANCE_RATIO = 1
+const INFRA_RETRY_MAX_MS = 60_000
+
+export function infraRetryDelayMs(retryNumber: number): number {
+  const delay = INFRA_RETRY_BASE_MS * Math.pow(2, Math.max(0, retryNumber - 1))
+  return Math.min(INFRA_RETRY_MAX_MS, Math.round(delay))
 }
 
 export class LongTermStore {
@@ -308,6 +344,7 @@ export class LongTermStore {
       'ALTER TABLE lt_attempts ADD COLUMN cursor_chat_id TEXT',
       'ALTER TABLE lt_task_meta ADD COLUMN resolution_version INTEGER NOT NULL DEFAULT 1',
       'ALTER TABLE lt_submissions ADD COLUMN contract_ok INTEGER NOT NULL DEFAULT 1',
+      'ALTER TABLE lt_reviewer_observations ADD COLUMN detail_json TEXT',
       'ALTER TABLE lt_goals ADD COLUMN dsh_session_id TEXT',
       'ALTER TABLE lt_goals ADD COLUMN dsh_job_id TEXT',
       'ALTER TABLE lt_goals ADD COLUMN dsh_schedule_id TEXT',
@@ -336,10 +373,16 @@ export class LongTermStore {
       'ALTER TABLE lt_goals ADD COLUMN contract_json TEXT',
       'ALTER TABLE lt_goals ADD COLUMN finish_reason TEXT',
       'ALTER TABLE lt_attempts ADD COLUMN requirement_versions TEXT',
+      'ALTER TABLE lt_submissions ADD COLUMN requirement_versions TEXT',
+      'ALTER TABLE lt_attempts ADD COLUMN contract_version INTEGER',
+      'ALTER TABLE lt_goals ADD COLUMN work_calls INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE lt_attempts ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE lt_reviews ADD COLUMN requirement_versions TEXT',
     ]) {
       try { this.db.exec(sql) } catch { /* column already exists */ }
     }
+    // Goals that already spent calls before the split keep that history as work.
+    try { this.db.exec('UPDATE lt_goals SET work_calls = model_calls WHERE work_calls = 0 AND model_calls > 0') } catch { /* nothing to migrate */ }
     // An earlier development snapshot stored this as "ended normally", which also
     // claimed a host release was a normal finish. The rename keeps that
     // distinction honest, and the old column carries no meaning.
@@ -349,6 +392,50 @@ export class LongTermStore {
   close(): void {
     this.db.close()
     this.provider.close()
+  }
+
+  /**
+   * The provider scope a model route belongs to.
+   *
+   * A rate limit belongs to the provider account, not to one task, so the
+   * scope is the provider part of the route. Two tasks on the same provider
+   * wait for the same window instead of each hitting the limit again.
+   */
+  limitScope(route: string): string {
+    const trimmed = route.trim()
+    if (!trimmed) return ''
+    const separator = trimmed.indexOf('/')
+    return separator > 0 ? trimmed.slice(0, separator) : trimmed
+  }
+
+  /** The route the newest attempt of a role ran on. */
+  attemptRoute(taskId: string, role: 'executor' | 'reviewer'): string {
+    const row = this.db.prepare('SELECT model_route FROM lt_attempts WHERE task_id = ? AND role = ? ORDER BY n DESC LIMIT 1').get(taskId, role) as Row | undefined
+    return String(row?.['model_route'] ?? '')
+  }
+
+  /**
+   * Record the provider limit for a route.
+   *
+   * The window belongs to the provider, so every task on that route waits
+   * for it. A longer window replaces a shorter one; the window is never
+   * shortened by a later report.
+   */
+  noteRateLimit(scope: string, untilAt: number, source: string): number {
+    if (!scope || untilAt <= 0) return 0
+    const row = this.db.prepare('SELECT until_at FROM lt_rate_limits WHERE scope = ?').get(scope) as Row | undefined
+    const until = Math.max(Number(row?.['until_at'] ?? 0), untilAt)
+    this.db.prepare(`INSERT INTO lt_rate_limits (scope, until_at, source, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(scope) DO UPDATE SET until_at = excluded.until_at, source = excluded.source, updated_at = excluded.updated_at`).run(scope, until, source, Date.now())
+    this.note('infra.rate_limit', { scope, untilAt: until, source })
+    return until
+  }
+
+  /** When the shared limit of a route expires, or 0 when the route is free. */
+  rateLimitUntil(scope: string): number {
+    if (!scope) return 0
+    const row = this.db.prepare('SELECT until_at FROM lt_rate_limits WHERE scope = ?').get(scope) as Row | undefined
+    return Number(row?.['until_at'] ?? 0)
   }
 
   note(type: string, detail: unknown): void {
@@ -576,18 +663,52 @@ export class LongTermStore {
     this.db.prepare('DELETE FROM lt_leases WHERE long_term_id = ? AND session_id = ?').run(id, sessionId)
   }
 
-  charge(id: string): void {
+  /**
+   * Record one model call against the goal.
+   *
+   * Two budgets are kept apart. The effective work budget is what the task
+   * may spend on its own work; an infrastructure recovery - a provider outage,
+   * a failed startup, a session that could not be resumed - runs on the same
+   * role and must not eat that budget, or a failing provider would end the
+   * task. The actual call count is still recorded for every call, because the
+   * money spent is real and the user's cost ceiling still applies.
+   */
+  charge(id: string, kind: 'work' | 'infra' = 'work'): void {
     const goal = this.goal(id)
     const mandate = this.mandate(id)
-    const used = Number(goal['model_calls'])
+    const actual = Number(goal['model_calls'])
+    const work = Number(goal['work_calls'] ?? 0)
     if (mandate.deadline !== undefined && this.now() > mandate.deadline) throw new LoopError('BUDGET', '已过授权截止时间，不会更换模型')
-    if (used >= mandate.maxModelCalls) throw new LoopError('BUDGET', '模型调用预算已用完，不会更换模型')
-    this.db.prepare('UPDATE lt_goals SET model_calls = model_calls + 1, updated_at = ? WHERE id = ?').run(this.now(), id)
+    const ceiling = mandate.maxModelCalls * (1 + INFRA_CALL_ALLOWANCE_RATIO)
+    if (actual >= ceiling) throw new LoopError('BUDGET', '模型调用预算已用完，不会更换模型')
+    if (kind === 'work' && work >= mandate.maxModelCalls) throw new LoopError('BUDGET', '有效工作预算已用完，不会更换模型')
+    this.db.prepare('UPDATE lt_goals SET model_calls = model_calls + 1, work_calls = work_calls + ?, updated_at = ? WHERE id = ?').run(kind === 'work' ? 1 : 0, this.now(), id)
+  }
+
+  /**
+   * Give work budget back to calls that delivered no work.
+   *
+   * A turn that ended in a provider fault produced nothing, so it must not
+   * spend the budget the task's real work depends on. The call stays in the
+   * actual count: the money was really spent.
+   */
+  creditWork(id: string, count: number): void {
+    const work = Number(this.goal(id)['work_calls'] ?? 0)
+    this.db.prepare('UPDATE lt_goals SET work_calls = ?, updated_at = ? WHERE id = ?').run(Math.max(0, work - count), this.now(), id)
   }
 
   reserve(id: string, count: number): boolean {
     const held = this.reserved.get(id) ?? 0
     if (this.callsLeft(id) - held < count) return false
+    this.reserved.set(id, held + count)
+    return true
+  }
+
+  reserveInfrastructure(id: string, count: number): boolean {
+    const held = this.reserved.get(id) ?? 0
+    const actual = Number(this.goal(id)['model_calls'])
+    const ceiling = this.mandate(id).maxModelCalls * (1 + INFRA_CALL_ALLOWANCE_RATIO)
+    if (actual + held + count > ceiling) return false
     this.reserved.set(id, held + count)
     return true
   }
@@ -602,8 +723,14 @@ export class LongTermStore {
     return this.reserved.get(id) ?? 0
   }
 
+  /** The effective work budget that is left. Infrastructure recoveries do not use it. */
   callsLeft(id: string): number {
-    return this.mandate(id).maxModelCalls - Number(this.goal(id)['model_calls'])
+    return this.mandate(id).maxModelCalls - Number(this.goal(id)['work_calls'] ?? 0)
+  }
+
+  /** Every model call the goal actually made, including infrastructure recoveries. */
+  actualCalls(id: string): number {
+    return Number(this.goal(id)['model_calls'])
   }
 
   claimWake(id: string, messageId: string): boolean {
@@ -930,10 +1057,121 @@ export class LongTermStore {
     return { ...result, id, artifact, kind }
   }
 
+  /**
+   * Run a verification command on a copy of the workspace.
+   *
+   * The reviewer must not be able to change the artifact it reviews, so the
+   * command runs on a copy: the copy carries the submitted bytes and the real
+   * workspace is left alone. The command is an argument list and is not run
+   * through a shell, so it cannot smuggle in a second command. The outcome is
+   * recorded as an observation bound to the submitted artifact, so it cannot
+   * be used to judge a later submission.
+   */
+  async verifyFromCaller(sessionId: string, command: string[], timeoutMs = 60_000): Promise<unknown> {
+    const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id = ? AND role = 'reviewer' AND status = 'running'`).get(sessionId) as Row | undefined
+    if (!attempt) throw new LoopError('AUTH', '只有验收回合可以运行验证命令')
+    const submission = this.submission(String(attempt['submission_id']))
+    if (!submission) throw new LoopError('CONTRACT', '没有可以验证的提交')
+    const meta = this.meta(String(attempt['task_id']))
+    const goal = this.goal(String(meta['long_term_id']))
+    const workspace = String(goal['workspace'])
+    const stamps = submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) as Record<string, string> : {}
+    const bound = Object.entries(stamps).find(([, stamp]) => /^file:([a-f0-9]{64}):/.test(stamp))
+    if (!bound) throw new LoopError('CONTRACT', '这次提交没有绑定文件产物，验证结果无法与提交绑定')
+    const [artifact, stamp] = bound
+    const digest = /^file:([a-f0-9]{64}):/.exec(stamp)?.[1] ?? ''
+    const scratch = join(this.attemptDir(workspace, String(attempt['id'])), 'verify')
+    rmSync(scratch, { recursive: true, force: true })
+    mkdirSync(scratch, { recursive: true })
+    copyWorkspace(workspace, scratch)
+    const run = await runVerification(command, scratch, timeoutMs)
+    const id = randomUUID()
+    this.db.prepare('INSERT INTO lt_reviewer_observations(id, attempt_id, submission_id, artifact, sha256, kind, detail_json) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      id, String(attempt['id']), String(submission['id']), artifact, digest, 'command',
+      JSON.stringify({ command, exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr, timedOut: run.timedOut }),
+    )
+    return { observationId: id, artifact, sha256: digest, kind: 'command', command, exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr, timedOut: run.timedOut }
+  }
+
+  /** Bind a successful native read result to the submitted bytes, without trusting the caller's description. */
+  recordNativeObservation(chatId: string, callId: string, tool: 'read' | 'read_image', value: unknown, content: unknown[]): void {
+    const attempt = this.db.prepare(`SELECT * FROM lt_attempts WHERE cursor_chat_id = ? AND role = 'reviewer' AND status = 'running'`).get(chatId) as Row | undefined
+    if (!attempt || !value || typeof value !== 'object' || Array.isArray(value)) return
+    const result = value as Record<string, unknown>
+    if (typeof result['path'] !== 'string') return
+    const submission = this.submission(String(attempt['submission_id']))
+    const meta = this.meta(String(attempt['task_id']))
+    const goal = this.goal(String(meta['long_term_id']))
+    const workspace = String(goal['workspace'])
+    const dir = this.attemptDir(workspace, String(submission['attempt_id']))
+    const body = JSON.parse(String(submission['body_json'])) as Record<string, unknown>
+    const stamps = submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) as Record<string, string> : {}
+    let path: string
+    try { path = realpathSync(result['path']) } catch { return }
+    const entry = Object.entries(stamps).find(([name]) => {
+      const located = this.locateArtifact(workspace, dir, name, body)
+      return located.ok && located.path === path
+    })
+    if (!entry) return
+    const [artifact, stamp] = entry
+    const digest = /^file:([a-f0-9]{64}):/.exec(stamp)?.[1]
+    if (!digest) return
+    let kind: string
+    if (tool === 'read') {
+      const lines = result['lines']
+      const offset = result['offset']
+      if (!Array.isArray(lines) || !lines.length || lines.length > 200 || !Number.isSafeInteger(offset) || Number(offset) < 1) return
+      let observed: ReturnType<typeof observeTextArtifact>
+      try { observed = observeTextArtifact(realpathSync(workspace), relative(realpathSync(workspace), path), Number(offset), lines.length) } catch { return }
+      if (observed.sha256 !== digest) return
+      const actual = observed.text.split('\n')
+      const delivered = content.some(block => {
+        if (!block || typeof block !== 'object') return false
+        const textBlock = block as Record<string, unknown>
+        const expected = actual.map((line, index) => `${Number(offset) + index}: ${line}`).join('\n')
+        return textBlock['type'] === 'text' && typeof textBlock['text'] === 'string' && textBlock['text'].includes(`<content>\n${expected}\n\n`)
+      })
+      if (!delivered || actual.length !== lines.length || lines.some((line, index) => {
+        if (!line || typeof line !== 'object') return true
+        const item = line as Record<string, unknown>
+        return item['number'] !== Number(offset) + index || item['text'] !== actual[index]
+      })) return
+      kind = 'native_text'
+    } else {
+      const image = result['image']
+      if (!image || typeof image !== 'object') return
+      const attachment = (image as Record<string, unknown>)['attachmentId']
+      const delivered = content.some(block => {
+        if (!block || typeof block !== 'object') return false
+        const imageBlock = block as Record<string, unknown>
+        const ref = imageBlock['attachment']
+        return imageBlock['type'] === 'image' && ref && typeof ref === 'object' && (ref as Record<string, unknown>)['attachmentId'] === attachment
+      })
+      if (attachment !== `sha256:${digest}` || !delivered || evidenceStamp(path) !== stamp) return
+      kind = 'native_image'
+    }
+    this.db.prepare('INSERT OR IGNORE INTO lt_reviewer_observations(id, attempt_id, submission_id, artifact, sha256, kind) VALUES (?, ?, ?, ?, ?, ?)').run(
+      `native:${String(attempt['id'])}:${callId}`, String(attempt['id']), String(submission['id']), artifact, digest, kind,
+    )
+  }
+
   retryBlockedReview(goalId: string, taskId: string, sessionId: string): void {
     this.requireOwner(goalId, sessionId)
     this.requireActive(goalId)
     if (String(this.meta(taskId)['long_term_id']) !== goalId || this.provider.getTask(taskId).status !== 'in_review') throw new LoopError('STATE', '没有可恢复的验收')
+    const latest = this.db.prepare(`SELECT * FROM lt_attempts WHERE task_id = ? AND role = 'reviewer'
+      AND submission_id = (SELECT id FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1)
+      ORDER BY n DESC LIMIT 1`).get(taskId, taskId) as Row | undefined
+    if (latest?.['status'] === 'infra_blocked') {
+      this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', infra_retry_count = 0, retry_at = 0, ended_at = NULL WHERE id = ?`).run(String(latest['id']))
+      this.note('reviewer.retry', { taskId, attemptId: latest['id'], recovery: 'same_session' })
+      return
+    }
+    if (latest?.['status'] === 'session_lost') {
+      this.db.prepare(`UPDATE lt_attempts SET status = 'authorized_retry' WHERE id = ?`).run(String(latest['id']))
+      this.note('reviewer.retry', { taskId, attemptId: latest['id'], recovery: 'new_session_authorized' })
+      return
+    }
     const review = this.db.prepare(`SELECT r.id FROM lt_reviews r JOIN lt_submissions s ON s.id = r.submission_id WHERE r.task_id = ? AND r.verdict = 'BLOCKED' AND r.applied = 1 AND s.id = (SELECT id FROM lt_submissions WHERE task_id = ? ORDER BY rowid DESC LIMIT 1)`).get(taskId, taskId) as Row | undefined
     if (!review) throw new LoopError('STATE', '当前提交没有能力阻塞')
     this.db.prepare('UPDATE lt_reviews SET applied = 0, turn_succeeded = 0 WHERE id = ?').run(String(review['id']))
@@ -950,8 +1188,8 @@ export class LongTermStore {
     attemptBudget?: number
     metrics?: unknown[]
     verificationPlan?: string
-    executor: RoleSpec
-    reviewer: RoleSpec
+    executor?: RoleInput
+    reviewer?: RoleInput
     idempotencyKey?: string
   }): { taskId: string, identifier: string, skillBlock: string | null, reused?: boolean } {
     this.requireOwner(id, sessionId)
@@ -963,9 +1201,10 @@ export class LongTermStore {
       if (prior) return { ...(JSON.parse(String(prior['result_json'])) as { taskId: string, identifier: string, skillBlock: string | null }), reused: true }
     }
     const mandate = this.mandate(id)
-    for (const spec of [input.executor, input.reviewer]) this.assertRole(spec, mandate.modelRoute)
-    const names = [...input.executor.skills, ...input.reviewer.skills]
-    const resolved = input.executor.skills.map(name => ({ name, skill: resolveSkill(name) }))
+    const executor = this.roleSpec('executor', input.executor, mandate.modelRoute)
+    const reviewer = this.roleSpec('reviewer', input.reviewer, mandate.modelRoute)
+    const names = [...executor.skills, ...reviewer.skills]
+    const resolved = executor.skills.map(name => ({ name, skill: resolveSkill(name) }))
     const missing = [...new Set(names.filter(name => resolveSkill(name) === null))]
     const goal = this.goal(id)
     const owner = this.owner(id)
@@ -979,17 +1218,18 @@ export class LongTermStore {
       labels: [input.kind],
       source: { longTermId: id, kind: input.kind },
     }, owner)
-    const executorJson = { ...input.executor, resolvedSkills: resolved.filter(item => item.skill).map(item => item.skill as ResolvedSkill) }
-    const executorMetrics = input.executor.acceptanceCriteria ?? []
-    const reviewerMetrics = input.reviewer.acceptanceCriteria ?? []
-    const metrics = input.metrics ? normalizeMetrics(input.metrics) : (JSON.stringify(executorMetrics) === JSON.stringify(reviewerMetrics) ? executorMetrics : undefined)
-    const conflict = input.metrics ? 0 : (executorMetrics.length || reviewerMetrics.length) && JSON.stringify(executorMetrics) !== JSON.stringify(reviewerMetrics) ? 1 : 0
+    const executorJson = { ...executor, resolvedSkills: resolved.filter(item => item.skill).map(item => item.skill as ResolvedSkill) }
+    const executorMetrics = executor.acceptanceCriteria ?? []
+    const reviewerMetrics = reviewer.acceptanceCriteria ?? []
+    const sharedMetrics = normalizeMetrics(input.metrics ?? [])
+    const conflict = !sharedMetrics.length && !isDeepStrictEqual(executorMetrics, reviewerMetrics)
+    const metrics = sharedMetrics.length ? sharedMetrics : conflict ? null : executorMetrics.length ? executorMetrics : [input.objective]
     this.db.prepare(`INSERT INTO lt_task_meta(task_id, long_term_id, kind, method, objective, rationale, executor_json, reviewer_json, attempt_budget, contract_version, execution_epoch, skill_block, created_at, metrics_json, verification_plan, metrics_conflict)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)`).run(
       task.id, id, input.kind, input.method ?? null, input.objective, input.rationale,
-      JSON.stringify(executorJson), JSON.stringify(input.reviewer),
+      JSON.stringify(executorJson), JSON.stringify(reviewer),
       input.attemptBudget ?? 3, Number(goal['execution_epoch']), missing.length ? missing.join(',') : null, this.now(),
-      metrics ? JSON.stringify(metrics) : null, input.verificationPlan ?? null, conflict,
+      metrics ? JSON.stringify(metrics) : null, input.verificationPlan?.trim() || null, Number(conflict),
     )
     for (const dep of input.dependsOn ?? []) {
       const dependency = this.provider.getTask(dep)
@@ -1063,6 +1303,15 @@ export class LongTermStore {
     const task = this.provider.getTask(String(attempt['task_id']))
     if (task.status !== 'in_progress') return
     const actor = { kind: 'agent' as const, actorId: String(attempt['session_id']), sessionId: String(attempt['session_id']), agentId: String(attempt['session_id']) }
+    const meta = this.meta(task.id)
+    const goal = this.goal(String(meta['long_term_id']))
+    const invalid = this.submissionDrift(submission, meta, goal)
+    if (invalid.length) {
+      this.db.prepare("UPDATE lt_attempts SET status = 'contract_invalid' WHERE id = ?").run(String(attempt['id']))
+      this.db.prepare('UPDATE lt_submissions SET turn_succeeded = 0 WHERE id = ?').run(String(submission['id']))
+      this.provider.releaseClaim(task.id, task.version, invalid.join('；'), actor)
+      return
+    }
     const body = JSON.parse(String(submission['body_json'])) as { summary?: unknown }
     const summary = typeof body?.summary === 'string' ? body.summary : 'submission'
     try {
@@ -1102,6 +1351,22 @@ export class LongTermStore {
     if (verdict === 'PASS' && review['requirement_versions'] != null && String(review['requirement_versions']) !== this.requirementContext(goalId, taskId).stamp) {
       verdict = 'REVISE'
       this.db.prepare("UPDATE lt_reviews SET verdict = 'REVISE', defects_json = ? WHERE id = ?").run(JSON.stringify(['用户需求在验收期间已修改，需按当前要求重新提交并验收。']), String(review['id']))
+    }
+    if (verdict === 'PASS') {
+      const submission = this.submission(submissionId)
+      const requirements = this.requirementContext(goalId, taskId)
+      const recorded = submission['requirement_versions']
+      if (recorded == null ? requirements.effective.length > 0 : String(recorded) !== requirements.stamp) {
+        verdict = 'REVISE'
+        this.db.prepare("UPDATE lt_reviews SET verdict = 'REVISE', defects_json = ? WHERE id = ?").run(JSON.stringify(['提交执行时的用户需求版本已失效，需按当前要求重新执行并验收。']), String(review['id']))
+      }
+    }
+    if (verdict === 'PASS') {
+      const invalid = this.submissionDrift(this.submission(submissionId), meta, this.goal(goalId))
+      if (invalid.length) {
+        verdict = 'REVISE'
+        this.db.prepare("UPDATE lt_reviews SET verdict = 'REVISE', defects_json = ? WHERE id = ?").run(JSON.stringify(invalid), String(review['id']))
+      }
     }
     if (verdict === 'PASS') {
       const deps = this.db.prepare('SELECT depends_on, resolution_version FROM lt_deps WHERE task_id = ?').all(taskId)
@@ -1304,7 +1569,7 @@ export class LongTermStore {
   }
 
   runningCount(id: string): number {
-    return this.tasks(id).filter(task => task.status === 'in_progress' || (task.status === 'in_review' && !this.reviewResourceBlocked(task.id))).length
+    return this.tasks(id).filter(task => task.status === 'in_progress' || (task.status === 'in_review' && !this.reviewResourceBlocked(task.id) && !this.reviewInfrastructureBlocked(task.id))).length
   }
 
   claimExecutor(id: string, taskId: string): { attemptId: string, sessionId: string, dir: string } {
@@ -1331,9 +1596,9 @@ export class LongTermStore {
       this.provider.claim(task.id, { expectedVersion: task.version, sessionId, agentId: sessionId }, actor)
       holding = true
       const executor = JSON.parse(String(meta['executor_json'])) as RoleSpec & { resolvedSkills?: ResolvedSkill[] }
-      this.db.prepare(`INSERT INTO lt_attempts(id, task_id, n, role, session_id, skills_json, model_route, status, started_at)
-        VALUES (?, ?, ?, 'executor', ?, ?, ?, 'running', ?)`).run(
-        attemptId, taskId, used + 1, sessionId, JSON.stringify(executor.resolvedSkills ?? []), executor.modelRoute, this.now(),
+      this.db.prepare(`INSERT INTO lt_attempts(id, task_id, n, role, session_id, skills_json, model_route, status, started_at, contract_version, requirement_versions)
+        VALUES (?, ?, ?, 'executor', ?, ?, ?, 'running', ?, ?, ?)`).run(
+        attemptId, taskId, used + 1, sessionId, JSON.stringify(executor.resolvedSkills ?? []), executor.modelRoute, this.now(), Number(meta['contract_version']), this.requirementContext(id, taskId).stamp,
       )
       const dir = join(String(goal['workspace']), '.longterm', 'attempts', attemptId)
       mkdirSync(dir, { recursive: true })
@@ -1460,6 +1725,10 @@ export class LongTermStore {
     if (Number(goal['execution_epoch']) !== Number(meta['execution_epoch'])) throw new LoopError('EPOCH', '停止后的提交无效')
     if (['completed', 'exhausted', 'failed', 'cancelled'].includes(String(goal['status']))) throw new LoopError('STOPPED', '目标已结束')
     if (goal['status'] === 'paused' || this.userPaused(input.taskId)) throw new LoopError('PAUSED', '任务已暂停')
+    const contractVersion = Number(meta['contract_version'])
+    if (attempt['contract_version'] != null && Number(attempt['contract_version']) !== contractVersion) {
+      throw new LoopError('STALE', '执行期间任务合同已变更，需要按当前合同重新执行')
+    }
     const contract = (JSON.parse(String(meta['executor_json'])) as RoleSpec).outputContract
     const normalized = normalizeSubmissionBody(input.body, contract)
     if (normalized.violations.length) {
@@ -1472,7 +1741,9 @@ export class LongTermStore {
       // The same effective submission is idempotent: no second record, no
       // second write. A different content never replaces a frozen delivery.
       const stored = normalizeSubmissionBody(JSON.parse(String(existing['body_json'])), contract)
-      if (JSON.stringify(stored.body) !== JSON.stringify(body)) throw new LoopError('STATE', '这一轮已经有正式提交，不能换成另一份')
+      const invalid = this.submissionDrift(existing, meta, goal)
+      if (invalid.length) throw new LoopError('STALE', invalid.join('；'))
+      if (!isDeepStrictEqual(stored.body, body)) throw new LoopError('STATE', '这一轮已经有正式提交，不能换成另一份')
       this.applyPendingTransition(input.attemptId)
       return { submissionId: String(existing['id']), recovered: true, accepted: true, violations: [], facts: this.submissionFacts(input.taskId, String(existing['id'])) }
     }
@@ -1486,9 +1757,9 @@ export class LongTermStore {
     }
     const submissionId = randomUUID()
     const evidence = this.evidenceMap(workspace, attemptDir, contract, body)
-    this.db.prepare(`INSERT INTO lt_submissions(id, task_id, attempt_id, contract_version, execution_epoch, body_json, created_at, contract_ok, evidence_json, turn_succeeded)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(
-      submissionId, input.taskId, input.attemptId, Number(meta['contract_version']), Number(goal['execution_epoch']), JSON.stringify(body), this.now(), JSON.stringify(evidence), turnEnded ? 1 : 0,
+    this.db.prepare(`INSERT INTO lt_submissions(id, task_id, attempt_id, contract_version, execution_epoch, body_json, created_at, contract_ok, evidence_json, turn_succeeded, requirement_versions)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`).run(
+      submissionId, input.taskId, input.attemptId, contractVersion, Number(goal['execution_epoch']), JSON.stringify(body), this.now(), JSON.stringify(evidence), turnEnded ? 1 : 0, typeof attempt['requirement_versions'] === 'string' ? attempt['requirement_versions'] : null,
     )
     this.db.prepare('UPDATE lt_attempts SET submission_id = ?, status = ?, ended_at = ?, turn_succeeded = ? WHERE id = ?').run(submissionId, 'submitted', this.now(), turnEnded ? 1 : 0, input.attemptId)
     this.note('task.submitted', { taskId: input.taskId, submissionId, attemptId: input.attemptId })
@@ -1535,7 +1806,7 @@ export class LongTermStore {
     return undefined
   }
 
-  markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交', failureKind: 'exit_without_submission' | 'execution_error' | 'submission_rejected' | 'startup_error' | 'resume_error' | 'api_error' | 'blocked' = 'exit_without_submission'): 'recover' | 'blocked' {
+  markExitWithoutSubmission(taskId: string, attemptId: string, sessionId: string, reason = '进程结束但没有正式提交', failureKind: 'exit_without_submission' | 'execution_error' | 'submission_rejected' | 'startup_error' | 'resume_error' | 'api_error' | 'blocked' = 'exit_without_submission', options: { retryAfterMs?: number, rateLimited?: boolean } = {}): 'recover' | 'blocked' {
     const attempt = this.attempt(attemptId)
     if (String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '会话不匹配')
     const control = this.controlDisposition(taskId, attemptId)
@@ -1555,7 +1826,20 @@ export class LongTermStore {
       // The same attempt is recovered. A commit that is already on record is not
       // redone; the role only has to finish its turn so the commit can take
       // effect. The semantic rework budget is not touched by this.
-      this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', ${counter} = ?, ended_at = NULL WHERE id = ?`).run(used + 1, attemptId)
+      // The first retry after a provider fault goes straight back to the same
+      // role. Only a repeated fault waits, and that wait runs on the wall clock
+      // rather than on the business clock the store injects: a frozen test
+      // clock must not park a task in recovery forever.
+      let retryAt = infrastructure && used > 0 ? Date.now() + infraRetryDelayMs(used) : 0
+      if (infrastructure && options.rateLimited) {
+        // The provider is limiting this route. The wait it asks for is shared
+        // by every task on that provider, and it is never shorter than the
+        // local backoff, so a rate-limited provider is not asked again early.
+        const asked = Math.max(0, options.retryAfterMs ?? 0)
+        const until = this.noteRateLimit(this.limitScope(this.attemptRoute(taskId, 'executor')), Date.now() + asked, reason)
+        retryAt = Math.max(retryAt, until)
+      }
+      this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', ${counter} = ?, retry_at = ?, ended_at = NULL WHERE id = ?`).run(used + 1, retryAt, attemptId)
       this.note(infrastructure ? 'task.infra_retry' : 'task.recover', { taskId, attemptId, reason, failureKind, [infrastructure ? 'infraRetry' : 'recovery']: used + 1, afterSubmission: committed })
       return 'recover'
     }
@@ -1595,6 +1879,42 @@ export class LongTermStore {
         AND verdict = 'BLOCKED' AND applied = 1`).get(taskId))
   }
 
+  reviewInfrastructureBlocked(taskId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM lt_attempts a
+      LEFT JOIN lt_reviews r ON r.submission_id = a.submission_id AND r.applied = 1
+      WHERE a.task_id = ? AND a.role = 'reviewer' AND a.status IN ('infra_blocked', 'session_lost')
+        AND r.id IS NULL AND a.n = (SELECT MAX(newer.n) FROM lt_attempts newer WHERE newer.task_id = a.task_id AND newer.role = 'reviewer' AND newer.submission_id = a.submission_id)
+      LIMIT 1`).get(taskId))
+  }
+
+  reviewerInfrastructureRecovery(attemptId: string): boolean {
+    const row = this.db.prepare('SELECT failure_kind, infra_retry_count FROM lt_attempts WHERE id = ? AND role = \'reviewer\'').get(attemptId) as Row | undefined
+    return Boolean(row && Number(row['infra_retry_count'] ?? 0) > 0 && INFRASTRUCTURE_FAILURES.has(String(row['failure_kind'] ?? '')))
+  }
+
+  /**
+   * Whether the executor's pending recovery is a runtime fault rather than a
+   * semantic rework.
+   *
+   * A runtime fault continues the attempt the provider interrupted, so it runs
+   * on the infrastructure allowance. A rework is the task's own work and keeps
+   * using the effective work budget.
+   */
+  executorInfraRetryPending(taskId: string): boolean {
+    const row = this.db.prepare(`SELECT status, failure_kind FROM lt_attempts
+      WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
+    return row?.['status'] === 'needs_recovery' && INFRASTRUCTURE_FAILURES.has(String(row['failure_kind'] ?? ''))
+  }
+
+  reviewerInfraRetryPending(taskId: string): boolean {
+    const pending = this.db.prepare(`SELECT s.id FROM lt_submissions s LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1
+      WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(taskId) as Row | undefined
+    if (!pending) return false
+    const attempt = this.db.prepare(`SELECT status, failure_kind FROM lt_attempts
+      WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? ORDER BY n DESC LIMIT 1`).get(taskId, String(pending['id'])) as Row | undefined
+    return attempt?.['status'] === 'needs_recovery' && INFRASTRUCTURE_FAILURES.has(String(attempt['failure_kind'] ?? ''))
+  }
+
   canRetryReview(taskId: string): boolean {
     if (this.provider.getTask(taskId).status !== 'in_review') return false
     // Only a verdict that actually took effect counts as reviewed. A verdict
@@ -1603,10 +1923,49 @@ export class LongTermStore {
       LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1
       WHERE s.task_id = ? AND r.id IS NULL ORDER BY s.rowid DESC LIMIT 1`).get(taskId) as Row | undefined
     if (!pending) return false
+    const recovery = this.db.prepare(`SELECT status, retry_at FROM lt_attempts
+      WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? ORDER BY n DESC LIMIT 1`).get(taskId, String(pending['id'])) as Row | undefined
+    if (recovery?.['status'] === 'needs_recovery') {
+      if (Number(recovery['retry_at'] ?? 0) > Date.now()) return false
+      // The provider limit is shared, so the review waits for it as well.
+      return this.rateLimitUntil(this.limitScope(this.attemptRoute(taskId, 'reviewer'))) <= Date.now()
+    }
+    if (recovery?.['status'] === 'infra_blocked' || recovery?.['status'] === 'session_lost') return false
+    if (recovery?.['status'] === 'authorized_retry') return true
     return this.reviewerFailures(taskId, String(pending['id'])) < 2
   }
 
+  /**
+   * Whether the executor may be resumed right now.
+   *
+   * An infrastructure failure waits before the same role is tried again, so a
+   * provider that stays down cannot spin the loop.
+   */
   needsRecovery(taskId: string): boolean {
+    const row = this.db.prepare(`SELECT status, retry_at FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
+    if (row?.['status'] !== 'needs_recovery') return false
+    if (Number(row['retry_at'] ?? 0) > Date.now()) return false
+    // The provider is still limiting this route, so the task waits even though
+    // its own backoff is over. The wait costs no budget.
+    return this.rateLimitUntil(this.limitScope(this.attemptRoute(taskId, 'executor'))) <= Date.now()
+  }
+
+  /** When the pending recovery may run, or 0 when nothing is waiting. */
+  recoveryRetryAt(taskId: string): number {
+    const pendingReviewer = this.pendingReviewerRecovery(taskId)
+    if (pendingReviewer) {
+      const reviewerScope = this.limitScope(this.attemptRoute(taskId, 'reviewer'))
+      return Math.max(Number(pendingReviewer['retry_at'] ?? 0), this.rateLimitUntil(reviewerScope))
+    }
+    const row = this.db.prepare(`SELECT status, retry_at FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
+    if (row?.['status'] !== 'needs_recovery') return 0
+    const scope = this.limitScope(this.attemptRoute(taskId, 'executor'))
+    return Math.max(Number(row['retry_at'] ?? 0), this.rateLimitUntil(scope))
+  }
+
+  /** Whether an attempt is still waiting to be recovered, whatever the backoff says. */
+  recoveryPending(taskId: string): boolean {
+    if (this.pendingReviewerRecovery(taskId)) return true
     const row = this.db.prepare(`SELECT status FROM lt_attempts WHERE task_id = ? AND role = 'executor' ORDER BY n DESC LIMIT 1`).get(taskId) as Row | undefined
     return row?.['status'] === 'needs_recovery'
   }
@@ -1614,6 +1973,57 @@ export class LongTermStore {
   reviewerFailures(taskId: string, submissionId: string): number {
     const row = this.db.prepare(`SELECT COUNT(*) AS n FROM lt_attempts WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? AND status = 'failed'`).get(taskId, submissionId) as Row
     return Number(row['n'])
+  }
+
+  private pendingReviewerRecovery(taskId: string): Row | undefined {
+    return this.db.prepare(`SELECT a.status, a.retry_at FROM lt_attempts a
+      JOIN lt_submissions s ON s.id = a.submission_id
+      LEFT JOIN lt_reviews r ON r.submission_id = s.id AND r.applied = 1
+      WHERE a.task_id = ? AND a.role = 'reviewer' AND a.status = 'needs_recovery' AND r.id IS NULL
+      ORDER BY a.n DESC LIMIT 1`).get(taskId) as Row | undefined
+  }
+
+  reviewerChatId(attemptId: string): string | undefined {
+    const row = this.db.prepare('SELECT cursor_chat_id FROM lt_attempts WHERE id = ? AND role = \'reviewer\'').get(attemptId) as Row | undefined
+    return row?.['cursor_chat_id'] ? String(row['cursor_chat_id']) : undefined
+  }
+
+  blockReviewerSessionLost(taskId: string, attemptId: string, sessionId: string, reason: string): void {
+    const attempt = this.attempt(attemptId)
+    if (String(attempt['role']) !== 'reviewer' || String(attempt['task_id']) !== taskId || String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '验收会话不匹配')
+    this.db.prepare(`UPDATE lt_attempts SET status = 'session_lost', ended_at = ?, turn_succeeded = 0, failure_kind = 'resume_error' WHERE id = ?`).run(this.now(), attemptId)
+    const goalId = String(this.meta(taskId)['long_term_id'])
+    this.enqueue(goalId, 'reviewer.failed', { taskId, submissionId: attempt['submission_id'], reason, blocked: true }, `review-session-lost:${attemptId}`)
+    this.note('reviewer.session_lost', { taskId, submissionId: attempt['submission_id'], attemptId, reason })
+    this.enqueue(goalId, 'reviewer.blocked', { taskId, submissionId: attempt['submission_id'], reason }, `review-session-blocked:${attemptId}`)
+  }
+
+  markReviewerInfrastructureFailure(taskId: string, attemptId: string, sessionId: string, reason: string, failureKind: 'api_error' | 'startup_error' | 'resume_error', options: { retryAfterMs?: number, rateLimited?: boolean } = {}): 'recover' | 'blocked' {
+    const attempt = this.attempt(attemptId)
+    if (String(attempt['role']) !== 'reviewer' || String(attempt['task_id']) !== taskId || String(attempt['session_id']) !== sessionId) throw new LoopError('AUTH', '验收会话不匹配')
+    const control = this.controlDisposition(taskId, attemptId)
+    if (control) return control === 'paused' ? 'recover' : 'blocked'
+    this.db.prepare('UPDATE lt_attempts SET turn_succeeded = 0, failure_kind = ? WHERE id = ?').run(failureKind, attemptId)
+    const used = Number(attempt['infra_retry_count'] ?? 0)
+    if (used < INFRASTRUCTURE_RETRY_LIMIT && this.provider.getTask(taskId).status === 'in_review') {
+      let retryAt = used > 0 ? Date.now() + infraRetryDelayMs(used) : 0
+      if (options.rateLimited) {
+        // The limit belongs to the provider, so the wait applies to the whole
+        // route and not only to the reviewer turn that hit it.
+        const asked = Math.max(0, options.retryAfterMs ?? 0)
+        const until = this.noteRateLimit(this.limitScope(this.attemptRoute(taskId, 'reviewer')), Date.now() + asked, reason)
+        retryAt = Math.max(retryAt, until)
+      }
+      this.db.prepare(`UPDATE lt_attempts SET status = 'needs_recovery', infra_retry_count = ?, retry_at = ?, ended_at = NULL WHERE id = ?`).run(used + 1, retryAt, attemptId)
+      this.note('reviewer.infra_retry', { taskId, submissionId: attempt['submission_id'], attemptId, reason, failureKind, infraRetry: used + 1 })
+      return 'recover'
+    }
+    this.db.prepare(`UPDATE lt_attempts SET status = 'infra_blocked', ended_at = ? WHERE id = ?`).run(this.now(), attemptId)
+    const goalId = String(this.meta(taskId)['long_term_id'])
+    this.enqueue(goalId, 'reviewer.failed', { taskId, submissionId: attempt['submission_id'], reason, failureKind, blocked: true }, `review-infra-blocked:${attemptId}`)
+    this.note('reviewer.infra_blocked', { taskId, submissionId: attempt['submission_id'], attemptId, reason, failureKind })
+    this.enqueue(goalId, 'reviewer.blocked', { taskId, submissionId: attempt['submission_id'], reason }, `review-infra-blocked-event:${attemptId}`)
+    return 'blocked'
   }
 
   blockUnreviewed(taskId: string, reason: string): void {
@@ -1648,8 +2058,7 @@ export class LongTermStore {
   checkArtifacts(workspace: string, attemptDir: string, contract: RoleSpec['outputContract'], body: unknown): { op: string, ok: boolean, detail: string }[] {
     const record = body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {}
     const checks: { op: string, ok: boolean, detail: string }[] = []
-    for (const name of contract.requiredArtifacts ?? []) {
-      if (name === 'submission.json') continue
+    for (const name of submissionArtifactNames(contract, record)) {
       const located = this.locateArtifact(workspace, attemptDir, name, record)
       if (located.ok && located.path && statSync(located.path).isDirectory()) {
         checks.push({ op: 'read', ok: false, detail: `产物 ${name} 是目录，不能当作完整证据，请写明具体文件` })
@@ -1680,6 +2089,11 @@ export class LongTermStore {
     }
     const existing = this.db.prepare(`SELECT * FROM lt_attempts WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? AND status = 'running'`).get(taskId, submissionId) as Row | undefined
     if (existing) return { attemptId: String(existing['id']), sessionId: String(existing['session_id']) }
+    const recovery = this.db.prepare(`SELECT * FROM lt_attempts WHERE task_id = ? AND role = 'reviewer' AND submission_id = ? AND status IN ('needs_recovery', 'paused', 'pause_resume') ORDER BY n DESC LIMIT 1`).get(taskId, submissionId) as Row | undefined
+    if (recovery) {
+      this.db.prepare(`UPDATE lt_attempts SET status = 'running', retry_at = 0 WHERE id = ?`).run(String(recovery['id']))
+      return { attemptId: String(recovery['id']), sessionId: String(recovery['session_id']) }
+    }
     const meta = this.meta(taskId)
     const reviewer = JSON.parse(String(meta['reviewer_json'])) as RoleSpec
     const attemptId = randomUUID()
@@ -1762,10 +2176,20 @@ export class LongTermStore {
       const metrics = this.contractView(input.taskId).metrics ?? []
       const requirements = this.observationRequirements(input.taskId)
       const stamps = submission['evidence_json'] ? JSON.parse(String(submission['evidence_json'])) as Record<string, string> : {}
+      const fields = normalizeSubmissionBody(JSON.parse(String(submission['body_json']))).body.fields
+      const hasStructuredResult = Object.keys(stamps).length > 0 || Object.keys(fields).length > 0
+      const native = this.db.prepare(`SELECT * FROM lt_reviewer_observations WHERE attempt_id = ? AND submission_id = ? AND kind IN ('native_text', 'native_image')`).all(String(reviewerAttempt['id']), input.submissionId) as Row[]
+      const nativeVerified = (kind: string | undefined) => native.some(observation => {
+        const match = kind === undefined || (kind === 'text' && observation['kind'] === 'native_text') || (kind === 'image' && observation['kind'] === 'native_image')
+        return match && stamps[String(observation['artifact'])]?.startsWith(`file:${String(observation['sha256'])}:`)
+      })
       for (let index = 0; index < metrics.length; index += 1) {
         const check = (input.verification ?? []).find(item => item && typeof item === 'object' && (item as Record<string, unknown>)['metricIndex'] === index) as Record<string, unknown> | undefined
         const ids = check?.['observationIds']
         const requiredKind = requirements[index]
+        // A natural-language result can be assessed directly against the goal.
+        if (!requiredKind && !hasStructuredResult) continue
+        if (nativeVerified(requiredKind)) continue
         if (requiredKind && requiredKind !== 'text' && requiredKind !== 'field') {
           throw new LoopError('CAPABILITY_UNAVAILABLE', `指标 ${index + 1} 要求 ${requiredKind} 观测；本宿主没有可用于通过该指标的观测能力，请记录 BLOCKED。`)
         }
@@ -1784,12 +2208,16 @@ export class LongTermStore {
         if (typeof check['criterionId'] !== 'string' || check['verdict'] !== 'satisfied') continue
         const refs = check['evidenceRefs']
         const ids = check['observationIds']
-        const valid = Array.isArray(refs) && refs.length > 0 && Array.isArray(ids) && ids.length > 0 && refs.every(ref => ids.some(id => {
+        const valid = Array.isArray(refs) && refs.length > 0 && refs.every(ref => {
+          const nativeMatch = native.some(observation => ref === observation['artifact'] && stamps[String(ref)]?.startsWith(`file:${String(observation['sha256'])}:`))
+          if (nativeMatch) return true
+          return Array.isArray(ids) && ids.some(id => {
           if (typeof id !== 'string') return false
           const observation = this.db.prepare('SELECT * FROM lt_reviewer_observations WHERE id = ? AND attempt_id = ? AND submission_id = ?').get(id, String(reviewerAttempt['id']), input.submissionId) as Row | undefined
           if (!observation) return false
           return (observation['kind'] === 'text' && ref === observation['artifact'] && stamps[String(ref)]?.startsWith(`file:${String(observation['sha256'])}:`)) || (!(executor.outputContract.requiredArtifacts ?? []).some(name => name !== 'submission.json') && observation['kind'] === 'field' && ref === input.submissionId && observation['sha256'] === createHash('sha256').update(String(submission['body_json'])).digest('hex'))
-        }))
+          })
+        })
         if (!valid) throw new LoopError('CAPABILITY_UNAVAILABLE', `整体条款 ${check['criterionId']} 缺少对应产物的独立观察`)
       }
     }
@@ -2194,8 +2622,7 @@ export class LongTermStore {
       const value = fields[name]
       if (value === undefined || value === null || value === '') violations.push(`缺少字段 ${name}`)
     }
-    for (const name of contract.requiredArtifacts ?? []) {
-      if (name === 'submission.json') continue
+    for (const name of submissionArtifactNames(contract, record)) {
       const located = this.locateArtifact(workspace, attemptDir, name, record)
       if (!located.ok) violations.push(located.detail)
       else if (located.path && statSync(located.path).isDirectory()) violations.push(`产物 ${name} 是目录，不能当作完整证据，请写明具体文件`)
@@ -2207,14 +2634,20 @@ export class LongTermStore {
   private evidenceMap(workspace: string, attemptDir: string, contract: RoleSpec['outputContract'], body: unknown): Record<string, string> {
     const record = body !== null && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {}
     const evidence: Record<string, string> = {}
-    for (const name of contract.requiredArtifacts ?? []) {
-      if (name === 'submission.json') continue
+    for (const name of submissionArtifactNames(contract, record)) {
       const located = this.locateArtifact(workspace, attemptDir, name, record)
       if (located.ok && located.path && statSync(located.path).isFile() && readableFile(located.path)) {
         try { evidence[name] = evidenceStamp(located.path) } catch { evidence[name] = 'unreadable' }
       }
     }
     return evidence
+  }
+
+  private submissionDrift(submission: Row, meta: Row, goal: Row): string[] {
+    const problems = this.evidenceDrift(submission, String(goal['workspace']))
+    if (Number(submission['contract_version']) !== Number(meta['contract_version'])) problems.push('正式提交绑定的任务合同已变更')
+    if (Number(submission['execution_epoch']) !== Number(goal['execution_epoch'])) problems.push('正式提交绑定的执行纪元已变更')
+    return problems
   }
 
   private evidenceDrift(submission: Row, workspace: string): string[] {
@@ -2225,28 +2658,31 @@ export class LongTermStore {
     const drifted: string[] = []
     for (const [name, stamp] of Object.entries(stored)) {
       const located = this.locateArtifact(workspace, attemptDir, name, body)
-      if (!located.ok || !located.path || evidenceStamp(located.path) !== stamp) drifted.push(`产物已变化 ${name}`)
+      try {
+        if (located.ok && located.path && evidenceStamp(located.path) === stamp) continue
+      } catch { /* missing or unreadable artifact */ }
+      drifted.push(`产物已变化 ${name}`)
     }
     return drifted
   }
 
   private locateArtifact(workspace: string, attemptDir: string, name: string, record: Record<string, unknown>): { ok: boolean, detail: string, path?: string } {
-    if (name.includes('\0') || name.split('/').includes('..') || name.startsWith('/')) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
+    if (name.includes('\0') || name.split(/[\\/]/).includes('..') || isAbsolute(name)) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
     // The schema puts the artifact path under artifacts. Bodies written before
     // the schema named it at the top level; that history stays readable.
     const declared = record['artifacts'] !== null && typeof record['artifacts'] === 'object' && !Array.isArray(record['artifacts'])
       ? (record['artifacts'] as Record<string, unknown>)[name]
       : undefined
     const claimed = typeof declared === 'string' ? declared : (typeof record[name] === 'string' ? String(record[name]) : '')
-    if (claimed.includes('\0') || claimed.split('/').includes('..')) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
+    if (claimed.includes('\0') || claimed.split(/[\\/]/).includes('..')) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
     const root = existsSync(workspace) ? realpathSync(workspace) : workspace
     const candidate = claimed
-      ? (claimed.startsWith('/') ? claimed : join(root, claimed))
+      ? (isAbsolute(claimed) ? claimed : join(root, claimed))
       : (existsSync(join(attemptDir, name)) ? join(attemptDir, name) : join(root, name))
     if (!existsSync(candidate)) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
     let resolved = candidate
     try { resolved = realpathSync(candidate) } catch { return { ok: false, detail: `产物不存在或不在工作区 ${name}` } }
-    if (resolved !== root && !resolved.startsWith(`${root}/`)) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
+    if (resolved !== root && !resolved.startsWith(`${root}${sep}`)) return { ok: false, detail: `产物不存在或不在工作区 ${name}` }
     return { ok: true, detail: name, path: resolved }
   }
 
@@ -2270,14 +2706,17 @@ export class LongTermStore {
     }
   }
 
-  private assertRole(spec: RoleSpec, route: string): void {
-    if (!spec.role?.trim() || !spec.instruction?.trim()) throw new LoopError('CONTRACT', '角色和指令不能为空')
-    if (!spec.skills?.length) throw new LoopError('CONTRACT', '必须写明要加载的 skills')
-    const fields = spec.outputContract?.requiredFields ?? []
-    const artifacts = spec.outputContract?.requiredArtifacts ?? []
-    if (fields.length + artifacts.length === 0) throw new LoopError('CONTRACT', 'output contract 不能为空')
-    if (!spec.modelRoute?.trim()) throw new LoopError('ROUTE', '执行和验收都要写明各自的模型')
-    void route
+  private roleSpec(role: 'executor' | 'reviewer', input: RoleInput | undefined, route: string): RoleSpec {
+    if (input?.modelRoute !== undefined && !input.modelRoute.trim()) throw new LoopError('ROUTE', '模型路由不能为空')
+    return {
+      ...input,
+      role: input?.role?.trim() || role,
+      instruction: input?.instruction?.trim() || (role === 'executor' ? '按任务目标完成并提交结果。' : '独立核对提交是否满足任务目标。'),
+      skills: input?.skills ?? [role === 'executor' ? 'investigate' : 'independent-review'],
+      inputRefs: input?.inputRefs ?? [role === 'executor' ? 'workspace' : 'submission'],
+      outputContract: input?.outputContract ?? {},
+      modelRoute: input?.modelRoute?.trim() ?? route,
+    }
   }
 
   private nid(prefix: string, name: string): string {
@@ -2334,4 +2773,52 @@ function directoryStamp(path: string): string {
     else hash.update(`${name}:${fileHash(child)}:${info.size}`)
   }
   return `dir:${hash.digest('hex')}:files=${names.length}`
+}
+
+
+const verifySkip = new Set(['.git', '.longterm'])
+
+/** Copy a workspace so a verification command cannot change the real files. */
+function copyWorkspace(source: string, target: string): void {
+  for (const name of readdirSync(source)) {
+    if (verifySkip.has(name)) continue
+    const from = join(source, name)
+    const to = join(target, name)
+    const info = statSync(from)
+    if (info.isDirectory()) {
+      mkdirSync(to, { recursive: true })
+      copyWorkspace(from, to)
+    } else if (info.isFile()) {
+      cpSync(from, to, { dereference: true })
+    }
+  }
+}
+
+/** Run one command in the copy, without a shell, and collect its output. */
+function runVerification(command: string[], cwd: string, timeoutMs: number): Promise<{ exitCode: number | null, stdout: string, stderr: string, timedOut: boolean }> {
+  return new Promise(resolve => {
+    const child = spawn(command[0]!, command.slice(1), { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    const cap = 20_000
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', chunk => { if (stdout.length < cap) stdout += String(chunk) })
+    child.stderr.on('data', chunk => { if (stderr.length < cap) stderr += String(chunk) })
+    const timer = setTimeout(() => { timedOut = true; child.kill('SIGTERM') }, Math.max(1000, timeoutMs))
+    child.on('error', error => {
+      clearTimeout(timer)
+      resolve({ exitCode: null, stdout, stderr: stderr + String(error.message), timedOut })
+    })
+    child.on('close', code => {
+      clearTimeout(timer)
+      resolve({ exitCode: code, stdout, stderr, timedOut })
+    })
+  })
+}
+
+function submissionArtifactNames(contract: RoleSpec['outputContract'], body: Record<string, unknown>): string[] {
+  const required = (contract.requiredArtifacts ?? []).filter(name => name !== 'submission.json')
+  return [...new Set([...required, ...Object.keys((body['artifacts'] ?? {}) as Record<string, unknown>)])]
 }

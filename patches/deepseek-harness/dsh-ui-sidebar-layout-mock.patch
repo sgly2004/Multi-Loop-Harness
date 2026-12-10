@@ -1,0 +1,29 @@
+diff --git a/packages/client/ui-sidebar/tests/panel-list.client.spec.tsx b/packages/client/ui-sidebar/tests/panel-list.client.spec.tsx
+--- a/packages/client/ui-sidebar/tests/panel-list.client.spec.tsx
++++ b/packages/client/ui-sidebar/tests/panel-list.client.spec.tsx
+@@ -14,6 +14,9 @@
+ import type { TrackProductEvent } from '@deepseek-ai/dsh-client-product-analytics/client'
+ import { apply, inject } from '../src/client/index.ts'
+ 
++/** The geometry snapshot the layout service exposes to the frame. */
++type LayoutInfo = ReturnType<ILayout['geometry']['getSnapshot']>
++
+ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
+   interface LocaleNamespaceMap {
+     'sidebar-panel-test': 'alpha'
+@@ -45,9 +48,15 @@
+     panelInfo: runtime.panelInfo,
+     beginNavigation: vi.fn(() => new AbortController().signal),
+     toggleSidebar: vi.fn(),
++    setSidebarWidth: vi.fn(),
+     selectPanel: vi.fn((activePanelId: MainPanelId | null) => { runtime.panelInfo.set({ activePanelId }) }),
+     openRightbar: vi.fn(),
+     closeRightbar: vi.fn(),
++    geometry: createSnapshotStore<LayoutInfo>({
++      sidebar: 0, viewportWidth: 0, narrowExpanded: false, rightbar: null,
++      rightbarShown: false, rightbarTrack: false, rightbarFullscreen: false, rightbarInstant: false,
++    }),
++    setRightbarWidth: vi.fn(),
+   } satisfies ILayout
+   await runtime.mount({
+     inject: ['slots'],

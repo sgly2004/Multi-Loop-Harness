@@ -13,11 +13,14 @@ import { Cpu, Palette, Sparkles, Wallet } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { AppearanceSettingsSection } from "@/pages/settings/AppearanceSettingsSection";
+import { MaaSAccountCenter } from "@/pages/settings/MaaSAccountCenter";
+import { ModelSettingsSection } from "@/pages/settings/ModelSettingsSection";
 
 function SettingsSidebar() {
   const location = useLocation();
   const items = [
-    { to: "/settings/account", label: "账号与余额", icon: Wallet },
+    { to: "/settings/account", label: "MaaS 账户", icon: Wallet },
+    { to: "/settings/host-account", label: "宿主账号", icon: Wallet },
     { to: "/settings/appearance", label: "通用设置", icon: Palette },
     { to: "/settings/models", label: "模型", icon: Cpu },
     { to: "/settings/presets", label: "Agent 预设", icon: Sparkles },
@@ -135,11 +138,16 @@ function NativeSettings({ id, icon, title, description }: { id: string; icon: ty
 
 function SettingsMain() {
   const location = useLocation();
-  let section = <AccountSettingsSection />;
-  if (location.pathname.includes("/settings/appearance")) {
+  // The account center and the model configuration are the CollWe ones: they
+  // carry the account, the key and the per-category defaults. The native
+  // surfaces stay where they are the only truth, like the agent presets.
+  let section = <MaaSAccountCenter />;
+  if (location.pathname.includes("/settings/host-account")) {
+    section = <AccountSettingsSection />;
+  } else if (location.pathname.includes("/settings/appearance")) {
     section = <AppearanceSettingsSection />;
   } else if (location.pathname.includes("/settings/models")) {
-    section = <NativeSettings id="models" icon={Cpu} title="模型" description="DSH 原生提供方和模型配置。密钥只留在宿主设置里。" />;
+    section = <ModelSettingsSection />;
   } else if (location.pathname.includes("/settings/presets")) {
     section = <NativeSettings id="agent-presets" icon={Sparkles} title="Agent 预设" description="DSH 原生预设。创建、编辑和默认选择都走宿主。" />;
   }

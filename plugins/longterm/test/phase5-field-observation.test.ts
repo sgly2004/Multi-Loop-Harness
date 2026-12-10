@@ -7,7 +7,7 @@ import type { RoleReply, RoleTurn } from '../src/engine.ts'
 import { apply, runtime } from '../src/host.ts'
 import { registerLongTermTools } from '../src/tools.ts'
 
-test('API 默认字段合同通过原生提交、真实字段观察和验收', async () => {
+test('API 声明字段指标通过原生提交、真实字段观察和验收', async () => {
   const root = mkdtempSync(join(tmpdir(), 'lt-phase5-'))
   process.env.DSH_HOME = root
   const config = { dataDir: join(root, 'lt.sqlite') }
@@ -22,7 +22,7 @@ test('API 默认字段合同通过原生提交、真实字段观察和验收', a
   assert.equal(response.status, 200)
   const { goalId, taskId } = await response.json() as { goalId: string, taskId: string }
   const executor = JSON.parse(String(store.meta(taskId)['executor_json']))
-  assert.deepEqual(executor.outputContract, { requiredFields: ['result'] })
+  assert.deepEqual(executor.outputContract, {})
   assert.match(tools.get('longterm_observe')!.description, /字段名/)
   engine.launch(goalId, {
     async complete(turn: RoleTurn): Promise<RoleReply> {

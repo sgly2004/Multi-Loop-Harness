@@ -56,7 +56,8 @@ test('并行任务重叠，先完成的结果先被 Owner 吸收', async () => {
       const start = Date.now()
       await new Promise(resolve => setTimeout(resolve, title === 'slow' ? 180 : 30))
       spans.push({ title, start, end: Date.now() })
-      return { text: 'ok', sessionId: `chat-${title}`, files: { 'submission.json': JSON.stringify({ summary: title, fields: { result: title } }) } }
+      turn.submit!({ summary: title, fields: { result: title } })
+      return { text: 'ok', sessionId: `chat-${title}` }
     },
   })
   assert.equal(store.goal(created.id)['status'], 'completed')
@@ -121,7 +122,8 @@ test('决定变更后，间接下游不再被当作当前依据', async () => {
       if (turn.role === 'reviewer') return { text: JSON.stringify({ verdict: 'PASS', defects: [], evidence: ['submission'] }), sessionId: 'reviewer', trace: { sessionId: 'session-reviewer', fromSeq: 2, toSeq: 4 } }
       if (turn.role === 'executor') {
         const title = turn.prompt.includes('任务 C') ? 'c' : turn.prompt.includes('任务 B') ? 'b' : 'a'
-        return { text: 'ok', sessionId: 'session-exec', trace: { sessionId: 'session-exec', fromSeq: 1, toSeq: 3 }, files: { 'submission.json': JSON.stringify({ summary: title, fields: { result: title } }) } }
+        turn.submit!({ summary: title, fields: { result: title } })
+        return { text: 'ok', sessionId: 'session-exec', trace: { sessionId: 'session-exec', fromSeq: 1, toSeq: 3 } }
       }
       const state = JSON.parse(turn.prompt.slice(turn.prompt.indexOf('STATE=') + 6)) as { map: { decisions?: { taskId: string, answer: string }[] }, tasks: { id: string, title: string, phase: string, routeValid: boolean | null }[], events: { type: string }[] }
       const make = (title: string, dependsOn: string[]) => ({
@@ -256,7 +258,8 @@ test('派发立即返回，先结束的任务在另一个任务执行期间通�
         slowReleased = true
       }
       const title = turn.prompt.includes('from-fast') ? 'from-fast' : turn.prompt.includes('角色：slow') ? 'slow' : 'fast'
-      return { text: title, sessionId: title, files: { 'submission.json': JSON.stringify({ summary: title, fields: { result: title } }) } }
+      turn.submit!({ summary: title, fields: { result: title } })
+      return { text: title, sessionId: title }
     },
   }
   const started = engine.launch(created.id, model)
@@ -310,7 +313,8 @@ test('停止后迟到的验收不能把任务改成通过', async () => {
   engine.launch(created.id, {
     async complete(turn: { role: string }) {
       if (turn.role === 'executor') await gate
-      return { text: 'late', sessionId: 'late', files: { 'submission.json': JSON.stringify({ summary: 'late', fields: { result: 'late' } }) } }
+      turn.submit!({ summary: 'late', fields: { result: 'late' } })
+      return { text: 'late', sessionId: 'late' }
     },
   })
   await waitFor(() => store.provider.getTask(task.taskId).status === 'in_progress')
@@ -347,7 +351,8 @@ test('目录输入列清单，越界输入在认领前失败', async () => {
     async complete(turn: { role: string, prompt: string }) {
       if (turn.role === 'executor' && turn.prompt.includes('目录')) sawDirectory = turn.prompt.includes('a.txt') && turn.prompt.includes('缺失')
       if (turn.role === 'reviewer') return { text: JSON.stringify({ verdict: 'PASS', defects: [], evidence: ['submission'] }), sessionId: 'reviewer' }
-      return { text: '目录', sessionId: 'executor', files: { 'submission.json': JSON.stringify({ summary: '目录', fields: { result: '目录' } }) } }
+      turn.submit!({ summary: '目录', fields: { result: '目录' } })
+      return { text: '目录', sessionId: 'executor' }
     },
   }) && undefined
   await engine.whenIdle(created.id)
@@ -400,7 +405,8 @@ test('验收者异常退出后，同一份提交可以再次验收', async () =>
         if (reviews === 1) throw new Error('reviewer down')
         return { text: JSON.stringify({ verdict: 'PASS', defects: [], evidence: ['ok'] }), sessionId: 'reviewer-2' }
       }
-      return { text: '交卷', sessionId: 'executor', files: { 'submission.json': JSON.stringify({ summary: '交卷', fields: { result: '交卷' } }) } }
+      turn.submit!({ summary: '交卷', fields: { result: '交卷' } })
+      return { text: '交卷', sessionId: 'executor' }
     },
   }
   engine.launch(created.id, model)
@@ -560,7 +566,8 @@ test('正常返工恢复原来的执行者', async () => {
         const verdict = reviews === 1 ? 'REVISE' : 'PASS'
         return { text: JSON.stringify({ verdict, defects: reviews === 1 ? ['补'] : [], evidence: ['ok'] }), sessionId: `reviewer-${reviews}` }
       }
-      return { text: '返工', sessionId: 'executor-same', files: { 'submission.json': JSON.stringify({ summary: '返工', fields: { result: '返工' } }) } }
+      turn.submit!({ summary: '返工', fields: { result: '返工' } })
+      return { text: '返工', sessionId: 'executor-same' }
     },
   })
   await engine.whenIdle(created.id)
@@ -583,7 +590,8 @@ test('验收连续失败后任务不再停在验收中', async () => {
   engine.launch(created.id, {
     async complete(turn: { role: string }) {
       if (turn.role === 'reviewer') throw new Error('reviewer down')
-      return { text: '交', sessionId: 'executor', files: { 'submission.json': JSON.stringify({ summary: '交', fields: { result: '交' } }) } }
+      turn.submit!({ summary: '交', fields: { result: '交' } })
+      return { text: '交', sessionId: 'executor' }
     },
   })
   await engine.whenIdle(created.id)
@@ -614,7 +622,8 @@ test('原会话永久不可用时在同一任务下接续', async () => {
       executors += 1
       if (turn.resumeSessionId) throw new Error('原执行会话不可用')
       if (executors === 1) return { text: '', sessionId: 'dead-session', source: 'tool' as const }
-      return { text: '接续', sessionId: 'next-session', files: { 'submission.json': JSON.stringify({ summary: '接续', fields: { result: '接续' } }) } }
+      turn.submit!({ summary: '接续', fields: { result: '接续' } })
+      return { text: '接续', sessionId: 'next-session' }
     },
   })
   await engine.whenIdle(created.id)
@@ -710,7 +719,8 @@ test('执行者看不到验收方案，双方使用同一份指标', async () =>
     async complete(turn: { role: string, prompt: string }) {
       if (turn.role === 'executor') {
         executorPrompt = turn.prompt
-        return { text: '算', sessionId: 'executor', files: { 'submission.json': JSON.stringify({ summary: '算', fields: { result: '2' } }) } }
+        turn.submit!({ summary: '算', fields: { result: '2' } })
+        return { text: '算', sessionId: 'executor' }
       }
       reviewerPrompt = turn.prompt
       return { text: JSON.stringify({ verdict: 'PASS', defects: [], evidence: ['ok'] }), sessionId: 'reviewer' }

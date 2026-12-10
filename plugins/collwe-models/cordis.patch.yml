@@ -1,0 +1,16 @@
+# CollWe account center and unified model configuration.
+#
+# The account center, the model catalog and the media adapters live in the
+# CollWe host plugin. The text models of the MaaS provider are served by the
+# native DSH provider route below, so a text call keeps the native streaming,
+# tool-call and reasoning-effort behaviour instead of a second implementation.
+#
+# The key is not written here: the host stores it under the credential
+# reference below and the route resolves that reference per request.
+# The MaaS text models are served by the CollWe plugin itself: it registers
+# the native provider route with the live catalog, so the models the product
+# shows and the models a call can reach are the same list. A fixed list of
+# names here would offer models without a route and hide models that have one.
+- insert:
+    - id: collwe-models
+      name: "@local/dsh-collwe-models"

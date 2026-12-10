@@ -8,7 +8,7 @@ import { registerSurface } from './surface.ts'
 export const name = '@local/dsh-wayfinder'
 export const inject = [
   'connection', 'tools', 'jobs', 'schedule', 'sessionController', 'agents', 'sessions', 'subagents', 'systemPrompt',
-  'pluginManager', 'deepseekAccount', 'workspaceRegistry', 'sessionTitle', 'sessionPersistence', 'llm', 'agentPresets',
+  'pluginManager', 'deepseekAccount', 'workspaceRegistry', 'sessionTitle', 'sessionPersistence', 'llm', 'agentPresets', 'attachments',
 ]
 
 export function apply(ctx: { connection: { fetch: { register: (route: unknown) => unknown } }, tools: { register: (tool: unknown) => void } }, config: LongTermConfig | undefined): void {

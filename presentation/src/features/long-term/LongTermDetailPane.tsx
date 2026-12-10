@@ -146,6 +146,9 @@ export function LongTermDetailPane({ longTermId }: { longTermId: string }) {
           {goal && <LongTermContractDialog goal={goal} />}
           <span className="text-xs text-muted-foreground">{paused ? "已暂停" : goal?.status || ""}{sessionId ? ` · ${sessionId}` : ""}{runtimeMessage ? ` · ${runtimeMessage}` : ""}</span>
         </div>
+        <p className="mt-2 text-xs text-muted-foreground">
+          {zh ? "修改需求时，在 Owner 会话首行输入 /requirement append（补充）或 /requirement replace（替换），换行后填写原文并可附加文件。" : "To change requirements, send /requirement append or /requirement replace on the first line in the Owner session, then enter the new text and attach files if needed."}
+        </p>
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         {tab === "roadmap" ? (

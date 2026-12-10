@@ -48,6 +48,7 @@ export function LongTermCreateDialog({
   const [constraints, setConstraints] = useState("");
   const [deliverables, setDeliverables] = useState("");
   const [allowedConclusions, setAllowedConclusions] = useState("");
+  const [attachments, setAttachments] = useState<File[]>([]);
   const [agentInstruction, setAgentInstruction] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -57,6 +58,15 @@ export function LongTermCreateDialog({
         title: title.trim(),
         description: description.trim() || null,
         goal: goal.trim() || null,
+        attachments,
+        requirement: {
+          text: [
+            { label: "目标", value: goal }, { label: "描述", value: description },
+            { label: "验收标准", value: criteria }, { label: "约束", value: constraints },
+            { label: "交付物", value: deliverables }, { label: "允许的结论", value: allowedConclusions },
+          ].filter(item => item.value.trim()).map(item => `${item.label}\n${item.value}`).join("\n\n"),
+          source: { kind: "goal-form" },
+        },
         contract: { version: 1, destination: goal.trim(), background: description, constraints, deliverables, allowedConclusions, criteria: criteria.split("\n").filter(line => line.trim()).map((text, index) => ({ id: `C${index + 1}`, text })) },
       }),
     onSuccess: async (created) => {
@@ -75,6 +85,7 @@ export function LongTermCreateDialog({
     setDescription("");
     setGoal("");
     setCriteria(""); setConstraints(""); setDeliverables(""); setAllowedConclusions("");
+    setAttachments([]);
     setAgentInstruction("");
     setError(null);
     setMode("manual");
@@ -154,6 +165,10 @@ export function LongTermCreateDialog({
             <label className="block space-y-1.5"><span className="text-xs font-medium text-muted-foreground">{zh ? "约束" : "Constraints"}</span><textarea value={constraints} onChange={event => setConstraints(event.target.value)} rows={2} className="w-full rounded-[var(--radius-sm)] border border-[color:var(--border-soft)] bg-background px-3 py-2 text-sm" /></label>
             <label className="block space-y-1.5"><span className="text-xs font-medium text-muted-foreground">{zh ? "预期交付物" : "Deliverables"}</span><textarea value={deliverables} onChange={event => setDeliverables(event.target.value)} rows={2} className="w-full rounded-[var(--radius-sm)] border border-[color:var(--border-soft)] bg-background px-3 py-2 text-sm" /></label>
             <label className="block space-y-1.5"><span className="text-xs font-medium text-muted-foreground">{zh ? "允许的结论或替代交付" : "Allowed conclusions or alternatives"}</span><textarea value={allowedConclusions} onChange={event => setAllowedConclusions(event.target.value)} rows={2} className="w-full rounded-[var(--radius-sm)] border border-[color:var(--border-soft)] bg-background px-3 py-2 text-sm" /></label>
+            <label className="block space-y-1.5">
+              <span className="text-xs font-medium text-muted-foreground">{zh ? "需求附件" : "Requirement attachments"}</span>
+              <input type="file" multiple onChange={event => setAttachments(Array.from(event.target.files ?? []))} className="block w-full text-sm" />
+            </label>
             <label className="block space-y-1.5">
               <span className="text-xs font-medium text-muted-foreground">Description</span>
               <input

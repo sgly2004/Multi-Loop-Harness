@@ -5,12 +5,16 @@
  * as proof that a role finished normally. DSH records a durable `turn/end`
  * event for every turn; this module reads that event (and the subagent stop
  * reason) and reports what actually happened.
+ *
+ * There is no "released" outcome any more. The host used to cancel a role
+ * after its formal commit and count that interruption as a success; the user
+ * asked for the opposite: a role that submitted finishes its turn normally,
+ * and only the model can end a turn. A turn that was aborted was aborted.
  */
 
 /** How a role turn really ended. */
 export type RoleTermination =
   | 'completed'    // the model finished its turn normally
-  | 'released'     // the host released the role after its formal commit
   | 'api_error'    // model provider or transport failed
   | 'blocked'      // the session could not proceed
   | 'cancelled'    // user, parent or disposal cancelled the turn
@@ -25,12 +29,9 @@ export interface TerminationDetail {
   status?: number
   /** Cancel cause recorded by the session, e.g. user, parent, hook. */
   cause?: string
-  /** Free-form detail from the session, e.g. the hook reason. */
+  /** Free-form detail from the session. */
   reason?: string
 }
-
-/** The host cancels a role with this hook reason once its formal commit exists. */
-export const COMMITTED_RELEASE_HOOK = 'longterm:committed-release'
 
 interface TelemetryEvent {
   type?: string
@@ -60,7 +61,6 @@ function lastTurnEnd(trace: { telemetry?: Record<string, unknown> } | undefined)
 export function classifyTermination(
   trace: { telemetry?: Record<string, unknown> } | undefined,
   stopReason?: string,
-  options?: { releasedByHost?: boolean },
 ): TerminationDetail {
   const terminal = lastTurnEnd(trace)
   if (terminal?.kind) {
@@ -77,18 +77,6 @@ export function classifyTermination(
     if (terminal.kind === 'refusal') return { termination: 'refusal' }
     if (terminal.kind === 'aborted') {
       const cause = terminal.cause
-      if (cause === 'hook' && terminal.reason === COMMITTED_RELEASE_HOOK) {
-        return { termination: 'released', cause, reason: terminal.reason }
-      }
-      // A cancellation the user or a parent asked for is never a release.
-      if (cause === 'user' || cause === 'parent' || cause === 'disposed') {
-        return { termination: 'cancelled', ...(cause ? { cause } : {}), ...(terminal.reason ? { reason: terminal.reason } : {}) }
-      }
-      // The session did not record which cause ended the turn. The host knows
-      // it released the role itself once the formal commit existed.
-      if (options?.releasedByHost) {
-        return { termination: 'released', cause: 'hook', reason: COMMITTED_RELEASE_HOOK }
-      }
       return { termination: 'cancelled', ...(cause ? { cause } : {}), ...(terminal.reason ? { reason: terminal.reason } : {}) }
     }
     return { termination: 'unknown' }
@@ -97,23 +85,18 @@ export function classifyTermination(
   if (stopReason === 'error') return { termination: 'api_error' }
   if (stopReason === 'max-tokens') return { termination: 'max_tokens' }
   if (stopReason === 'refusal') return { termination: 'refusal' }
-  if (stopReason === 'aborted') {
-    if (options?.releasedByHost) return { termination: 'released', cause: 'hook', reason: COMMITTED_RELEASE_HOOK }
-    return { termination: 'cancelled' }
-  }
+  if (stopReason === 'aborted') return { termination: 'cancelled' }
   return { termination: 'unknown' }
 }
 
 /**
  * Terminations that end a role successfully for the task loop.
  *
- * `released` counts: the host released the role itself after the formal
- * commit was recorded, so the work is complete even though the model turn was
- * interrupted. It is reported as its own outcome instead of being disguised
- * as a normal finish.
+ * Only a turn that really ended counts. An interrupted turn is not a
+ * successful one, whatever produced the interruption.
  */
 export function isSuccessfulTermination(termination: RoleTermination): boolean {
-  return termination === 'completed' || termination === 'released'
+  return termination === 'completed'
 }
 
 /**

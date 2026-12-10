@@ -1,0 +1,229 @@
+name: CollWe Windows x64
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/windows-package.yml'
+      - 'scripts/windows/**'
+      - 'patches/deepseek-harness/**'
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: CollWe branch, tag or commit
+        type: string
+        required: true
+        default: feature/phase6-collwe-product
+      build_version:
+        description: Optional version compatible with the pinned DSH version
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: collwe-windows-${{ inputs.source_ref || github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check private source read access
+        env:
+          COLLWE_SHARED_READ_TOKEN: ${{ secrets.COLLWE_SHARED_READ_TOKEN }}
+        run: |
+          if (-not $env:COLLWE_SHARED_READ_TOKEN) { throw 'Configure repository secret COLLWE_SHARED_READ_TOKEN for read-only access to the Collwe repository' }
+      - name: Check out sources with LF line endings
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - name: Checkout CollWe
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          path: collwe
+      - name: Checkout fixed DSH
+        uses: actions/checkout@v4
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: 841f76d3c51966375ebed9b25512ebce4ac02079
+          persist-credentials: false
+          path: collwe/deepseek-harness
+      - name: Checkout fixed shared frontend
+        uses: actions/checkout@v4
+        with:
+          repository: sgly2004/Collwe
+          ref: 920709366690ea7a075abafade517e1e604ecb05
+          token: ${{ secrets.COLLWE_SHARED_READ_TOKEN }}
+          persist-credentials: false
+          path: collwe/reference/collwe
+      - name: Checkout fixed OpenDesign
+        uses: actions/checkout@v4
+        with:
+          repository: nexu-io/open-design
+          ref: 2fadcd53cdd628e4e5f771f31a7298c15a288658
+          persist-credentials: false
+          path: collwe/reference/open-design
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.11.1
+      - name: Apply CollWe shell
+        working-directory: collwe/deepseek-harness
+        run: |
+          git apply --check ../patches/deepseek-harness/collwe-shell.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Shell patch does not apply' }
+          git apply ../patches/deepseek-harness/collwe-shell.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Shell patch failed' }
+          git apply --check ../patches/deepseek-harness/dsh-ui-sidebar-layout-mock.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Sidebar layout mock patch does not apply' }
+          git apply ../patches/deepseek-harness/dsh-ui-sidebar-layout-mock.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Sidebar layout mock patch failed' }
+          git apply --check ../patches/deepseek-harness/dsh-desktop-build-root.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop build root patch does not apply' }
+          git apply ../patches/deepseek-harness/dsh-desktop-build-root.patch
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop build root patch failed' }
+          node ../scripts/windows/prepare-desktop.mjs .
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop preparation failed' }
+      - name: Install creative runtimes
+        working-directory: collwe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $node24 = (Get-Command node).Source
+          "COLLWE_NODE24=$node24" >> $env:GITHUB_ENV
+          $od = git -C reference/open-design rev-parse HEAD
+          if ($od -ne '2fadcd53cdd628e4e5f771f31a7298c15a288658') { throw 'OpenDesign commit mismatch' }
+          Push-Location reference/open-design
+          try {
+            npx --yes pnpm@10.33.2 install --frozen-lockfile
+            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign install failed' }
+            $env:OD_WEB_OUTPUT_MODE = 'server'
+            $env:OD_WEB_TYPECHECK = 'external'
+            $env:NODE_OPTIONS = '--max-old-space-size=4096'
+            npx --yes pnpm@10.33.2 --filter '@open-design/dsh-runtime...' --workspace-concurrency=1 --if-present run build
+            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign DSH runtime build failed' }
+            npx --yes pnpm@10.33.2 --filter '@open-design/packaged^...' --workspace-concurrency=1 --if-present run build
+            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign packaged dependency build failed' }
+            npx --yes pnpm@10.33.2 --filter '@open-design/web' run build:sidecar
+            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign web sidecar build failed' }
+            npx --yes pnpm@10.33.2 --filter '@open-design/packaged' run build
+            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign production launcher build failed' }
+            node apps/daemon/bin/od.mjs --help
+            if ($LASTEXITCODE -ne 0) { throw 'OpenDesign CLI smoke failed' }
+          } finally { Pop-Location }
+          npm ci --prefix scripts/windows/canvas --omit=dev
+          if ($LASTEXITCODE -ne 0) { throw 'Infinite Canvas install failed' }
+          node scripts/windows/canvas/node_modules/@basketikun/infinite-canvas/dist/index.js --help
+          if ($LASTEXITCODE -ne 0) { throw 'Infinite Canvas CLI smoke failed' }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.13.1
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11.28.5
+      - name: Inspect runner and sources
+        working-directory: collwe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          node --version
+          pnpm --version
+          python --version
+          tar --version
+          Get-Volume -DriveLetter $env:GITHUB_WORKSPACE.Substring(0, 1) | Format-List DriveLetter,SizeRemaining,Size
+          $buildTools = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $buildTools) { throw 'Visual C++ build tools not found' }
+          Write-Output $buildTools
+          $dsh = git -C deepseek-harness rev-parse HEAD
+          $shared = git -C reference/collwe rev-parse HEAD
+          if ($dsh -ne '841f76d3c51966375ebed9b25512ebce4ac02079') { throw 'DSH commit mismatch' }
+          if ($shared -ne '920709366690ea7a075abafade517e1e604ecb05') { throw 'Shared frontend commit mismatch' }
+          git rev-parse HEAD
+      - name: Install frontend dependencies
+        working-directory: collwe/presentation
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend dependency install failed' }
+          npm run build -- --mode mlh
+          if ($LASTEXITCODE -ne 0) { throw 'Frontend build failed' }
+      - name: Install fixed DSH dependencies
+        working-directory: collwe/deepseek-harness
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'DSH dependency install failed' }
+      - name: Stage product payload
+        working-directory: collwe
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP 'collwe-product'
+          node scripts/windows/stage-product.mjs $stage reference/open-design scripts/windows/canvas $env:COLLWE_NODE24
+          if ($LASTEXITCODE -ne 0) { throw 'Product payload staging failed' }
+          node scripts/windows/check-product-payload.mjs $stage
+          if ($LASTEXITCODE -ne 0) { throw 'Product payload check failed' }
+          "COLLWE_PRODUCT_STAGE=$stage" >> $env:GITHUB_ENV
+      - name: Check packaging toolchain
+        working-directory: collwe/deepseek-harness
+        env:
+          COLLWE_BUILD_VERSION: ${{ inputs.build_version }}
+          # The checkout path on the agent is long enough to exceed the path
+          # limit of the packaged runtime's own file access. The build root is
+          # moved to a short directory; nothing else about the build changes.
+          DSH_DESKTOP_BUILD_ROOT: 'C:\b'
+        run: |
+          $argsList = @('run', 'package:desktop:win:x64:unsigned', '--check')
+          if ($env:COLLWE_BUILD_VERSION) { $argsList += @('--build-version', $env:COLLWE_BUILD_VERSION) }
+          pnpm @argsList
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop packaging check failed' }
+      - name: Build installer and verify bundled DSH runtime
+        working-directory: collwe/deepseek-harness
+        env:
+          COLLWE_BUILD_VERSION: ${{ inputs.build_version }}
+          DSH_DESKTOP_BUILD_ROOT: 'C:\b'
+        run: |
+          $argsList = @('run', 'package:desktop:win:x64:unsigned')
+          if ($env:COLLWE_BUILD_VERSION) { $argsList += @('--build-version', $env:COLLWE_BUILD_VERSION) }
+          pnpm @argsList
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop packaging failed' }
+      - name: Install and launch from installation directory
+        working-directory: collwe
+        env:
+          DSH_DESKTOP_BUILD_ROOT: 'C:\b'
+        run: ./scripts/windows/smoke-installed.ps1
+      # A build that produced an installer must not lose it because a later
+      # check failed, so the installer is uploaded whenever the run is not
+      # cancelled. A missing artifact only warns here: the smoke already
+      # fails loudly when no installer was built.
+      - name: Upload installer and manifest
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: collwe-windows-x64-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: collwe/.packaging/windows/artifacts/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload verification manifest
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: collwe-windows-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            collwe/.packaging/windows/artifacts/manifest.json
+            collwe/.packaging/windows/artifacts/SHA256SUMS.txt
+            collwe/.packaging/windows/artifacts/installation.txt
+            collwe/.packaging/windows/smoke/installed-window.png
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Retain diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: collwe-windows-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            collwe/deepseek-harness/apps/desktop/.desktop-build/packaging-runs/
+            collwe/.packaging/windows/smoke/
+          include-hidden-files: true
+          if-no-files-found: ignore

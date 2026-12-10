@@ -53,7 +53,7 @@ test('提交只接受一份 schema：summary、fields、artifacts', () => {
   }, { dataDir: join(root, 'lt.sqlite') })
   const submit = tools.get('longterm_submit')
   assert.ok(submit)
-  assert.deepEqual(submit.parameters.required?.sort(), ['fields', 'summary'])
+  assert.deepEqual(submit.parameters.required?.sort(), ['summary'])
   const properties = (submit.parameters as { properties?: Record<string, unknown> }).properties ?? {}
   assert.equal(properties['body'], undefined, '提交工具不应再接受自由 body')
   assert.equal(typeof properties['artifacts'], 'object')

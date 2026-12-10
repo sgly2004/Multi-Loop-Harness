@@ -12,6 +12,13 @@ copy `collwe-icon.svg` into `apps/web/public/` and rebuild the web client. Check
 the patch before applying it to an existing checkout; it can contain other local
 changes. Do not apply the patch a second time.
 
+`collwe-shell.patch` widens the layout face the shell registers: `ILayout`
+gains `setSidebarWidth`, `geometry` and `setRightbarWidth`. The upstream
+sidebar test keeps its own layout mock, so that mock has to grow the same three
+members or the client aggregate type check rejects it. That is what
+`dsh-ui-sidebar-layout-mock.patch` does: it only completes the test's mock,
+changing no production code. Apply it after `collwe-shell.patch`.
+
 The web profile must include the local `@local/dsh-open-design`,
 `@local/dsh-story-library`, and `@local/dsh-infinite-canvas` bundles, along
 with `@oh-story/dsh` (tested with 0.1.30). Link the local bundles to their

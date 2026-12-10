@@ -1,12 +1,39 @@
-(() => { window.__ModuleLoader__.load({id:'@local/dsh-infinite-canvas',factory(require){const React=require('react'),h=React.createElement
+(() => { window.__ModuleLoader__.load({id:'@local/dsh-infinite-canvas',factory(require){
+const React=require('react'),h=React.createElement
 function Icon({size}){return h('svg',{width:size,height:size,viewBox:'0 0 24 24',fill:'none','aria-hidden':'true'},h('path',{d:'M3 12c0-2 1.5-3.5 3.5-3.5 4 0 7 7 11 7 2 0 3.5-1.5 3.5-3.5s-1.5-3.5-3.5-3.5c-4 0-7 7-11 7C4.5 15.5 3 14 3 12z',stroke:'currentColor',strokeWidth:1.6}))}
+// The workbench runs on the address this host started it on. A fixed port in
+// the client would embed whichever service happens to own that port, so the
+// host publishes the real address and the client waits for it.
+function useCanvasUrl(){
+  const [url,setUrl]=React.useState('')
+  const [error,setError]=React.useState('')
+  React.useEffect(()=>{
+    let alive=true
+    let timer=null
+    const load=async()=>{
+      try{
+        const response=await fetch('/api/infinite-canvas/status',{credentials:'same-origin',cache:'no-store'})
+        const body=await response.json()
+        if(!alive)return
+        if(body.state==='ready'&&body.url){setUrl(body.url+'/canvas');return}
+        if(body.state==='error'){setError(body.error||'画布服务启动失败');return}
+        setError('画布服务正在启动…')
+        timer=setTimeout(load,2000)
+      }catch(e){
+        if(!alive)return
+        setError('画布服务状态读取失败：'+String((e&&e.message)||e))
+        timer=setTimeout(load,3000)
+      }
+    }
+    load()
+    return()=>{alive=false;if(timer)clearTimeout(timer)}
+  },[])
+  return {url,error}
+}
 function Page(){
- const host=window.__MLH_HOST__, [id,setId]=React.useState(()=>sessionStorage.getItem('mlh.canvas.session')||''),[creating,setCreating]=React.useState(false),[error,setError]=React.useState(''),[show,setShow]=React.useState(true)
- const all=host?.sessionBrowser().items||[]
- React.useEffect(()=>{if(id&&host)host.openSession(id)},[id,host])
- async function create(){setCreating(true);setError('');try{const workspace=all.find(w=>w.path.endsWith('/dsh-rsi/workspace'))||all.find(w=>w.sessions.length);if(!workspace)throw Error('请先在协作中添加工作区');const value=await host.createSession(workspace.id);sessionStorage.setItem('mlh.canvas.session',value);setId(value)}catch(e){setError(e.message||String(e))}finally{setCreating(false)}}
- return h('div',{style:{display:'flex',height:'100%',minHeight:0,background:'#fff'}},
- h('div',{style:{flex:1,minWidth:0,display:'flex',flexDirection:'column'}},h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',padding:'8px 14px',borderBottom:'1px solid #e5e7e5',fontSize:13,color:'#536258'}},h('span',null,'打开画布后，在右侧使用 Collwe 操作'),h('button',{onClick:()=>setShow(!show),style:{padding:'6px 10px',border:'1px solid #ddd',borderRadius:6,background:'white',cursor:'pointer'}},show?'收起对话':'打开对话')),h('iframe',{title:'无限画布',src:'http://127.0.0.1:17371/canvas',style:{width:'100%',flex:1,minHeight:0,border:0}})),
- show&&h('aside',{style:{width:'min(500px,38%)',minWidth:340,borderLeft:'1px solid #e5e7e5',display:'flex',flexDirection:'column',minHeight:0}},h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'10px 14px',borderBottom:'1px solid #e5e7e5'}},h('strong',null,'Collwe'),h('button',{onClick:create,disabled:creating,style:{border:'1px solid #ddd',borderRadius:6,padding:'6px 10px',background:'white',cursor:'pointer'}},creating?'正在创建…':'新建对话')),error&&h('p',{style:{color:'#b33',padding:'0 12px'}},error),id&&host?h('div',{'data-mlh-native-conversation':true,style:{flex:1,minHeight:0,display:'flex',flexDirection:'column',overflow:'hidden'}},host.renderMain('main',{}, {entryKey:'conversation'})):h('div',{style:{margin:'auto',padding:24,color:'#6f7b72',lineHeight:1.6,fontSize:14}},'点击“新建对话”，然后告诉 Collwe 要如何操作当前画布。')))
+  const {url,error}=useCanvasUrl()
+  if(url)return h('div',{style:{display:'flex',height:'100%',minHeight:0,background:'#fff'}},
+    h('iframe',{title:'无限画布',src:url,style:{width:'100%',flex:1,minHeight:0,border:0}}))
+  return h('div',{style:{display:'flex',alignItems:'center',justifyContent:'center',height:'100%',minHeight:0,color:'#666',fontSize:13}},error||'正在启动无限画布…')
 }
 return {inject:['slots'],apply(ctx){ctx.slots.inject('main',()=>ctx.slots.register({name:'main',key:'infinite-canvas'},Page));ctx.slots.inject('sidebar.panellist',()=>ctx.slots.register({name:'sidebar.panellist',id:'infinite-canvas',order:81,label:()=> '无限画布'},Icon))}}}})})()

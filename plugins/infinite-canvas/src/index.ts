@@ -1,44 +1,188 @@
-import { spawn } from 'node:child_process'
-import { resolve } from 'node:path'
+import { join } from "node:path"
+import { defineTool } from "../../toolkit/src/define-tool.ts"
+import { canvasProject, type ProjectOperation } from "./project-ops.ts"
+import { canvasStatus, startCanvas, stopCanvas, CANVAS_PORT } from "./launcher.ts"
 
-export const name = '@local/dsh-infinite-canvas'
-export const inject = ['systemPrompt']
+export const name = "@local/dsh-infinite-canvas"
+export const inject = ["tools"]
 
-const CANVAS_GUIDANCE = [
-  '你正在可操作用户的「无限画布」（Infinite Canvas）。',
-  '当用户在无限画布页面对你说话，或要你生成/放置图片、视频、音频、文本节点时：',
-  '1. 立刻用 mcp__infinite_canvas__canvas_get_state 读取当前画布，记住 projectId；',
-  '2. 用 mcp__infinite_canvas__assets_list 查看「我的素材」；画布上已有的图可作 referenceNodeIds；',
-  '3. 需要产出成片时调用 mcp__infinite_canvas__canvas_create_generation_flow（mode=video/image 等，autoRun=true），或用 canvas_insert_media / canvas_apply_ops 直接改画布；',
-  '4. 用 generation_get_status 跟踪生成，不要只写脚本、分镜或提示词就结束；',
-  '5. 不要说自己处于 Ask 模式，也不要让用户切换 Agent 模式——通过 <dsh_tool_call> 调用上述工具即可真正操作画布。',
-].join('')
+const OPERATIONS: ProjectOperation[] = [
+  'list', 'create', 'get', 'update', 'addNode', 'updateNode', 'deleteNode', 'delete', 'applyOps', 'generationFlow',
+]
 
-type Host = {
-  systemPrompt?: {
-    context: (spec: {
-      name: string
-      order: number
-      required?: boolean
-      interpolate?: boolean
-      text: string | (() => string)
-    }) => void
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  })
+}
+
+/** How the canvas MCP server is registered with the host. */
+interface McpRegistration {
+  registered: boolean
+  url: string
+  error: string
+}
+
+const mcpState = {
+  available: false,
+  registration: { registered: false, url: '', error: '' } as McpRegistration,
+}
+
+/**
+ * The address the launcher really started.
+ *
+ * There is deliberately no fallback port here. A fallback points the host at
+ * whatever service happens to sit on the fixed port, which may be another
+ * product's workbench instead of this host's own.
+ */
+function runtimeUrl(): string {
+  const status = canvasStatus()
+  if (!status.url) throw new Error("Infinite Canvas 还没有就绪：" + (status.error || status.state))
+  return status.url
+}
+
+/**
+ * The status the host publishes. It carries the address the launcher really
+ * started and how the canvas MCP server was registered, so a caller can tell
+ * the workbench of this host apart from a foreign one on the same port.
+ */
+function statusPayload(): Record<string, unknown> {
+  const status = canvasStatus()
+  let mcp = mcpState.registration
+  if (!mcp.registered && !mcp.error && status.state === "ready" && !mcpState.available) {
+    mcp = { registered: false, url: "", error: "宿主没有 MCP 管理服务" }
   }
+  return { ...status, mcp }
 }
 
-export function apply(ctx: Host) {
-  const child = spawn('/bin/bash', [resolve(import.meta.dirname, '../../../scripts/start-infinite-canvas.sh')], {
-    detached: true,
-    stdio: 'ignore',
-  })
-  child.on('error', error => console.error('[infinite-canvas] Unable to start:', error.message))
-  child.unref()
+/**
+ * The Infinite Canvas workbench.
+ *
+ * The workbench is the upstream application and it carries its own sidebar
+ * agent. CollWe used to add a second conversation beside it, bound to a
+ * session kept in the browser storage; that duplicated the sidebar, bound
+ * every canvas to whichever session happened to be stored last, and leaked
+ * the canvas prompt into unrelated sessions. The workbench is embedded as it
+ * is, and the canvas instructions stay where they belong: with the canvas.
+ *
+ * Every call goes to the address the launcher really started, not to a fixed
+ * port, and the request carries the instance id this host owns so a foreign
+ * service on that port is refused instead of used.
+ *
+ * No prompt is injected globally on purpose. The canvas agent gets its own
+ * instructions from the workbench itself.
+ */
+export function apply(ctx: {
+  tools: { register: (tool: unknown) => void },
+  connection?: { fetch: { register: (route: unknown) => unknown } },
+  inject?: (names: string[], callback: (scope: any) => void) => unknown,
+  effect?: (callback: () => void) => unknown
+}, config?: { dataDir?: string, vendorDir?: string, nodeBin?: string, port?: number }) {
+  const home = process.env.DSH_HOME || ""
+  const dataDir = config?.dataDir || (home ? join(home, "infinite-canvas-data") : "")
+  const vendorDir = config?.vendorDir || (home ? join(home, "vendor") : "")
+  if (!dataDir || !vendorDir) {
+    console.error("[infinite-canvas] 需要 DSH_HOME 才能启动画布服务")
+    return
+  }
+  const port = config?.port ?? CANVAS_PORT
+  ctx.tools.register(defineTool({
+    name: "infinite_canvas_project",
+    description: "操作 Infinite Canvas 真实项目：列出、创建、读取、修改项目和节点、删除项目、按批量操作改画布、创建生成流程。修改必须指定 projectId，创建使用调用身份保证重试幂等；写入按读到的版本提交，别人改过就拒绝覆盖。",
+    parameters: {
+      operation: { type: "string", required: true, enum: OPERATIONS },
+      projectId: { type: "string" },
+      name: { type: "string" },
+      title: { type: "string" },
+      node: { type: "object" },
+      ops: { type: "array" },
+      flow: { type: "object" },
+      mode: { type: "string" },
+    },
+    output: { schema: { type: "object", additionalProperties: true }, render: (_args: unknown, value: unknown) => [{ type: "text", text: JSON.stringify(value) }] },
+    async execute(args: { operation: ProjectOperation, projectId?: string, name?: string, title?: string, node?: Record<string, unknown>, ops?: unknown[], flow?: Record<string, unknown>, mode?: string }, exec?: { callId?: string, agent?: { id?: string } }) {
+      try {
+        const requestId = exec?.callId && exec.agent?.id ? `${exec.agent.id}:${exec.callId}` : undefined
+        const running = canvasStatus()
+        const result = await canvasProject(runtimeUrl(), {
+          ...args,
+          ...(requestId ? { requestId } : {}),
+          ...(running.instanceId ? { instanceId: running.instanceId } : {}),
+        })
+        return { result }
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) }
+      }
+    },
+  }))
+  const canvas = startCanvas({ dataDir, vendorDir, nodeBin: config?.nodeBin || process.execPath, port })
 
-  ctx.systemPrompt?.context({
-    name: 'infinite-canvas',
-    order: 41,
-    required: false,
-    interpolate: false,
-    text: () => CANVAS_GUIDANCE,
+  // The host publishes the address it really uses. The client reads it to
+  // embed the workbench, and the installation smoke reads it to prove that
+  // the workbench on that address belongs to this host.
+  //
+  // The route is injected rather than declared: a profile without the
+  // connection service still loads the workbench, it just has no route.
+  ctx.inject?.(["connection"], (scope) => {
+    scope.connection.fetch.register({
+      path: "/api/infinite-canvas/status",
+      methods: ["GET"],
+      requestBody: "buffered",
+      fetch: () => json(statusPayload()),
+    })
   })
+
+  // The MCP server is registered with the address the launcher reports, after
+  // the workbench is up. A fixed port in a configuration file cannot follow
+  // the launcher to a free port when the preferred one is taken.
+  //
+  // The registration is bound to this plugin through the disposer holder, so
+  // unloading the plugin withdraws the canvas tools with it.
+  //
+  // An effect runs its body right away and disposes what the body returns,
+  // so the body here returns the cleanup instead of doing it.
+  let disposeMcp: (() => void) | undefined
+  let unloaded = false
+  ctx.effect?.(() => () => {
+    unloaded = true
+    disposeMcp?.()
+  })
+  ctx.inject?.(["mcpManager"], (scope) => {
+    mcpState.available = true
+    void canvas.then(() => {
+      const status = canvasStatus()
+      if (status.state !== "ready" || !status.url) return
+      const url = status.url + "/mcp"
+      try {
+        let dispose: (() => void) | undefined
+        scope.effect(() => {
+          dispose = scope.mcpManager.register("infinite_canvas", {
+            transport: "streamable-http",
+            url,
+            startupTimeoutMs: 30_000,
+            toolLoading: "eager",
+          })
+          return dispose
+        })
+        mcpState.registration = { registered: true, url, error: "" }
+        if (unloaded) {
+          dispose?.()
+          mcpState.registration = { registered: false, url: "", error: "插件已经卸载" }
+          return
+        }
+        disposeMcp = dispose
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        mcpState.registration = { registered: false, url: "", error: message }
+        console.error("[infinite-canvas] MCP 服务器注册失败：", error)
+      }
+    })
+  })
+
+  // The workbench belongs to this host, so it stops with the host. An effect
+  // runs its body right away, so the cleanup is what the body returns.
+  ctx.effect?.(() => () => stopCanvas())
 }
+
+export { canvasStatus } from "./launcher.ts"
