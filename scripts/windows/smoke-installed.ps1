@@ -65,6 +65,19 @@ Install-App
 $exe = Join-Path $installDir 'CollWe.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw 'Installer did not produce CollWe.exe in the selected directory' }
 "Silent installation created CollWe.exe" | Set-Content -LiteralPath $log
+# The installer is kept the moment it exists. A later check that fails must
+# not throw away a build that already produced an installer.
+$hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+Copy-Item -LiteralPath $installer.FullName -Destination $artifactDir -Force
+"$hash  $($installer.Name)" | Set-Content -LiteralPath (Join-Path $artifactDir 'SHA256SUMS.txt')
+$stageManifest = Get-Content -LiteralPath (Join-Path $env:COLLWE_PRODUCT_STAGE 'collwe-manifest.json') -Raw | ConvertFrom-Json
+$stageManifest | Add-Member -NotePropertyName sha256 -NotePropertyValue $hash
+$stageManifest | Add-Member -NotePropertyName installer -NotePropertyValue $installer.Name
+$stageManifest | Add-Member -NotePropertyName runId -NotePropertyValue $env:GITHUB_RUN_ID
+$stageManifest | Add-Member -NotePropertyName runAttempt -NotePropertyValue $env:GITHUB_RUN_ATTEMPT
+$stageManifest | Add-Member -NotePropertyName nodeVersion -NotePropertyValue (node --version)
+$stageManifest | Add-Member -NotePropertyName pnpmVersion -NotePropertyValue (pnpm --version)
+$stageManifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $artifactDir 'manifest.json')
 $env:DSH_HOME = $dataDir
 $previousAppData = $env:APPDATA
 $env:APPDATA = $appDataDir
@@ -144,18 +157,28 @@ try {
   $debugTargets = @()
   $deadline = (Get-Date).AddMinutes(1)
   while ((Get-Date) -lt $deadline -and $debugTargets.Count -eq 0) {
-    try { $debugTargets = @(Invoke-RestMethod -Uri "$debugOrigin/json/list" -TimeoutSec 5) } catch { Start-Sleep -Seconds 1 }
+    try {
+      $raw = Invoke-RestMethod -Uri "$debugOrigin/json/list" -TimeoutSec 5
+      # The endpoint answers with a JSON array, and that array can arrive as
+      # one element or as many. The list is flattened before a target is
+      # picked, because a target that is still an array cannot be cast to a
+      # Uri and the whole array would be passed to the cast.
+      foreach ($entry in @($raw)) {
+        if ($entry -is [System.Array]) { $debugTargets += @($entry) } else { $debugTargets += $entry }
+      }
+    } catch { Start-Sleep -Seconds 1 }
   }
   if ($debugTargets.Count -eq 0) { throw 'Installed Electron DevTools endpoint did not enumerate a window' }
-  $target = $debugTargets | Where-Object { $_.type -eq 'page' -and $_.url -eq 'dsh-app://app/' } | Select-Object -First 1
+  $pages = @($debugTargets | Where-Object { $_.type -eq 'page' })
+  $target = @($pages | Where-Object { $_.url -eq 'dsh-app://app/' } | Select-Object -First 1)[0]
   if ($null -eq $target) {
-    $target = $debugTargets | Where-Object { $_.type -eq 'page' -and $_.url -eq 'about:blank' } | Select-Object -First 1
+    $target = @($pages | Where-Object { $_.url -eq 'about:blank' } | Select-Object -First 1)[0]
     if ($null -eq $target) { throw 'Installed Electron has no primary application window available for the product UI check' }
   }
   $socket = [System.Net.WebSockets.ClientWebSocket]::new()
   $socket.Options.KeepAliveInterval = [TimeSpan]::FromSeconds(20)
   try {
-    $socket.ConnectAsync([Uri]$target.webSocketDebuggerUrl, [Threading.CancellationToken]::None).WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
+    $socket.ConnectAsync([Uri]($target.webSocketDebuggerUrl), [Threading.CancellationToken]::None).WaitAsync([TimeSpan]::FromSeconds(15)).GetAwaiter().GetResult()
     $script:devToolsRequestId = 0
     $null = Invoke-DevTools -Socket $socket -Method 'Page.enable'
     $null = Invoke-DevTools -Socket $socket -Method 'Runtime.enable'
@@ -352,15 +375,4 @@ Install-App
 if (-not (Test-Path -LiteralPath $marker)) { throw 'Upgrade removed the user data directory' }
 'Same-path upgrade preserved a user-data marker' | Add-Content -LiteralPath $log
 
-$hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-Copy-Item -LiteralPath $installer.FullName -Destination $artifactDir
-"$hash  $($installer.Name)" | Set-Content -LiteralPath (Join-Path $artifactDir 'SHA256SUMS.txt')
-$manifest = Get-Content -LiteralPath (Join-Path $env:COLLWE_PRODUCT_STAGE 'collwe-manifest.json') -Raw | ConvertFrom-Json
-$manifest | Add-Member -NotePropertyName sha256 -NotePropertyValue $hash
-$manifest | Add-Member -NotePropertyName installer -NotePropertyValue $installer.Name
-$manifest | Add-Member -NotePropertyName runId -NotePropertyValue $env:GITHUB_RUN_ID
-$manifest | Add-Member -NotePropertyName runAttempt -NotePropertyValue $env:GITHUB_RUN_ATTEMPT
-$manifest | Add-Member -NotePropertyName nodeVersion -NotePropertyValue (node --version)
-$manifest | Add-Member -NotePropertyName pnpmVersion -NotePropertyValue (pnpm --version)
-$manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $artifactDir 'manifest.json')
-Copy-Item -LiteralPath $log -Destination $artifactDir
+Copy-Item -LiteralPath $log -Destination $artifactDir -Force

@@ -193,14 +193,20 @@ jobs:
         env:
           DSH_DESKTOP_BUILD_ROOT: 'C:\b'
         run: ./scripts/windows/smoke-installed.ps1
+      # A build that produced an installer must not lose it because a later
+      # check failed, so the installer is uploaded whenever the run is not
+      # cancelled. A missing artifact only warns here: the smoke already
+      # fails loudly when no installer was built.
       - name: Upload installer and manifest
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: collwe-windows-x64-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
           path: collwe/.packaging/windows/artifacts/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
       - name: Upload verification manifest
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: collwe-windows-verification-${{ github.run_id }}-${{ github.run_attempt }}
@@ -209,7 +215,7 @@ jobs:
             collwe/.packaging/windows/artifacts/SHA256SUMS.txt
             collwe/.packaging/windows/artifacts/installation.txt
             collwe/.packaging/windows/smoke/installed-window.png
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 14
       - name: Retain diagnostics
         if: always()
