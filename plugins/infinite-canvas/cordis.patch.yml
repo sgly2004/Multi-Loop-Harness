@@ -1,11 +1,3 @@
 - insert:
     - id: infinite-canvas
       name: "@local/dsh-infinite-canvas"
-    - id: mcp-infinite-canvas
-      name: "@deepseek-ai/dsh-mcp-manager/server"
-      config:
-        serverName: infinite_canvas
-        transport: streamable-http
-        url: http://127.0.0.1:17371/mcp
-        startupTimeoutMs: 10000
-        toolLoading: eager

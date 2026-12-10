@@ -270,7 +270,12 @@ node --test 'plugins/super-agent/test/*.test.ts'      #  2 pass
 
 #### #8 真实运行时地址、端口冲突、关闭恢复与写作插件移除
 
-- 画布：`canvasStatus().url` 返回真实地址；端口冲突自动换端口且不抢占；关闭后端口不再响应，重启是新实例且项目数据仍在；实例归属靠 `/health` 的 `instanceId` 与 `features.conditionalProjectWrite` 判定。
+- 画布地址本轮收口（此前报告口径与代码不一致，已订正）：画布端口**不再写死**。`plugins/infinite-canvas/client.js` 的 iframe、`plugins/infinite-canvas/cordis.patch.yml` 与 `scripts/windows/collwe-runtime.ts` 生成的 MCP 行、`scripts/windows/verify-creative-projects.mjs` 的项目接口，全部改为消费宿主发布的真实地址。
+- 宿主新增 `GET /api/infinite-canvas/status`，返回 `state/url/pid/instanceId/conditionalWrite` 以及画布 MCP 的注册状态。画布 MCP 改由插件用上游原生机制 `ctx.mcpManager.register('infinite_canvas', { url: <真实地址>/mcp })` 动态注册，静态 YAML 行已删除——静态行写死的端口在端口被占用换端口时会把 MCP 指到别人的服务。
+- 真实宿主实测（隔离 Home `.dsh-home-test`，Profile `verify`，画布端口 17372，同时 17371 被另一个实例占用）：状态路由返回 `url=http://127.0.0.1:17372`、`instanceId=d0c015de-…`、`conditionalProjectWrite=true`，`mcp.registered=true`、`mcp.url=http://127.0.0.1:17372/mcp`——MCP 指向的是本宿主真实地址，不是固定端口。
+- `src/index.ts` 的 `runtimeUrl()` 去掉了固定端口兜底：画布没就绪时直接报错，不会打到占用该端口的外部实例。
+- 修复一个真实缺陷：`ctx.effect` 的语义是「立刻执行函数体、把返回值当作卸载时的清理」，原来的 `ctx.effect(() => stopCanvas)` 因此在**启动时**就停画布、卸载时反而不停——这正是 17372 上残留了自 12 月 8 日起无人回收的孤儿画布进程的原因。改为 `ctx.effect(() => () => stopCanvas())` 后，宿主退出即回收画布进程（实测：停宿主后 17372 不再监听），重启是新实例且项目数据仍在。
+- 端口冲突自动换端口且不抢占；实例归属靠 `/health` 的 `instanceId` 与 `features.conditionalProjectWrite` 判定。
 - 写作插件移除（真实 Profile）：隔离 Home `.dsh-home-story`，Profile `story` 先带 `@oh-story/dsh` 与 `@local/dsh-story-library` 启动，浏览器侧栏出现「写作」；随后从**既有 Profile** 中移除这两个包（bundles、dependencies、node_modules 链接），重新启动：
   - 启动诊断 **0 个失败插件**，界面正常；
   - 侧栏不再出现「写作」，「设计」「无限画布」等其余入口不受影响；
@@ -282,7 +287,10 @@ node --test 'plugins/super-agent/test/*.test.ts'      #  2 pass
 - 第三个根因已定位并修复（`21d8c64`）：Windows 上的 GNU `patch` 以文本模式重写文件，把 LF 变成 CRLF，摘要由 `0fd2f9a1…` 变成 `28b4a41d…`。本地按 CRLF 复算与 CI 的失败摘要**完全一致**，据此把装配与校验改成先归一化行尾再比对严格摘要，使出货产物与在 macOS 上验证过的字节一致。
 - 第四个根因（run `48239040067`）：安装器构建阶段 NSIS 报 `!include: could not find ... \.desktop-build\targets\win-x64\installer-ui\strings.nsh`，脚本第 137 行中止。上游 `installer.nsh` 按**检出目录**定位安装器文案，而短构建根把产物挪到了 `C:\b`，两边路径不一致。修复（`df5c4ed`）：产物仍走短根，安装器 UI 一律写回检出目录 `.desktop-build/targets/<target>/installer-ui`，与上游脚本的查找位置一致；本地已验证两侧路径相等、补丁在固定版检出上 `git apply --check` 干净。
 - 第五个根因（run `48242078326`）：安装器**已成功构建**，失败移到安装目录冒烟：`Installed profile lacks @local/dsh-wayfinder`。原因是竞态而非功能缺失——桌面 Profile 的 `package.json` 由 `createPluginProfile` 先写出，而产品载荷（OpenDesign 检出 + 画布 npm 树 + node24）要整包拷贝完才登记四个 bundle，冒烟脚本在拷贝完成前就读了清单。修复：冒烟脚本改为等待「清单里出现四个 bundle」这一真实就绪信号（最长 20 分钟），并把应用的 stdout/stderr 重定向到文件，失败时连同清单一起报出；运行时安装过程补上开始/成功/失败日志。本地用合成载荷跑通安装器：拷贝、插件链接、`cordis.patch.yml`、`.ready` 标记与清单追加全部正确。
-- 状态：run `48242078326`（`df5c4ed`）在安装目录冒烟失败，修复后新 run 进行中，**尚无绿色 run**，因此「安装包实际启动并走账户/统一模型/真实 Session/Task/Reviewer/两个创作插件」仍未取得证据，档位记为未通过，不用「已产出 exe」冒充安装通过。
+- 第六个根因（run `48245315405`）：**Windows 上应用本体完全正常启动**，失败全在脚本侧。工件 `installed-stdout.txt` 显示 `CollWe runtime: installing product payload {commit:'99c16e6…'}` → `profile bundles updated {bundles:['wayfinder','collwe-models','open-design','infinite-canvas']}` → `dsh web: http://127.0.0.1:58085/?token=…`；`installed-stderr.txt` 显示 `DevTools listening on ws://127.0.0.1:58059/devtools/browser/…`；`installation.txt` 显示 `Installed process remained alive and desktop profile contains all four CollWe bundles`。冒烟脚本只在 `$appDataDir` 下递归找 `DevToolsActivePort` 文件，而这个构建把 DevTools 端口只写在 stderr，所以脚本在第 119 行断言失败。修复：主路径改为解析 stderr 的 `DevTools listening on ws://127.0.0.1:<port>/`，文件搜索作兜底，失败信息带上 stderr 尾巴便于下次定位。
+- 冒烟断言深度同步提高（此前只看 HTTP 200 与 `bodyLength ≥ 20`，绿色不能代表真实路径）：账户路由断言真实 provider 与登录/Key 状态；统一模型目录断言 `categories` 里 text/image/video 的真实条目数；画布断言宿主发布的真实地址、`/health` 协议版本 12、以及 MCP 服务器注册在这个地址上；任务侧断言**真实 DSH Session**（`dshSessionId` 非空，由 `sessionController.create` 创建）、真实任务（`executor.role=executor`、`reviewer.role=reviewer`、`reviewer.skills` 含 `independent-review`、`attemptBudget` 非零）。
+- 同一段调用在本地真实宿主（端口 3195，Profile `verify`）上跑通，作为 Windows 安装态断言的可信基线：目标 `LT-0002`、任务 `task-5aab161f-…`、`dshSessionId=session-a2c8ea77-…`、`phase=executing`、`attemptBudget=3`、`reviewerSkills=independent-review`。
+- 状态：run `48245315405`（`99c16e6`）在安装目录冒烟失败，修复后新 run 进行中，**尚无绿色 run**，因此「安装包实际启动并走账户/统一模型/真实 Session/Task/Reviewer/两个创作插件」在 Windows 安装环境仍未取得证据，档位记为未通过，不用「已产出 exe」冒充安装通过。Reviewer 的**实际执行与结论**（真实模型跑一整轮验收）本轮仍未取证：无凭据的 CI 只能证明 Reviewer 角色、技能与预算被真实写入任务，不能证明 Reviewer 跑完给出结论；该证据仍依赖真实模型与真实 Windows 环境。
 
 #### #10 真实模型 LATTE Debug Sprint 配对试跑
 

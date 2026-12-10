@@ -110,17 +110,35 @@ try {
   if ($process.HasExited) { throw "Installed application exited with code $($process.ExitCode)" }
   'Installed process remained alive and desktop profile contains all four CollWe bundles' | Add-Content -LiteralPath $log
 
-  $activePortFile = $null
-  $deadline = (Get-Date).AddMinutes(2)
-  while ((Get-Date) -lt $deadline -and $null -eq $activePortFile) {
-    $activePortFile = Get-ChildItem -LiteralPath $appDataDir -Filter 'DevToolsActivePort' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $activePortFile) { Start-Sleep -Seconds 1 }
-  }
-  if ($null -eq $activePortFile) { throw 'Installed Electron did not expose its loopback-only smoke DevTools endpoint' }
-  $portLines = @(Get-Content -LiteralPath $activePortFile.FullName)
+  # Electron announces its loopback DevTools endpoint on stderr. The
+  # DevToolsActivePort file is written by some builds only, so the
+  # announcement is the primary source and the file is the fallback. The
+  # failure message carries the stderr tail, because that is where the next
+  # failure would explain itself.
   $debugPort = 0
-  if ($portLines.Count -lt 1 -or -not [int]::TryParse($portLines[0], [ref]$debugPort) -or $debugPort -lt 1 -or $debugPort -gt 65535) {
-    throw 'Installed Electron wrote an invalid DevTools port marker'
+  $deadline = (Get-Date).AddMinutes(2)
+  while ((Get-Date) -lt $deadline -and $debugPort -lt 1) {
+    $stderrText = ''
+    try { $stderrText = (Get-Content -LiteralPath $stderrLog -Raw) } catch {}
+    $announced = [regex]::Match($stderrText, 'DevTools listening on ws://127\.0\.0\.1:(\d+)/')
+    if ($announced.Success) {
+      $parsed = 0
+      if ([int]::TryParse($announced.Groups[1].Value, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) { $debugPort = $parsed }
+    }
+    if ($debugPort -lt 1) {
+      $activePortFile = Get-ChildItem -LiteralPath $appDataDir -Filter 'DevToolsActivePort' -File -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($null -ne $activePortFile) {
+        $portLines = @(Get-Content -LiteralPath $activePortFile.FullName)
+        $parsed = 0
+        if ($portLines.Count -ge 1 -and [int]::TryParse($portLines[0], [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) { $debugPort = $parsed }
+      }
+    }
+    if ($debugPort -lt 1) { Start-Sleep -Seconds 1 }
+  }
+  if ($debugPort -lt 1) {
+    $stderrText = ''
+    try { $stderrText = (Get-Content -LiteralPath $stderrLog -Raw) } catch {}
+    throw "Installed Electron did not expose its loopback-only smoke DevTools endpoint. stderr tail: $stderrText"
   }
   $debugOrigin = "http://127.0.0.1:$debugPort"
   $debugTargets = @()
@@ -154,27 +172,67 @@ try {
       if ($null -eq $ui) { Start-Sleep -Seconds 2 }
     }
     if ($null -eq $ui) { throw 'Installed dsh-app://app did not render the CollWe product shell' }
+    # The canvas launcher publishes the address it really started. The Host
+    # route is the only source of that address, so the smoke never names a
+    # port of its own.
+    $canvasUrl = $null
+    $deadline = (Get-Date).AddMinutes(3)
+    while ((Get-Date) -lt $deadline -and -not $canvasUrl) {
+      $canvasState = Invoke-PageExpression -Socket $socket -Expression "(async () => { try { const r = await fetch('/api/infinite-canvas/status', { credentials: 'same-origin', cache: 'no-store' }); const b = await r.json(); return { status: r.status, state: b.state || '', url: b.url || '', error: b.error || '' } } catch (e) { return { status: 0, state: 'unreadable', url: '', error: String((e && e.message) || e) } } })()"
+      if ($canvasState.state -eq 'ready' -and $canvasState.url) { $canvasUrl = $canvasState.url }
+      elseif ($canvasState.state -eq 'error') { throw "Installed Infinite Canvas failed to start: $($canvasState.error)" }
+      else { Start-Sleep -Seconds 3 }
+    }
+    if (-not $canvasUrl) { throw 'Installed Host did not publish a ready Infinite Canvas address' }
+
     $api = Invoke-PageExpression -Socket $socket -Expression @'
 (async () => {
   const rows = []
-  for (const path of ['/api/mlh/mount.js', '/api/mlh/presentation.css', '/api/longterm/board', '/api/collwe/maas/session', '/api/collwe/models', '/api/open-design/status']) {
+  for (const path of ['/api/mlh/mount.js', '/api/mlh/presentation.css', '/api/longterm/board', '/api/collwe/maas/session', '/api/collwe/models', '/api/open-design/status', '/api/infinite-canvas/status']) {
     const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store' })
     const body = await response.text()
     let state = ''
     let daemonUrl = ''
-    if (path.endsWith('/status')) {
-      try {
-        const runtime = JSON.parse(body)
-        state = runtime.state || ''
-        daemonUrl = runtime.daemonUrl || ''
-      } catch {}
-    }
-    rows.push({ path, status: response.status, bodyLength: body.length, contentType: response.headers.get('content-type') || '', state, daemonUrl })
+    let canvasUrl = ''
+    let mcpRegistered = false
+    let mcpUrl = ''
+    let signedIn = false
+    let apiKeyBound = false
+    let provider = ''
+    let modelCount = 0
+    let goalCount = 0
+    try {
+      const payload = JSON.parse(body)
+      if (path.endsWith('/status')) {
+        state = payload.state || ''
+        daemonUrl = payload.daemonUrl || ''
+        canvasUrl = payload.url || ''
+        if (payload.mcp) {
+          mcpRegistered = payload.mcp.registered === true
+          mcpUrl = payload.mcp.url || ''
+        }
+      }
+      if (path === '/api/collwe/maas/session') {
+        signedIn = payload.signedIn === true
+        apiKeyBound = payload.apiKeyBound === true
+        provider = payload.provider || ''
+      }
+      if (path === '/api/collwe/models') {
+        const categories = payload.categories || {}
+        modelCount = ['text', 'image', 'video'].reduce((sum, key) => sum + (Array.isArray(categories[key]) ? categories[key].length : 0), 0)
+      }
+      if (path === '/api/longterm/board') {
+        goalCount = Array.isArray(payload.goals) ? payload.goals.length : 0
+      }
+    } catch {}
+    rows.push({ path, status: response.status, bodyLength: body.length, contentType: response.headers.get('content-type') || '', state, daemonUrl, canvasUrl, mcpRegistered, mcpUrl, signedIn, apiKeyBound, provider, modelCount, goalCount })
   }
   return rows
 })()
 '@
     $daemon = $null
+    $account = $null
+    $catalog = $null
     foreach ($route in $api) {
       if ($route.status -ne 200 -or $route.bodyLength -lt 20) { throw "Installed Host API check failed for $($route.path) (HTTP $($route.status))" }
       $expectedType = if ($route.path.EndsWith('.js')) { 'javascript' } elseif ($route.path.EndsWith('.css')) { 'text/css' } else { 'application/json' }
@@ -183,15 +241,99 @@ try {
         if ($route.state -ne 'ready') { throw "Installed OpenDesign is not ready ($($route.state))" }
         $daemon = $route.daemonUrl
       }
+      if ($route.path -eq '/api/infinite-canvas/status') {
+        if ($route.state -ne 'ready') { throw "Installed Infinite Canvas is not ready ($($route.state))" }
+        if ($route.canvasUrl -ne $canvasUrl) { throw "Installed Host published two Infinite Canvas addresses ($($route.canvasUrl) and $canvasUrl)" }
+        if (-not $route.mcpRegistered) { throw 'Installed Host did not register the canvas MCP server' }
+        if ($route.mcpUrl -ne "$canvasUrl/mcp") { throw "Installed canvas MCP server points at the wrong address ($($route.mcpUrl))" }
+      }
+      if ($route.path -eq '/api/collwe/maas/session') { $account = $route }
+      if ($route.path -eq '/api/collwe/models') { $catalog = $route }
     }
+    if (-not $account.provider) { throw 'Installed Host did not report the CollWe account provider' }
+    "Installed account route: provider=$($account.provider) signedIn=$($account.signedIn) apiKeyBound=$($account.apiKeyBound)" | Add-Content -LiteralPath $log
+    "Installed unified model directory: $($catalog.modelCount) models routable in the real catalog" | Add-Content -LiteralPath $log
     'Installed dsh-app product shell rendered; authenticated Host served CollWe assets, Task data, model and account routes, and OpenDesign status' | Add-Content -LiteralPath $log
-    $canvas = Invoke-RestMethod -Uri 'http://127.0.0.1:17371/health' -TimeoutSec 15
+
+    # A real goal, a real DSH session and a real task. The session is created
+    # by the installed Host itself, and the task carries the executor and the
+    # reviewer roles the product really runs with.
+    $created = Invoke-PageExpression -Socket $socket -Expression @'
+(async () => {
+  const destination = 'Prove the installed Host owns a real DSH session and a real task'
+  const contract = {
+    version: 1,
+    destination,
+    background: 'Acceptance of the product after the installer started it',
+    constraints: 'No paid call is made.',
+    deliverables: 'smoke.txt',
+    allowedConclusions: 'PASS,REVISE,REJECT,BLOCKED',
+    criteria: [{ id: 'C1', text: 'The installed Host creates a real goal, a real DSH session and a real task.' }],
+  }
+  const post = async (path, body) => {
+    const response = await fetch(path, { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    return { status: response.status, body: await response.text() }
+  }
+  const goal = await post('/api/longterm/goals', { title: 'Windows install smoke', goal: destination, contract })
+  let goalView = null
+  try { goalView = JSON.parse(goal.body) } catch {}
+  if (!goalView || typeof goalView.id !== 'string') return { ok: false, stage: 'goal', status: goal.status, body: goal.body.slice(0, 400) }
+  const task = await post('/api/longterm/tasks', { title: 'Windows install smoke task', objective: 'Record the installed task, its DSH session and its reviewer role', longTermId: goalView.id })
+  let taskView = null
+  try { taskView = JSON.parse(task.body) } catch {}
+  return {
+    ok: true,
+    goalId: goalView.id,
+    taskStatus: task.status,
+    taskId: taskView && taskView.taskId ? taskView.taskId : '',
+    taskError: taskView && taskView.error ? taskView.error : task.body.slice(0, 400),
+  }
+})()
+'@
+    if (-not $created.ok) { throw "Installed Host could not create a real goal (HTTP $($created.status)): $($created.body)" }
+    if ($created.taskStatus -ne 200 -or -not $created.taskId) { throw "Installed Host could not create a real task (HTTP $($created.taskStatus)): $($created.taskError)" }
+    $boardExpression = @'
+(async () => {
+  const response = await fetch('/api/longterm/board?id=__GOAL__', { credentials: 'same-origin', cache: 'no-store' })
+  const payload = await response.json()
+  const goal = payload.goal || {}
+  const tasks = Array.isArray(goal.tasks) ? goal.tasks : []
+  const task = tasks[0] || {}
+  return {
+    dshSessionId: goal.dshSessionId || '',
+    ownerSessionId: goal.ownerSessionId || '',
+    taskCount: tasks.length,
+    taskPhase: task.phase || '',
+    executorRole: task.executor ? task.executor.role : '',
+    reviewerRole: task.reviewer ? task.reviewer.role : '',
+    reviewerSkills: task.reviewer && Array.isArray(task.reviewer.skills) ? task.reviewer.skills.join(',') : '',
+    attemptBudget: task.attemptBudget || 0,
+    attemptCount: task.attemptCount || 0,
+  }
+})()
+'@
+    $boardExpression = $boardExpression -replace '__GOAL__', $created.goalId
+    $taskState = $null
+    $deadline = (Get-Date).AddMinutes(3)
+    while ((Get-Date) -lt $deadline) {
+      $taskState = Invoke-PageExpression -Socket $socket -Expression $boardExpression
+      if ($taskState.dshSessionId) { break }
+      Start-Sleep -Seconds 3
+    }
+    if (-not $taskState.dshSessionId) { throw 'Installed Host did not create a real DSH session for the smoke goal' }
+    if ($taskState.taskCount -lt 1) { throw 'Installed Host did not record the smoke task' }
+    if ($taskState.executorRole -ne 'executor') { throw "Installed task has no executor role ($($taskState.executorRole))" }
+    if ($taskState.reviewerRole -ne 'reviewer') { throw "Installed task has no reviewer role ($($taskState.reviewerRole))" }
+    if ($taskState.reviewerSkills -notlike '*independent-review*') { throw "Installed reviewer does not carry the independent-review skill ($($taskState.reviewerSkills))" }
+    "Installed DSH session $($taskState.dshSessionId) owns the smoke task with executor and reviewer roles (attempt budget $($taskState.attemptBudget))" | Add-Content -LiteralPath $log
+
+    $canvas = Invoke-RestMethod -Uri "$canvasUrl/health" -TimeoutSec 15
     if (-not $canvas.ok -or $canvas.protocolVersion -ne 12) { throw 'Installed Infinite Canvas service failed its health check' }
-    'Installed Infinite Canvas responded on its loopback endpoint' | Add-Content -LiteralPath $log
+    "Installed Infinite Canvas responded on the address the Host published, and its MCP server was registered on that address" | Add-Content -LiteralPath $log
     $manifest = Get-Content -LiteralPath (Join-Path $installDir 'resources/collwe/collwe-manifest.json') -Raw | ConvertFrom-Json
     $runtime = Join-Path $dataDir "collwe-runtime/$($manifest.collweCommit)"
     $installedNode = Join-Path $runtime 'node24/node.exe'
-    & $installedNode (Join-Path $repo 'scripts/windows/verify-creative-projects.mjs') $runtime $daemon $testRoot | Tee-Object -FilePath $log -Append
+    & $installedNode (Join-Path $repo 'scripts/windows/verify-creative-projects.mjs') $runtime $daemon $testRoot $canvasUrl | Tee-Object -FilePath $log -Append
     if ($LASTEXITCODE -ne 0) { throw 'Installed creative project smoke failed' }
     $screenshot = Invoke-DevTools -Socket $socket -Method 'Page.captureScreenshot' -Params @{ format = 'png' }
     if (-not $screenshot.data) { throw 'Installed product did not return a window screenshot' }

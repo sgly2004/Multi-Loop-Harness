@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const [runtime, daemon, outputDir] = process.argv.slice(2)
+const [runtime, daemon, outputDir, canvasAddress] = process.argv.slice(2)
 const endpoint = new URL(daemon)
 assert.equal(endpoint.protocol, 'http:')
 assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname))
@@ -31,7 +31,15 @@ assert.equal(readFileSync(output, 'utf8').trim(), html)
 console.log('Installed OpenDesign: created a real project, read back its HTML, and exported identical bytes.')
 
 const { canvasProject } = await import(pathToFileURL(join(runtime, 'plugins', 'infinite-canvas', 'src', 'project-ops.ts')).href)
-const canvas = 'http://127.0.0.1:17371'
+// The Host publishes the address its canvas launcher really started. A fixed
+// port here would talk to whichever service happens to own it.
+assert.ok(canvasAddress, 'the installed Host must publish the Infinite Canvas address')
+const canvasEndpoint = new URL(canvasAddress)
+assert.equal(canvasEndpoint.protocol, 'http:')
+assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(canvasEndpoint.hostname))
+assert.equal(canvasEndpoint.username, '')
+assert.equal(canvasEndpoint.password, '')
+const canvas = canvasEndpoint.origin
 const first = await canvasProject(canvas, { operation: 'create', name: 'CollWe Windows canvas A' })
 const second = await canvasProject(canvas, { operation: 'create', name: 'CollWe Windows canvas B' })
 assert.notEqual(first.projectId, second.projectId)

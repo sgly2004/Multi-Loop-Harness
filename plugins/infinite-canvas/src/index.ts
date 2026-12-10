@@ -10,6 +10,52 @@ const OPERATIONS: ProjectOperation[] = [
   'list', 'create', 'get', 'update', 'addNode', 'updateNode', 'deleteNode', 'delete', 'applyOps', 'generationFlow',
 ]
 
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  })
+}
+
+/** How the canvas MCP server is registered with the host. */
+interface McpRegistration {
+  registered: boolean
+  url: string
+  error: string
+}
+
+const mcpState = {
+  available: false,
+  registration: { registered: false, url: '', error: '' } as McpRegistration,
+}
+
+/**
+ * The address the launcher really started.
+ *
+ * There is deliberately no fallback port here. A fallback points the host at
+ * whatever service happens to sit on the fixed port, which may be another
+ * product's workbench instead of this host's own.
+ */
+function runtimeUrl(): string {
+  const status = canvasStatus()
+  if (!status.url) throw new Error("Infinite Canvas 还没有就绪：" + (status.error || status.state))
+  return status.url
+}
+
+/**
+ * The status the host publishes. It carries the address the launcher really
+ * started and how the canvas MCP server was registered, so a caller can tell
+ * the workbench of this host apart from a foreign one on the same port.
+ */
+function statusPayload(): Record<string, unknown> {
+  const status = canvasStatus()
+  let mcp = mcpState.registration
+  if (!mcp.registered && !mcp.error && status.state === "ready" && !mcpState.available) {
+    mcp = { registered: false, url: "", error: "宿主没有 MCP 管理服务" }
+  }
+  return { ...status, mcp }
+}
+
 /**
  * The Infinite Canvas workbench.
  *
@@ -27,7 +73,12 @@ const OPERATIONS: ProjectOperation[] = [
  * No prompt is injected globally on purpose. The canvas agent gets its own
  * instructions from the workbench itself.
  */
-export function apply(ctx: { tools: { register: (tool: unknown) => void }, effect?: (callback: () => void) => unknown }, config?: { dataDir?: string, vendorDir?: string, nodeBin?: string, port?: number }) {
+export function apply(ctx: {
+  tools: { register: (tool: unknown) => void },
+  connection?: { fetch: { register: (route: unknown) => unknown } },
+  inject?: (names: string[], callback: (scope: any) => void) => unknown,
+  effect?: (callback: () => void) => unknown
+}, config?: { dataDir?: string, vendorDir?: string, nodeBin?: string, port?: number }) {
   const home = process.env.DSH_HOME || ""
   const dataDir = config?.dataDir || (home ? join(home, "infinite-canvas-data") : "")
   const vendorDir = config?.vendorDir || (home ? join(home, "vendor") : "")
@@ -36,7 +87,6 @@ export function apply(ctx: { tools: { register: (tool: unknown) => void }, effec
     return
   }
   const port = config?.port ?? CANVAS_PORT
-  const runtimeUrl = (): string => canvasStatus().url || "http://127.0.0.1:" + String(port)
   ctx.tools.register(defineTool({
     name: "infinite_canvas_project",
     description: "操作 Infinite Canvas 真实项目：列出、创建、读取、修改项目和节点、删除项目、按批量操作改画布、创建生成流程。修改必须指定 projectId，创建使用调用身份保证重试幂等；写入按读到的版本提交，别人改过就拒绝覆盖。",
@@ -66,8 +116,73 @@ export function apply(ctx: { tools: { register: (tool: unknown) => void }, effec
       }
     },
   }))
-  void startCanvas({ dataDir, vendorDir, nodeBin: config?.nodeBin || process.execPath, port })
-  ctx.effect?.(() => stopCanvas)
+  const canvas = startCanvas({ dataDir, vendorDir, nodeBin: config?.nodeBin || process.execPath, port })
+
+  // The host publishes the address it really uses. The client reads it to
+  // embed the workbench, and the installation smoke reads it to prove that
+  // the workbench on that address belongs to this host.
+  //
+  // The route is injected rather than declared: a profile without the
+  // connection service still loads the workbench, it just has no route.
+  ctx.inject?.(["connection"], (scope) => {
+    scope.connection.fetch.register({
+      path: "/api/infinite-canvas/status",
+      methods: ["GET"],
+      requestBody: "buffered",
+      fetch: () => json(statusPayload()),
+    })
+  })
+
+  // The MCP server is registered with the address the launcher reports, after
+  // the workbench is up. A fixed port in a configuration file cannot follow
+  // the launcher to a free port when the preferred one is taken.
+  //
+  // The registration is bound to this plugin through the disposer holder, so
+  // unloading the plugin withdraws the canvas tools with it.
+  //
+  // An effect runs its body right away and disposes what the body returns,
+  // so the body here returns the cleanup instead of doing it.
+  let disposeMcp: (() => void) | undefined
+  let unloaded = false
+  ctx.effect?.(() => () => {
+    unloaded = true
+    disposeMcp?.()
+  })
+  ctx.inject?.(["mcpManager"], (scope) => {
+    mcpState.available = true
+    void canvas.then(() => {
+      const status = canvasStatus()
+      if (status.state !== "ready" || !status.url) return
+      const url = status.url + "/mcp"
+      try {
+        let dispose: (() => void) | undefined
+        scope.effect(() => {
+          dispose = scope.mcpManager.register("infinite_canvas", {
+            transport: "streamable-http",
+            url,
+            startupTimeoutMs: 30_000,
+            toolLoading: "eager",
+          })
+          return dispose
+        })
+        mcpState.registration = { registered: true, url, error: "" }
+        if (unloaded) {
+          dispose?.()
+          mcpState.registration = { registered: false, url: "", error: "插件已经卸载" }
+          return
+        }
+        disposeMcp = dispose
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        mcpState.registration = { registered: false, url: "", error: message }
+        console.error("[infinite-canvas] MCP 服务器注册失败：", error)
+      }
+    })
+  })
+
+  // The workbench belongs to this host, so it stops with the host. An effect
+  // runs its body right away, so the cleanup is what the body returns.
+  ctx.effect?.(() => () => stopCanvas())
 }
 
 export { canvasStatus } from "./launcher.ts"
